@@ -1,7 +1,7 @@
-# Hướng dẫn kiểm chứng — A-03 (đề xuất, chưa chạy)
+# Hướng dẫn kiểm chứng — A-03 (Đã hợp nhất Web + Identity tại PR #12 / `208c2ec`; Mobile `US4` chưa triển khai)
 
-Áp dụng theo [plan v0.3.0](plan.md) và [tasks v0.2.0](tasks.md) sau khi có quyền triển khai riêng. Chủ sản phẩm đã yêu cầu chuyển sang chia tasks và hoàn tất review tài liệu; hiện chỉ có tài liệu;
-Identity/native runtime, scripts mới, DB fixture và cấu hình dưới đây chưa được tạo hoặc thực thi.
+Áp dụng theo [plan v0.3.0](plan.md) và [tasks v0.2.0](tasks.md).
+**Trạng thái hiện tại (`2026-11-29`, `main` `208c2ec`):** Phần **Identity Service + Customer Web + Docker Compose (`dev`/`prd`)** đã được triển khai và merge tại PR #12; phần **Customer Mobile (`US4`)** và closeout toàn tính năng (`T046`–`T048`) vẫn chưa triển khai. Xem hướng dẫn thao tác chạy Docker Compose tại [hướng dẫn chạy cục bộ Auth và Docker](../../07-guides/local-auth-and-docker.md).
 
 ## 1. Điều kiện và ranh giới môi trường
 
@@ -24,19 +24,28 @@ Identity/native runtime, scripts mới, DB fixture và cấu hình dưới đây
 
 ## 3. Commands kiểm kỹ thuật
 
-Các lệnh đã có ở root, chỉ chạy sau implementation/authority phù hợp:
+Các lệnh đã tồn tại và hoạt động ở root trên `main` (`208c2ec`):
 
 ```powershell
 npm test
 npm run test:all
+npm run test:identity:unit
+npm run test:identity
 npm run typecheck
 npm run build
+npm run test:e2e --workspace=apps/customer-web
 ```
 
-Scripts dự kiến thuộc workspaces mới, **chưa tồn tại hiện tại**, phải được tasks tạo trước khi dùng:
+Scripts khởi chạy stack Docker kiểm thử cục bộ (`dev` và đánh giá `prd` qua Caddy TLS):
 
 ```powershell
-npm test --workspace=@platform/identity-service
+docker compose -f docker-compose.dev.yml --profile seed up --build
+docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
+```
+
+Script dự kiến cho native Mobile hiện **chưa tồn tại** (chờ triển khai `US4`):
+
+```powershell
 npm test --workspace=@platform/customer-mobile
 ```
 

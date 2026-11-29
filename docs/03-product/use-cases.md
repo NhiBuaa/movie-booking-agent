@@ -1063,9 +1063,11 @@ code được ghi ở trên, không dùng mô hình hoặc việc đồng bộ d
 [plan BFF](../05-specs/002-web-bff-routes/plan.md) trên nhánh chính đã được đồng bộ tại
 `2ce4893d66fa002f88a2208492f9aff19b4252f2`. Nguồn này mô tả HMAC webhook/ký vé trong BFF mô phỏng,
 kiểm tra sở hữu, bảo toàn đơn đã xác nhận và đối soát attempt thanh toán khác/muộn.
+Tiếp nối mốc đó, phần **Web + Identity + Docker của [đặc tả A-03 (`006-customer-login`)](../05-specs/006-customer-login/spec.md)**
+đã được merge vào `main` (`208c2ec0cfd5d7e704c414e5bda62b0e62643790`, PR #12): `apps/customer-web` đã thay form đăng nhập mô phỏng và `x-user-email` bằng phiên thật tại `services/identity-service` cùng `AuthContext` ở máy chủ (adapter Core vẫn dùng bộ nhớ tiến trình; phần Customer Mobile `US4` và các use case tài khoản khác chưa triển khai).
 Bảng mục 7 vẫn là bằng chứng đọc mã tại `549d7b2`, không phải đánh giá các sửa sau đó.
-Xem CONTEXT và nguồn BFF khi chuẩn bị triển khai tiếp; không dùng nhận xét webhook tại mốc cũ
-để kết luận implementation hiện tại chỉ kiểm tra chiều dài chữ ký.
+Xem CONTEXT và nguồn BFF/A-03 khi chuẩn bị triển khai tiếp; không dùng nhận xét webhook hoặc đăng nhập mô phỏng tại mốc cũ
+để kết luận phần đã thay thế trên nhánh chính.
 
 ## 8. Truy vết quyết định
 

@@ -1,29 +1,54 @@
 # Identity & Access Service (`services/identity-service`)
 
-Thư mục định vị service theo thiết kế đã chốt; hiện chỉ có tài liệu, chưa có code hoặc runtime.
-[Thiết kế microservices](../../docs/05-specs/004-service-decomposition/spec.md) sở hữu ranh giới;
-[quyết định](../../docs/05-specs/004-service-decomposition/decisions.md) giữ lý do và nguồn duyệt.
+Service xác thực và quản lý phiên độc lập bằng Better Auth (`1.7.26`), Drizzle ORM (`0.45.4`), PostgreSQL, Redis (`ioredis`) và `@node-rs/argon2`.
+Hiện đã triển khai phần **A-03 (Đăng nhập, duy trì phiên và đăng xuất phiên hiện tại)** cho Customer Web; các luồng đăng ký (`007`), xác minh email (`A-02`), khôi phục mật khẩu (`A-05`), quản lý MFA/vai trò vận hành (`Organizer`) và phát hành JWT/JWKS cho service nghiệp vụ độc lập vẫn chưa triển khai.
 
-## Trách nhiệm và dữ liệu
+[Thiết kế microservices](../../docs/05-specs/004-service-decomposition/spec.md) sở hữu ranh giới tổng thể;
+[đặc tả 006-customer-login](../../docs/05-specs/006-customer-login/spec.md) mô tả hợp đồng hiện tại của phần đã chạy.
 
-- Sở hữu tài khoản, xác thực/xác minh email, phiên, khóa tài khoản và cấp/thu hồi vai trò/phạm vi rạp.
-- Phát hành/xác minh mã thuộc luồng danh tính; Notification chỉ chuyển phát nội dung được phép gửi.
-- Sở hữu database PostgreSQL logic riêng theo thiết kế; không chia sẻ ORM hoặc đọc SQL của service khác.
+## Trách nhiệm và phạm vi đã triển khai
 
-## Công nghệ đã chọn
+- Sở hữu database PostgreSQL logic riêng ([`src/db/schema.ts`](src/db/schema.ts), [`drizzle/`](drizzle/)) với các bảng `users`, `accounts`, `sessions`, `user_role_assignments`, `verifications`; không chia sẻ ORM hoặc truy vấn chéo sang database service khác.
+- Chuẩn hóa và xác minh mật khẩu theo [chuẩn mật khẩu v0.2.0](../../docs/04-standards/password-policy.md) (`@node-rs/argon2` m=65536 KiB, t=3, p=1; hỗ trợ cả prefix `pwd2-nfc:`, hash `$argon2id$...` không prefix của `007`, và profile legacy `legacy-v1-scrypt-nfkc:` được khai báo rõ trong [`tests/fixtures/legacy-profiles.json`](tests/fixtures/legacy-profiles.json)).
+- Bảo vệ brute-force theo email (5 lần sai trong 15 phút trượt → chờ 15 phút) và theo IP (30 lần/phút) bằng Redis HMAC atomic ([`src/login-limiter.ts`](src/login-limiter.ts)) với giới hạn đồng thời Argon2id cố định (`2`).
+- Khóa cứng allowlist route ([`src/server.ts`](src/server.ts)): `POST /api/auth/sign-in/email`, `GET /api/auth/get-session`, `POST /api/auth/session/touch`, `POST /api/auth/logout-current` và `GET /health` (tắt public sign-up, OAuth, reset và admin endpoints).
 
-Better Auth với form đăng nhập trực tiếp, session và hướng JWT ký bất đối xứng/JWKS cho API theo
-[ADR-0008](../../docs/06-decisions/0008-better-auth-with-direct-login.md). Session quản lý đăng nhập;
-JWT không thay kiểm quyền tài nguyên hoặc bảo đảm quyền vẫn hiện hành. Identity giữ dữ liệu Auth
-trong database PostgreSQL riêng, không dùng chung bảng/migration Core.
-[NFR-SEC-01](../../docs/05-specs/nfr/security.md) quy định MFA, thời hạn phiên và hành vi thu hồi.
-Framework/ORM triển khai Identity, chi tiết hợp đồng và luân chuyển khóa còn mở.
-Không cấp Agent credential giao dịch rộng hoặc token giả danh mọi khách; chưa tích hợp runtime.
+## Lệnh vận hành và kiểm thử
 
-## Ranh giới tích hợp
+Xem thêm hướng dẫn chạy tổng thể cùng Docker Compose tại [hướng dẫn chạy cục bộ](../../docs/07-guides/local-auth-and-docker.md).
 
-Service sở hữu tài nguyên tự kiểm quyền nghiệp vụ. Core kiểm bằng chứng quyền cục bộ cho soát/giao
-combo thường xuyên, áp dụng thu hồi đã biết; tác vụ rủi ro cao cần quyền hiện hành. Điều kiện tiếp tục
-soát khi Identity gián đoạn và trần hiệu lực quyền theo thiết kế, không cho phép soát thiếu Core.
-Tra cứu công khai/webhook thanh toán không phụ thuộc phiên khách hoặc gọi Identity mỗi lượt.
-Email chứa mã bảo mật dùng Claim Check qua luồng riêng; không đưa mã plaintext vào broker.
+```bash
+# Kiểm thử unit / HTTP boundary / password policy (không cần Docker)
+npm run test:unit --workspace=@platform/identity-service
+
+# Toàn bộ kiểm thử gồm PostgreSQL & Redis qua Testcontainers (cần Docker)
+npm test --workspace=@platform/identity-service
+
+# Kiểm kiểu TypeScript
+npm run typecheck --workspace=@platform/identity-service
+
+# Chạy migration Drizzle (yêu cầu IDENTITY_DATABASE_URL)
+npm run db:migrate --workspace=@platform/identity-service
+
+# Seed fixture thử nghiệm vào DB test/ephemeral (từ chối DB không có 'test'/'ephemeral' hoặc production)
+npm run db:seed:dev --workspace=@platform/identity-service
+```
+
+## Cấu hình môi trường bắt buộc (`src/config.ts`)
+
+Service fail-closed khi thiếu hoặc sai định dạng các biến sau:
+
+- `IDENTITY_BASE_URL`: URL gốc (`https://` trong production; chỉ cho phép `http://` trên loopback khi không phải production).
+- `IDENTITY_DATABASE_URL`: Chuỗi kết nối PostgreSQL riêng của Identity.
+- `IDENTITY_REDIS_URL`: Chuỗi kết nối Redis (`redis://` hoặc `rediss://`).
+- `BETTER_AUTH_SECRET`: Secret >= 32 ký tự dùng ký session cookie.
+- `IDENTITY_RATE_LIMIT_HMAC_SECRET`: Secret >= 32 ký tự dùng băm khóa rate-limit chia sẻ giữa các replica.
+- `IDENTITY_TRUSTED_WEB_ORIGINS`: Danh sách origin Web chính xác phân tách bởi dấu phẩy (không wildcard).
+- Tùy chọn: `IDENTITY_TRUSTED_NATIVE_SCHEMES` (mặc định `cinora://,exp://`), `IDENTITY_BIND_HOST` (mặc định `127.0.0.1`), `IDENTITY_PORT` (mặc định `4010`), `IDENTITY_TRUST_PROXY`, `IDENTITY_TEST_MODE`.
+- Đóng gói container bằng [`Dockerfile`](Dockerfile) với target `dev` và `prd`.
+
+## Ranh giới tích hợp còn mở
+
+- Service sở hữu tài nguyên tự kiểm quyền nghiệp vụ; `Cinema Core` và năm service nghiệp vụ còn lại chưa có runtime độc lập.
+- Tra cứu công khai và webhook thanh toán HMAC không phụ thuộc phiên khách hàng hay tình trạng Identity.
+- Email chứa mã bảo mật theo mô hình Claim Check (`Notification` chưa triển khai runtime).

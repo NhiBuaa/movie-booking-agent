@@ -1,13 +1,13 @@
 ---
 status: active
-last_verified: 2026-11-17
+last_verified: 2026-11-29
 ---
 
 # Current Project Context
 
 ## Current Phase
 
-- **Stage:** Scaffold monorepo và tích hợp Web/BFF; mô hình sản phẩm mục tiêu đã được xác nhận.
+- **Stage:** Customer Web + Identity Service (`A-03` Đăng nhập khách hàng phần Web, kèm Docker Compose `dev`/`prd`); Cinema Core và năm service nghiệp vụ còn lại giữ kiến trúc thiết kế đích trên in-memory adapter ở Web BFF.
 - **Active Playbook:** [Phát triển tính năng](docs/07-guides/feature-development-playbook.md) cho phần
   triển khai tiếp theo, trên nền [mô hình use case](docs/03-product/use-cases.md) đã chốt.
 - **Work Tracking:** Phạm vi, tiến độ và kế hoạch nằm trong Issues; thay đổi và kiểm chứng nằm trong PR.
@@ -19,12 +19,13 @@ last_verified: 2026-11-17
 - **Platform Architecture:** Bốn app `customer-web`, `customer-mobile`, `organizer-web`, `organizer-mobile`
   theo [ADR-0002](docs/06-decisions/0002-customer-organizer-app-boundaries.md); backend đích gồm 7 service
   theo [thiết kế microservices](docs/05-specs/004-service-decomposition/spec.md): Cinema Core, Agent,
-  Catalog, Identity & Access, Notification, Community và Reporting. Đã có đủ bảy thư mục service
-  với README trách nhiệm; chưa có code hoặc cấu hình chạy service, không phải bằng chứng có runtime.
-  Hai app Mobile nhắm iOS/Android; phần nhân viên soát vé thuộc Organizer Mobile. Chỉ Customer Web có mã nguồn;
-  ba app còn lại mới có tài liệu mục tiêu, chưa có build/runtime được xác nhận.
+  Catalog, Identity & Access, Notification, Community và Reporting. `services/identity-service` đã có runtime,
+  Drizzle schema/migrations (PostgreSQL), Redis rate limiter và `Dockerfile` cho phạm vi `A-03`; 6 thư mục service còn lại
+  vẫn chỉ có README trách nhiệm, chưa có code hoặc cấu hình chạy.
+  Hai app Mobile nhắm iOS/Android; phần nhân viên soát vé thuộc Organizer Mobile. Chỉ `apps/customer-web` có mã nguồn + `Dockerfile`;
+  ba app còn lại (kể cả `customer-mobile` cho phần `US4` của `A-03`) mới có tài liệu mục tiêu, chưa có build/runtime được xác nhận.
 - **Target Product:** Một đơn vị/chuỗi rạp; actor, phạm vi, BR và OPEN do mô hình use case sở hữu.
-  Cấu trúc thư mục không chứng minh từng phân hệ đã vận hành.
+  Cấu trúc thư mục không chứng minh mọi phân hệ đã vận hành.
 
 ## Current State
 
@@ -56,22 +57,15 @@ phải được thiết kế/kiểm thử theo workflow Spec Kit, không suy ra 
 7 database logic, luồng giao dịch và cấu trúc kho hỗ trợ. Xem Mục 1 và 7 của đặc tả để biết phạm vi đã
 review, các quyết định kỹ thuật đã duyệt và phần còn chờ nghiệm thu. Migration và kiểm chứng vận hành thuộc giai đoạn triển khai.
 
-## BFF hiện tại và nguồn đối chiếu mới hơn
+## BFF hiện tại và xác thực thực tế (sau PR #12 / A-03 Web + Identity)
 
-[Tài liệu BFF](docs/05-specs/002-web-bff-routes/spec.md) và
-[kế hoạch kỹ thuật](docs/05-specs/002-web-bff-routes/plan.md) đã được đồng bộ với implementation tại
-`2ce4893d66fa002f88a2208492f9aff19b4252f2`, sau mốc đọc mã ban đầu của mô hình use case.
-Các ghi nhận dưới đây lấy từ nguồn kỹ thuật đó; lần xử lý xung đột tài liệu này không chạy lại runtime.
+Tiếp nối mốc [tài liệu BFF gốc `002-web-bff-routes`](docs/05-specs/002-web-bff-routes/spec.md) (`2ce4893d66fa002f88a2208492f9aff19b4252f2`), [đặc tả A-03 (`006-customer-login`)](docs/05-specs/006-customer-login/spec.md) phần **Web + Identity + Docker (`208c2ec0cfd5d7e704c414e5bda62b0e62643790`, PR #12)** đã thay thế định danh mô phỏng bằng phiên thực tế:
 
-- Core độc lập chưa có runtime; `CINEMA_CORE_URL` chưa được đấu nối. BFF dùng process-memory Maps,
-  dữ liệu mất khi khởi động lại, chưa có DB/khóa phân tán.
-- Header `x-user-email` là định danh mô phỏng, chưa phải session/JWT có xác minh.
-- BFF đã mô tả xác thực HMAC webhook và ký vé bằng `CINEMA_CORE_WEBHOOK_SECRET`/
-  `CINEMA_CORE_TICKET_SECRET`. Production thiếu secret trả `SERVER_CONFIGURATION_ERROR`,
-  không fallback khóa phát triển. Không mang nhận xét webhook cũ tại mốc `549d7b2` sang code mới.
-- Vé chỉ tạo sau kết quả hợp lệ; đơn `CONFIRMED` được bảo toàn trước webhook muộn. Khoản thu thêm
-  từ attempt khác và thu sau hết hạn được đưa vào đối soát, chưa chứng minh hoàn tiền thực đã tích hợp.
-- Các kết quả test của phiên code nằm trong PR tương ứng, không được tái xác nhận từ việc merge docs.
+- **Identity & Access (`services/identity-service`):** sở hữu Better Auth (`1.7.26`), Drizzle ORM (`0.45.4` + PostgreSQL migrations với ID UUIDv7 từ Better Auth), Argon2id (`@node-rs/argon2`), giới hạn thử sai Redis HMAC (`5` lần/15 phút theo email, `30` lần/phút theo IP), chế độ phiên `STANDARD` / `REMEMBERED`, endpoint `session/touch` và `logout-current` kiểm hậu điều kiện DB. Các luồng đăng ký (`007`), xác minh email (`A-02`), đổi/khôi phục mật khẩu (`A-04`/`A-05`), MFA/vai trò vận hành và phát hành JWT/JWKS độc lập chưa triển khai.
+- **Customer Web (`apps/customer-web`):** `AuthSessionProvider` + `/api/auth/[...path]` + `identity-client.ts` nối trực tiếp tới Identity Service; các route private (`hold`, `orders`, `payment/intent`, `tickets`) xác minh `AuthContext` ở máy chủ (không tin `x-user-email` hoặc `userId` tự khai từ client). Dữ liệu chủ hold/đơn dùng `ownerUserId`; danh mục công khai và webhook HMAC giữ hoạt động độc lập khi Identity gián đoạn.
+- **Cinema Core & Adapter giao dịch:** Core độc lập vẫn chưa có runtime và `CINEMA_CORE_URL` chưa được đấu nối; adapter ghế/hold/đơn/thanh toán vẫn dùng process-memory Maps (xác thực HMAC webhook và ký vé bằng `CINEMA_CORE_WEBHOOK_SECRET` / `CINEMA_CORE_TICKET_SECRET`, production thiếu secret trả `SERVER_CONFIGURATION_ERROR`).
+- **Phần A-03 còn mở:** phần Customer Mobile (`US4`, `T003`, `T035`–`T043`) và các bước review/bàn giao chính thức (`T046`–`T048`) chưa triển khai.
+- **Hợp đồng dữ liệu (`packages/contracts`):** đã bổ sung schema Zod 4 cho nhóm Auth A-03 (`src/auth/schemas.ts`) và bỏ `userEmail` khỏi `CreateHoldRequest`/`ReleaseHoldRequest`/`CreateOrderRequest`; các nhóm domain DTO khác và pipeline codegen Pydantic (ADR-0014) vẫn chưa migrate.
 
 ## Known Limitations
 
@@ -90,13 +84,16 @@ Các ghi nhận dưới đây lấy từ nguồn kỹ thuật đó; lần xử l
   [ADR-0020](docs/06-decisions/0020-opentelemetry-alloy-and-grafana-cloud.md), giữ LangSmith riêng cho Agent.
   Chưa chọn gói/topology hoặc xác nhận instrumentation, dashboard/cảnh báo và telemetry runtime.
 - Bộ kiểm thử mục tiêu đã chọn tại [ADR-0021](docs/06-decisions/0021-layered-testing-stack-for-platform.md).
-  Chưa cài công cụ, migrate suite `node:test` hoặc chạy stack kiểm thử mới;
-  lựa chọn không tái xác nhận kết quả test trước đây.
+  Đã cài và kích hoạt **Vitest, React Testing Library, Playwright và Testcontainers (Node)** cho
+  `packages/contracts`, `services/identity-service` và `apps/customer-web` cùng suite `node:test` cũ;
+  phần Jest/jest-expo/RNTL/Maestro (Mobile), pytest/Testcontainers Python (Agent) và k6 chưa cài đặt hoặc chạy.
 - GitHub Actions với GitHub-hosted Linux, Buildx/BuildKit và GHCR đã chọn tại
   [ADR-0022](docs/06-decisions/0022-github-actions-buildx-and-ghcr-for-ci.md).
-  [Workflow CI nền](.github/workflows/ci.yml) kiểm suite `node:test`, kiểu, build Customer Web và tài liệu
-  cho PR vào `main`/push `main`; bằng chứng thực thi theo SHA thuộc PR/Actions tương ứng.
-  Chưa có Dockerfile hoặc publish image; hosting/CD chưa chọn, giữ quyết định hoãn.
+  [Workflow CI nền](.github/workflows/ci.yml) kiểm `test:all`, `test:identity:unit`, `test:identity` (Testcontainers), kiểu TypeScript,
+  build Customer Web, cấu hình/build Docker Compose và tài liệu (`check-kit.ps1`) cho PR vào `main`/push `main`.
+  Đã có [`apps/customer-web/Dockerfile`](apps/customer-web/Dockerfile), [`services/identity-service/Dockerfile`](services/identity-service/Dockerfile),
+  [`docker-compose.dev.yml`](docker-compose.dev.yml) và [`docker-compose.prod.yml`](docker-compose.prod.yml);
+  publish image GHCR, hosting và CD vẫn giữ quyết định hoãn.
 - MMKV bật mã hóa + SecureStore giữ khóa đã chọn cho snapshot vé offline trên Customer Mobile tại
   [ADR-0023](docs/06-decisions/0023-encrypted-mmkv-for-offline-mobile-tickets.md).
   Chưa cài/build hoặc kiểm mã hóa/native lifecycle; thiết bị nhân viên vẫn cần Core online khi soát.

@@ -5,6 +5,7 @@
 **Status**: Accepted — v0.3.2, làm rõ trạng thái/nguồn sau rà checklist; giữ hành vi và SC của v0.3.1. Bản nền v0.3.0 được duyệt trong hội thoại ngày 2026-11-20; ba nhóm quyết định mật khẩu sau đó được chủ sản phẩm chọn A. Chủ sản phẩm đã cho chuyển sang tasks, yêu cầu hoàn tất review tài liệu và đồng ý cách tính giới hạn thử sai ghi tại plan v0.3.0. Chưa cấp quyền code/cài đặt/runtime.
 **Approval**: “tôi duyệt bản spec này”, hội thoại A-03 ngày 2026-11-20. SHA256 nội dung được trình duyệt trước khi bổ sung ghi nhận phê duyệt: `FE88A03201D8510F98242CBF174D39927BE5ED72AD069F923FB0026415475D87`; code nền `2a007797ac9ce542d9747aad0f44f3e430eec581`. Chưa có commit hoặc URL phê duyệt riêng; thay đổi trạng thái này không tự chọn giá trị PWD còn mở.
 **Input**: Chuẩn bị một spec A-03 cho Customer Web và Customer Mobile iOS/Android; có cả phiên thường và phiên ghi nhớ. Có thể chia triển khai Web trước, Mobile sau trong plan. Chưa viết code/migration, cài dependency, commit/push/merge/deploy.
+**Implementation Sync (`2026-11-29`)**: Đợt **Customer Web + Identity Service + Docker (`dev`/`prd`)** đã được triển khai và merge lên `main` (`208c2ec0cfd5d7e704c414e5bda62b0e62643790`, PR #12). Đợt **Customer Mobile (`US4`, `T003`, `T035`–`T043`)** và **closeout tổng thể (`T046`–`T048`)** vẫn chưa triển khai; trạng thái Web không thay bằng chứng cho iOS/Android.
 
 ## Phạm vi và nguồn thẩm quyền
 

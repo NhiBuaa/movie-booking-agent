@@ -47,9 +47,17 @@ Chủ sản phẩm xác nhận trong hội thoại A-03 ngày 2026-11-20: “K�
 
 Worktree/hash giúp đọc đúng đầu vào, không là runtime hoặc quyền migration. Khi nguồn hợp nhất, cập nhật link đến chủ tài liệu thay vì sao chép.
 
-## Hiện trạng code đã đọc
+## Hiện trạng code nền lúc lập spec (`2a00779`, trước triển khai)
 
-CodeGraph tại checkout chính: index complete, không pending changes/worktree mismatch; kết hợp đọc nguồn có chọn lọc. Chưa chạy app/test trong bước tài liệu này.
+> **Cập nhật sau PR #12 (`main` `208c2ec0cfd5d7e704c414e5bda62b0e62643790`, 2026-11-29):** Các dòng dưới đây về `LoginView`, `x-user-email`, `packages/contracts` và `services/identity-service` đã được thay thế cho phần Web + Identity. Phần `apps/customer-mobile` vẫn giữ hiện trạng chỉ có tài liệu (`US4` chưa triển khai).
+
+| Thành phần đã cập nhật trên `main` (`208c2ec`) | Hiện trạng hiện hành |
+|---|---|
+| [`services/identity-service`](../../../services/identity-service/README.md) | Đã triển khai Better Auth `1.7.26`, Drizzle/PostgreSQL (`src/db/schema.ts`, `drizzle/`), Redis rate limiter (`src/login-limiter.ts`), `@node-rs/argon2`, `session/touch` và `logout-current`, kèm `Dockerfile`. |
+| [`packages/contracts/src/auth/schemas.ts`](../../../packages/contracts/src/auth/schemas.ts) | Đã thêm Zod 4 boundary/snapshot/error schemas A-03; bỏ `userEmail` khỏi `CreateHoldRequest`/`ReleaseHoldRequest`/`CreateOrderRequest`; `types.ts` cũ chỉ giữ tạm cho caller chưa migrate. |
+| [`apps/customer-web` auth & BFF](../../../apps/customer-web/src/server/auth-context.ts) | `LoginView`, `AuthSessionProvider`, `/api/auth/[...path]` và route private (`hold`, `orders`, `payment/intent`, `tickets`) đã chuyển sang phiên thật + `AuthContext` ở máy chủ (không dùng `x-user-email`), kèm sửa ổn định chiều rộng `Header` khi chuyển tab và `Dockerfile`/`docker-compose.{dev,prod}.yml`. |
+
+CodeGraph tại checkout chính ban đầu: index complete, không pending changes/worktree mismatch; kết hợp đọc nguồn có chọn lọc. Chưa chạy app/test ở mốc đối chiếu ban đầu bên dưới:
 
 | Nguồn | Quan sát tại code nền | Hệ quả với plan |
 |---|---|---|

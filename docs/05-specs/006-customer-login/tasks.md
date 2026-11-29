@@ -1,14 +1,16 @@
 # Tasks: A-03 — Đăng nhập khách hàng Web và Mobile
 
-**Version**: v0.2.0 — 2026-11-20, 48 task chưa thực thi; bổ sung quyết định thử sai và hòa giải tài liệu sau review checklist.
+**Version**: v0.2.0 — 2026-11-20 (đã cập nhật trạng thái Web + Identity sau PR #12 / `208c2ec` ngày 2026-11-29).
+**Sync Status (`2026-11-29`)**:
+- **Đã hoàn tất & hợp nhất vào `main` (`208c2ec0cfd5d7e704c414e5bda62b0e62643790`, PR #12):** Các task đánh dấu `[X]` (`T001`–`T002`, `T004`–`T034`) và phần Web của `T044`–`T045`, kèm bổ sung Dockerfiles/Compose `dev` và `prd`.
+- **Còn mở (chưa thực thi, giữ `[ ]`):** `T003` (Figma native), toàn bộ `Phase 6 — US4` (`T035`–`T043` cho Customer Mobile iOS/Android), phần Mobile trong `T044`–`T045`, và bước review độc lập / closeout toàn tính năng (`T046`–`T048`).
 **Input**: [spec v0.3.2](spec.md), [plan v0.3.0](plan.md), [research](research.md), [data model](data-model.md), [HTTP contract](contracts/auth-http.md), [quickstart](quickstart.md), [password policy v0.2.0](../../04-standards/password-policy.md).
-**Authority**: Chủ sản phẩm yêu cầu “phân thành task đi” sau khi được trình plan, sau đó yêu cầu hoàn tất review và đồng ý cách tính thử sai ghi tại plan §4. Bản plan gốc dùng chia việc có SHA256 `CDDDE41F7C675F0E4919FAA3BBB1B9E436AB1133DAB9950E37D6C4ABCC9FDC21` trước bổ sung ghi nhận chuyển bước. Nền code `2a007797ac9ce542d9747aad0f44f3e430eec581`; tham chiếu phê duyệt là hội thoại hiện tại, chưa có commit/URL riêng. Các task vẫn chưa được cấp quyền thực thi.
+**Authority (mốc lập tasks `2026-11-20`)**: Chủ sản phẩm yêu cầu “phân thành task đi” sau khi được trình plan, sau đó yêu cầu hoàn tất review và đồng ý cách tính thử sai ghi tại plan §4. Bản plan gốc dùng chia việc có SHA256 `CDDDE41F7C675F0E4919FAA3BBB1B9E436AB1133DAB9950E37D6C4ABCC9FDC21` trước bổ sung ghi nhận chuyển bước. Nền code tại thời điểm lập plan là `2a007797ac9ce542d9747aad0f44f3e430eec581`; tại thời điểm đó các task chưa được cấp quyền thực thi.
 
-## Giới hạn quyền và cách đọc
+## Quy tắc đọc và phạm vi còn lại
 
-Chỉ việc soạn tasks/phân tích tài liệu được thực hiện ở đợt này. Mọi checkbox dưới đây là công việc tương lai,
-không cấp quyền implement, migration, cài package, dựng runtime, sử dụng tài nguyên hoặc commit/push/merge/deploy.
-T001 là điều kiện trước bất kỳ thao tác triển khai nào; không đánh dấu nó đạt từ yêu cầu chia tasks.
+> Ghi chú đồng bộ: Đoạn quy ước ban đầu ở ngày `2026-11-20` tách quyền soạn tasks khỏi quyền triển khai; hiện nay các mục `[X]` đã được thực thi cho đợt Web + Identity (`main` `208c2ec`), chỉ các mục `[ ]` là phần công việc còn lại và không tự cấp quyền merge/deploy hay mở rộng ngoài scope Mobile/closeout.
+T001 là điều kiện trước bất kỳ thao tác triển khai nào (đã hoàn tất cho đợt Web; đợt Mobile tái kiểm điều kiện thiết bị/Figma trước khi mở `T035`/`T039`).
 
 - Đường dẫn code tương đối với root repository; file chưa có là đích dự kiến, không phải bằng chứng đã tồn tại.
 - `[P]` chỉ cơ hội làm song song **sau các phụ thuộc đã nêu**, ở file/tài nguyên tách biệt; không tự dispatch agent.
@@ -145,10 +147,9 @@ Handoff cho agent code chỉ khi findings chặn của analyze đã được gi�
 phần bị chặn, bundle T001 được cấp và Figma gate áp dụng ở nhánh native. Mọi routine task trong scope
 phải giữ tiêu chí trên; đổi kiến trúc/policy/acceptance/provider/authority cần trình người dùng.
 
-## Ánh xạ yêu cầu – thiết kế – task – hiện trạng
+## Ánh xạ yêu cầu – thiết kế – task – hiện trạng nền (mốc 2026-11-20)
 
-Hiện trạng đối chiếu ở code nền nêu đầu file, đọc ngày 2026-11-20; chỉ đọc nguồn, chưa chạy runtime.
-Không có CodeGraph index ở worktree tài liệu này; đối chiếu bằng đọc/rg có chọn lọc, không coi graph thiếu là thiếu caller.
+Bảng dưới đây ghi lại sai lệch đối chiếu tại **code nền `2a00779` trước triển khai** (đọc ngày `2026-11-20`). Sau PR #12 (`main` `208c2ec`), toàn bộ sai lệch phía **Identity Service (`services/identity-service`)** và **Customer Web (`apps/customer-web` — `FR-001`–`FR-020`)** đã được xử lý; chỉ các dòng liên quan tới **Customer Mobile (`FR-021`–`FR-024`, `T003`, `T035`–`T043`)** và nghiệm thu tổng thể (`T046`–`T048`) là phần còn lại.
 
 | FR | Thiết kế | Tasks | Hiện trạng / sai lệch cần xử lý |
 |---|---|---|---|
