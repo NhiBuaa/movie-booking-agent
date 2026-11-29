@@ -7,7 +7,7 @@ import styles from '../styles/agent-strip.module.css';
 
 export const AgentStrip: React.FC = () => {
   return (
-    <section className={styles.agentStripSection} aria-label="AI Assistant Quick Access">
+    <section className={styles.agentStripSection} aria-label="AI Assistant Quick Access" data-discovery-reveal>
       <div className={styles.stripContainer}>
         <div className={styles.contentGroup}>
           <Bot size={18} color="#ffffff" className={styles.commentsIcon} aria-hidden="true" />

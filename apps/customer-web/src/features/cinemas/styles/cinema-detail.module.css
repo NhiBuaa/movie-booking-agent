@@ -5,6 +5,12 @@
   padding-bottom: 80px;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .detailPage [data-cinema-reveal-pending]:not(:focus-within) {
+    opacity: 0;
+  }
+}
+
 .container {
   width: 100%;
   max-width: 1840px;

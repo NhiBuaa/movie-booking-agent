@@ -41,7 +41,7 @@ export const QuickBookingBar: React.FC = () => {
   };
 
   return (
-    <section className={styles.quickBookingSection} aria-label="Quick Booking" ref={containerRef}>
+    <section className={styles.quickBookingSection} aria-label="Quick Booking" ref={containerRef} data-discovery-reveal>
       <div className={styles.band}>
         <div className={styles.labelGroup}>
           <Zap size={14} color="#da291c" fill="#da291c" className={styles.boltIcon} aria-hidden="true" />

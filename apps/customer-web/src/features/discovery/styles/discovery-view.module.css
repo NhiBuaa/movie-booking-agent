@@ -5,3 +5,22 @@
   display: flex;
   flex-direction: column;
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .discoveryView [data-discovery-wait] {
+    opacity: 0;
+  }
+
+  /* Give hydration a short window to take over before the static page is shown. */
+  .discoveryView:not([data-discovery-ready]) :is(
+    [data-discovery-opening-text],
+    [data-discovery-reveal]:not(:focus-within):not(:active)
+  ) {
+    animation: openingGrace 500ms step-end;
+  }
+}
+
+@keyframes openingGrace {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}

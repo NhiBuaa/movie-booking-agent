@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { ArrowLeft, ArrowRight, MapPin, Phone, Car, Utensils, Accessibility, Film } from 'lucide-react';
 import type { CinemaDetail } from '../model/types.ts';
+import { observeCinemaReveal } from '../motion/cinema-reveal';
 import styles from '../styles/cinema-detail.module.css';
 
 interface CinemaDetailViewProps {
@@ -13,6 +14,12 @@ interface CinemaDetailViewProps {
 
 export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) => {
   const [activeDateId, setActiveDateId] = useState(cinema.availableDates[0]?.id || 'd1');
+  const detailRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const detail = detailRef.current;
+    if (detail) return observeCinemaReveal(detail);
+  }, [cinema.id]);
 
   const renderAmenityIcon = (iconName: string) => {
     switch (iconName) {
@@ -29,7 +36,7 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
   };
 
   return (
-    <div className={styles.detailPage}>
+    <div className={styles.detailPage} ref={detailRef}>
       <div className={styles.container}>
         {/* 02. Breadcrumb & Back */}
         <div className={styles.navRow}>
@@ -44,7 +51,7 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
         </div>
 
         {/* 03. Editorial Billboard */}
-        <section className={styles.editorialBillboard} aria-label="Hình ảnh cụm rạp">
+        <section className={styles.editorialBillboard} aria-label="Hình ảnh cụm rạp" data-cinema-reveal>
           <Image
             src={cinema.billboardImageUrl}
             alt={cinema.name}
@@ -58,7 +65,7 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
         </section>
 
         {/* 04. Venue Info & Amenities */}
-        <section className={styles.venueInfoCard} aria-label="Thông tin và tiện ích rạp">
+        <section className={styles.venueInfoCard} aria-label="Thông tin và tiện ích rạp" data-cinema-reveal>
           <div className={styles.venueTopRow}>
             <h1 className={styles.venueName}>{cinema.name}</h1>
             <span className={styles.statusBadge}>{cinema.statusText}</span>
@@ -119,7 +126,7 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
         <section className={styles.movieCardsList} aria-label="Danh sách phim và suất chiếu">
           {cinema.movies.map((movie) => (
             <article key={movie.id} className={styles.movieShowtimeCard}>
-              <div className={styles.moviePosterCol}>
+              <div className={styles.moviePosterCol} data-cinema-reveal>
                 <Image
                   src={movie.posterUrl}
                   alt={movie.title}

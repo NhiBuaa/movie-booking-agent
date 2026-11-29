@@ -30,7 +30,7 @@ export const MovieGallery: React.FC<MovieGalleryProps> = ({ movies }) => {
   return (
     <section className={styles.gallerySection} id="movies" aria-label="Movie Gallery">
       {/* Controls Header */}
-      <div className={styles.galleryControlsHeader}>
+      <div className={styles.galleryControlsHeader} data-discovery-reveal>
         {/* Tabs: Đang chiếu / Sắp chiếu */}
         <div className={styles.tabsGroup} role="tablist">
           <button
@@ -87,7 +87,7 @@ export const MovieGallery: React.FC<MovieGalleryProps> = ({ movies }) => {
       {/* Cards Grid */}
       <div className={styles.cardsGrid}>
         {displayedMovies.map((movie) => (
-          <div key={movie.id} className={styles.movieCard}>
+          <div key={movie.id} className={styles.movieCard} data-discovery-reveal="card">
             <div className={styles.posterContainer}>
               <img src={movie.posterUrl} alt={movie.title} className={styles.posterImg} />
               <div className={styles.formatBadge}>[ {movie.format} ]</div>
