@@ -116,11 +116,10 @@ export const apiClient = {
         method: 'POST',
         body: JSON.stringify(req),
       }),
-    release: (holdId: string, userEmail?: string) =>
+    release: (holdId: string) =>
       requestJson<{ released: boolean }>('/api/hold', {
         method: 'DELETE',
-        headers: userEmail ? { 'x-user-email': userEmail } : undefined,
-        body: JSON.stringify({ holdId, userEmail }),
+        body: JSON.stringify({ holdId }),
       }),
   },
 
@@ -133,10 +132,9 @@ export const apiClient = {
   },
 
   payment: {
-    createIntent: (req: CreatePaymentIntentRequest, userEmail?: string) =>
+    createIntent: (req: CreatePaymentIntentRequest) =>
       requestJson<PaymentIntentResponse>('/api/payment/intent', {
         method: 'POST',
-        headers: userEmail ? { 'x-user-email': userEmail } : undefined,
         body: JSON.stringify(req),
       }),
     processWebhook: (payload: PaymentWebhookPayload) =>
@@ -147,12 +145,9 @@ export const apiClient = {
   },
 
   tickets: {
-    get: (ticketCodeOrBookingId: string, userEmail?: string) =>
+    get: (ticketCodeOrBookingId: string) =>
       requestJson<ETicketDto>(
-        `/api/tickets/${encodeURIComponent(ticketCodeOrBookingId)}`,
-        {
-          headers: userEmail ? { 'x-user-email': userEmail } : undefined,
-        }
+        `/api/tickets/${encodeURIComponent(ticketCodeOrBookingId)}`
       ),
   },
 };

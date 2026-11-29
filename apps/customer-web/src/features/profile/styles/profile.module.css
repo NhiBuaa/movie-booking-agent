@@ -142,6 +142,7 @@
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.06em;
+  white-space: nowrap;
 }
 
 .memberCodePoints {
@@ -441,6 +442,8 @@
 
 .cinemaSelect {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   height: 40px;
   background-color: #121212;
   border: 1px solid #303030;
@@ -722,3 +725,173 @@
   font-weight: 700;
   cursor: pointer;
 }
+
+/* ================= A-03 Identity & Auth Gate Extensions ================= */
+.authGateCard {
+  background-color: var(--color-notte-profonda, #181818);
+  border: 1px solid var(--color-grafite, #303030);
+  padding: 36px 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.authGateTitle {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--color-bianco-ferrari, #ffffff);
+  text-transform: uppercase;
+}
+
+.authGateDesc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-argento-chiaro, #d2d2d2);
+  max-width: 640px;
+}
+
+.authGateActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.primaryCtaLink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 22px;
+  background-color: var(--color-rosso-corsa, #da291c);
+  border: 1px solid var(--color-rosso-corsa, #da291c);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.primaryCtaLink:hover {
+  background-color: #b71c1c;
+}
+
+.secondaryActionBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 20px;
+  background-color: var(--color-carbone-nero, #000000);
+  border: 1px solid var(--color-grafite, #303030);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.statusBanner {
+  padding: 14px 16px;
+  margin-bottom: 18px;
+  background-color: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--color-grafite, #303030);
+  border-left: 3px solid var(--color-bianco-ferrari, #ffffff);
+  color: var(--color-bianco-ferrari, #ffffff);
+  font-size: 13px;
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.statusBannerWarning {
+  background-color: rgba(217, 119, 6, 0.14);
+  border-color: var(--color-warning, #d97706);
+  border-left-color: var(--color-warning, #d97706);
+}
+
+.statusBannerError {
+  background-color: rgba(218, 41, 28, 0.16);
+  border-color: var(--color-rosso-corsa, #da291c);
+  border-left-color: var(--color-rosso-corsa, #da291c);
+}
+
+.readOnlyValue {
+  padding: 10px 12px;
+  background-color: var(--color-carbone-nero, #000000);
+  border: 1px solid var(--color-grafite, #303030);
+  color: var(--color-bianco-ferrari, #ffffff);
+  font-size: 13px;
+  word-break: break-word;
+}
+
+.primaryCtaLink:focus-visible,
+.secondaryActionBtn:focus-visible,
+.logoutBtn:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
+}
+
+@media (max-width: 1024px) {
+  .container {
+    padding: 20px 16px 40px;
+  }
+  .titleRow {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .pageTitle {
+    font-size: 20px;
+  }
+  .overviewCard {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 16px;
+  }
+  .overviewLeft {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 14px;
+  }
+  .membershipLine {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .shortcutsGrid {
+    grid-template-columns: 1fr;
+  }
+  .mainGrid {
+    grid-template-columns: 1fr;
+  }
+  .personalColumn,
+  .preferencesColumn {
+    padding: 16px;
+    min-width: 0;
+  }
+  .checkboxGrid4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .prefRadioGrid3 {
+    grid-template-columns: 1fr;
+  }
+  .prefActionsRow {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+@media (max-width: 520px) {
+  .checkboxGrid4 {
+    grid-template-columns: 1fr;
+  }
+}
+

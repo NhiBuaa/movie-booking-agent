@@ -1,0 +1,277 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { AuthErrorCode } from '@platform/contracts';
+import type { IdentityConfig } from './config.ts';
+
+export interface SafeAuthLogEntry {
+  ts: string;
+  component: string;
+  step: string;
+  durationMs: number;
+  code: string;
+  outcome: 'ok' | 'rejected' | 'error';
+}
+
+export type AuthLogSink = (entry: SafeAuthLogEntry) => void;
+
+const ALLOWED_LOG_KEYS = new Set<keyof SafeAuthLogEntry>([
+  'ts',
+  'component',
+  'step',
+  'durationMs',
+  'code',
+  'outcome',
+]);
+
+export function sanitizeAuthLogEntry(raw: Record<string, unknown>): SafeAuthLogEntry {
+  const safeStep = typeof raw.step === 'string' ? raw.step.replace(/[^a-zA-Z0-9_.:-]/g, '_').slice(0, 64) : 'unknown';
+  const safeComponent =
+    typeof raw.component === 'string' ? raw.component.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 48) : 'identity';
+  const safeCode =
+    typeof raw.code === 'string' ? raw.code.replace(/[^A-Z0-9_]/gi, '_').slice(0, 48) : 'UNKNOWN';
+  const duration =
+    typeof raw.durationMs === 'number' && Number.isFinite(raw.durationMs) && raw.durationMs >= 0
+      ? Math.round(raw.durationMs * 100) / 100
+      : 0;
+  const outcome =
+    raw.outcome === 'ok' || raw.outcome === 'rejected' || raw.outcome === 'error' ? raw.outcome : 'error';
+
+  const entry: SafeAuthLogEntry = {
+    ts: typeof raw.ts === 'string' && !Number.isNaN(Date.parse(raw.ts)) ? raw.ts : new Date().toISOString(),
+    component: safeComponent,
+    step: safeStep,
+    durationMs: duration,
+    code: safeCode,
+    outcome,
+  };
+
+  for (const key of Object.keys(entry)) {
+    if (!ALLOWED_LOG_KEYS.has(key as keyof SafeAuthLogEntry)) {
+      delete (entry as unknown as Record<string, unknown>)[key];
+    }
+  }
+  return entry;
+}
+
+export function createRedactedLogger(sink: AuthLogSink = (entry) => console.info(JSON.stringify(entry))) {
+  return {
+    record(entry: Omit<SafeAuthLogEntry, 'ts'> & { ts?: string }) {
+      sink(sanitizeAuthLogEntry(entry as Record<string, unknown>));
+    },
+    betterAuthLogger: {
+      level: 'warn' as const,
+      log(level: 'info' | 'warn' | 'error' | 'debug', _message: string) {
+        if (level === 'debug') return;
+        sink(
+          sanitizeAuthLogEntry({
+            component: 'better-auth',
+            step: `library_${level}`,
+            durationMs: 0,
+            code: level === 'error' ? 'BETTER_AUTH_ERROR' : 'BETTER_AUTH_EVENT',
+            outcome: level === 'error' ? 'error' : 'rejected',
+          })
+        );
+      },
+    },
+  };
+}
+
+export type AllowedRouteId = 'sign_in_email' | 'get_session' | 'session_touch' | 'logout_current' | 'health';
+
+const ROUTE_ALLOWLIST: ReadonlyArray<{ method: string; path: string; id: AllowedRouteId }> = [
+  { method: 'POST', path: '/api/auth/sign-in/email', id: 'sign_in_email' },
+  { method: 'GET', path: '/api/auth/get-session', id: 'get_session' },
+  { method: 'POST', path: '/api/auth/session/touch', id: 'session_touch' },
+  { method: 'POST', path: '/api/auth/logout-current', id: 'logout_current' },
+  { method: 'GET', path: '/health', id: 'health' },
+];
+
+export function matchAllowedRoute(method: string | undefined, pathname: string): AllowedRouteId | null {
+  const upper = (method ?? '').toUpperCase();
+  const found = ROUTE_ALLOWLIST.find((route) => route.method === upper && route.path === pathname);
+  return found ? found.id : null;
+}
+
+export function applyAuthSecurityHeaders(res: ServerResponse, allowedCorsOrigin?: string): void {
+  res.setHeader('Cache-Control', 'no-store, private');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Vary', 'Cookie, Origin');
+
+  if (allowedCorsOrigin) {
+    res.setHeader('Access-Control-Allow-Origin', allowedCorsOrigin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-client-origin');
+  }
+}
+
+export function writeAuthErrorResponse(
+  res: ServerResponse,
+  status: number,
+  code: string,
+  message: string,
+  extraHeaders?: Record<string, string>
+): void {
+  applyAuthSecurityHeaders(res);
+  if (extraHeaders) {
+    for (const [k, v] of Object.entries(extraHeaders)) {
+      res.setHeader(k, v);
+    }
+  }
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.end(
+    JSON.stringify({
+      code,
+      message,
+    })
+  );
+}
+
+export function isTrustedWebOrigin(origin: string, config: IdentityConfig): boolean {
+  return config.trustedWebOrigins.includes(origin);
+}
+
+export function isTrustedNativeOrigin(originHeader: string, config: IdentityConfig): boolean {
+  const lower = originHeader.toLowerCase();
+  return config.trustedNativeSchemes.some((scheme) => lower.startsWith(scheme));
+}
+
+export interface CsrfCheckResult {
+  allowed: boolean;
+  allowedCorsOrigin?: string;
+  reason?: string;
+}
+
+export function checkOriginAndCsrf(
+  req: IncomingMessage,
+  routeId: AllowedRouteId | 'OPTIONS',
+  config: IdentityConfig
+): CsrfCheckResult {
+  const originHeaderRaw = req.headers.origin;
+  const originHeader = typeof originHeaderRaw === 'string' ? originHeaderRaw.trim() : '';
+  const nativeOriginRaw = req.headers['x-client-origin'];
+  const nativeOrigin = typeof nativeOriginRaw === 'string' ? nativeOriginRaw.trim() : '';
+  const secFetchSiteRaw = req.headers['sec-fetch-site'];
+  const secFetchSite = typeof secFetchSiteRaw === 'string' ? secFetchSiteRaw.trim().toLowerCase() : '';
+
+  if (secFetchSite === 'cross-site') {
+    return { allowed: false, reason: 'CROSS_SITE_FETCH_FORBIDDEN' };
+  }
+
+  if (originHeader) {
+    if (isTrustedWebOrigin(originHeader, config)) {
+      if (routeId !== 'OPTIONS' && routeId !== 'get_session' && routeId !== 'health') {
+        if (!hasSafeJsonContentType(req)) {
+          return { allowed: false, reason: 'UNSUPPORTED_MEDIA_TYPE' };
+        }
+      }
+      return { allowed: true, allowedCorsOrigin: originHeader };
+    }
+    if (isTrustedNativeOrigin(originHeader, config)) {
+      if (routeId === 'OPTIONS') {
+        return { allowed: false, reason: 'PREFLIGHT_ORIGIN_FORBIDDEN' };
+      }
+      if (routeId !== 'get_session' && routeId !== 'health' && !hasSafeJsonContentType(req)) {
+        return { allowed: false, reason: 'UNSUPPORTED_MEDIA_TYPE' };
+      }
+      return { allowed: true };
+    }
+    return { allowed: false, reason: 'UNTRUSTED_ORIGIN' };
+  }
+
+  if (routeId === 'OPTIONS') {
+    return { allowed: false, reason: 'PREFLIGHT_ORIGIN_REQUIRED' };
+  }
+
+  // Browser GET/health or trusted native custom fetch without browser Origin header
+  if (routeId === 'get_session' || routeId === 'health') {
+    return { allowed: true };
+  }
+
+  if (nativeOrigin && isTrustedNativeOrigin(nativeOrigin, config) && hasSafeJsonContentType(req)) {
+    return { allowed: true };
+  }
+
+  return { allowed: false, reason: 'CSRF_ORIGIN_REQUIRED' };
+}
+
+function hasSafeJsonContentType(req: IncomingMessage): boolean {
+  const rawCt = req.headers['content-type'];
+  if (!rawCt || typeof rawCt !== 'string') {
+    // Allow empty-body POST without form encoding if Content-Length is 0
+    const len = Number.parseInt(String(req.headers['content-length'] ?? '0'), 10);
+    return len === 0;
+  }
+  const mediaType = rawCt.split(';')[0]?.trim().toLowerCase() ?? '';
+  return mediaType === 'application/json';
+}
+
+export class PayloadTooLargeError extends Error {
+  constructor(limitBytes: number) {
+    super(`Request body exceeded ${limitBytes} bytes limit.`);
+    this.name = 'PayloadTooLargeError';
+  }
+}
+
+export async function readBoundedBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+  const rawContentLength = req.headers['content-length'];
+  if (rawContentLength !== undefined) {
+    const declared = Number.parseInt(String(rawContentLength), 10);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      req.resume();
+      throw new PayloadTooLargeError(maxBytes);
+    }
+  }
+
+  const chunks: Buffer[] = [];
+  let total = 0;
+
+  return new Promise<Buffer>((resolve, reject) => {
+    let settled = false;
+    req.on('data', (chunk: Buffer | string) => {
+      if (settled) return;
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+      total += buf.byteLength;
+      if (total > maxBytes) {
+        settled = true;
+        req.pause();
+        req.destroy();
+        reject(new PayloadTooLargeError(maxBytes));
+        return;
+      }
+      chunks.push(buf);
+    });
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks));
+    });
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+  });
+}
+
+export function extractClientIp(req: IncomingMessage, config: IdentityConfig): string {
+  if (config.trustProxy) {
+    const xff = req.headers['x-forwarded-for'];
+    if (typeof xff === 'string' && xff.trim().length > 0) {
+      const first = xff.split(',')[0]?.trim();
+      if (first) return first;
+    }
+  }
+  return req.socket.remoteAddress ?? 'unknown';
+}
+
+export function mapCsrfRejectionToStatus(reason: string | undefined): {
+  status: number;
+  code: string;
+} {
+  if (reason === 'UNSUPPORTED_MEDIA_TYPE') {
+    return { status: 400, code: AuthErrorCode.BAD_REQUEST };
+  }
+  return { status: 403, code: AuthErrorCode.FORBIDDEN };
+}

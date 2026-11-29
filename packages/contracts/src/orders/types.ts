@@ -20,7 +20,7 @@ export interface VoucherInfoDto {
 export interface CreateOrderRequest {
   holdId: string;
   showtimeId: string;
-  userEmail: string;
+  contactEmail?: string;
   userPhone?: string;
   combos?: { id: string; quantity: number }[];
   voucherCode?: string;

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type {
+  AuthContext,
   CreateHoldRequest,
   CreateHoldResponse,
   HeldSeatItemDto,
@@ -23,8 +24,8 @@ export interface StoredHold {
   totalPrice: number;
   seats: HeldSeatItemDto[];
   status: HoldStatus;
-  userEmail?: string;
-  userId?: string;
+  ownerUserId: string;
+  contactEmailSnapshot?: string;
 }
 
 const holdsStore = new Map<string, StoredHold>();
@@ -139,7 +140,10 @@ export type CreateHoldResult =
   | { success: true; hold: CreateHoldResponse }
   | { success: false; error: string; code: string; status: number };
 
-export function createSeatHold(req: CreateHoldRequest): CreateHoldResult {
+export function createSeatHold(
+  req: CreateHoldRequest,
+  owner: AuthContext
+): CreateHoldResult {
   if (!req || !req.showtimeId) {
     return {
       success: false,
@@ -191,18 +195,16 @@ export function createSeatHold(req: CreateHoldRequest): CreateHoldResult {
     };
   }
 
-  // Validate userEmail format if provided early
-  if (req.userEmail) {
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(req.userEmail.trim())) {
-      return {
-        success: false,
-        code: 'INVALID_EMAIL',
-        error: 'Địa chỉ email người giữ chỗ không hợp lệ.',
-        status: 400,
-      };
-    }
+  // Strictly enforce verified server-side owner identity
+  if (!owner || !owner.userId || !owner.userId.trim()) {
+    return {
+      success: false,
+      code: 'UNAUTHENTICATED',
+      error: 'Yêu cầu xác thực khách hàng hợp lệ để giữ chỗ.',
+      status: 401,
+    };
   }
+  const normalizedOwnerUserId = owner.userId.trim();
 
   const seatMap = generateStandardSeatMap(canonicalShowtimeId);
   if (!seatMap) {
@@ -258,30 +260,10 @@ export function createSeatHold(req: CreateHoldRequest): CreateHoldResult {
     };
   }
 
-  // Strictly enforce customer email identity on hold creation
-  if (!req.userEmail || !req.userEmail.trim()) {
-    return {
-      success: false,
-      code: 'MISSING_USER_EMAIL',
-      error: 'Vui lòng cung cấp email định danh người giữ chỗ (userEmail).',
-      status: 400,
-    };
-  }
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  const normalizedUserEmail = req.userEmail.trim().toLowerCase();
-  if (!emailRegex.test(normalizedUserEmail)) {
-    return {
-      success: false,
-      code: 'INVALID_EMAIL',
-      error: 'Địa chỉ email người giữ chỗ không hợp lệ.',
-      status: 400,
-    };
-  }
-
-  // Enforce domain rule: 1 active hold per user at any time (domain-context.md Section 3)
+  // Enforce domain rule: 1 active hold per verified ownerUserId at any time
   const now = Date.now();
   for (const [_existingHoldId, existingHold] of holdsStore.entries()) {
-    if (existingHold.userEmail && existingHold.userEmail.toLowerCase() === normalizedUserEmail) {
+    if (existingHold.ownerUserId === normalizedOwnerUserId) {
       if (existingHold.status === HoldStatus.ACTIVE) {
         if (existingHold.expiresAt <= now) {
           existingHold.status = HoldStatus.EXPIRED;
@@ -321,8 +303,8 @@ export function createSeatHold(req: CreateHoldRequest): CreateHoldResult {
     totalPrice,
     seats: heldSeats,
     status: HoldStatus.ACTIVE,
-    userEmail: req.userEmail.trim().toLowerCase(),
-    userId: req.userId?.trim(),
+    ownerUserId: normalizedOwnerUserId,
+    contactEmailSnapshot: owner.email.trim().toLowerCase(),
   };
 
   holdsStore.set(holdId, storedHold);
@@ -345,7 +327,7 @@ export type ReleaseHoldResult =
   | { success: true; released: boolean }
   | { success: false; error: string; code: string; status: number };
 
-export function releaseSeatHold(holdId: string, callerEmail?: string): ReleaseHoldResult {
+export function releaseSeatHold(holdId: string, callerUserId?: string): ReleaseHoldResult {
   const hold = holdsStore.get(holdId);
   if (!hold) {
     return {
@@ -356,21 +338,14 @@ export function releaseSeatHold(holdId: string, callerEmail?: string): ReleaseHo
     };
   }
 
-  // Strictly enforce ownership: caller email is mandatory and must match hold owner
-  if (!callerEmail || !callerEmail.trim()) {
+  // Fail closed when caller identity or stored ownerUserId is missing or mismatched (no email fallback)
+  const normalizedCallerId = callerUserId?.trim();
+  const normalizedOwnerId = hold.ownerUserId?.trim();
+  if (!normalizedCallerId || !normalizedOwnerId || normalizedOwnerId !== normalizedCallerId) {
     return {
       success: false,
       code: 'FORBIDDEN',
-      error: 'Yêu cầu cung cấp email chủ sở hữu để hủy giữ chỗ.',
-      status: 403,
-    };
-  }
-
-  if (!hold.userEmail || hold.userEmail.toLowerCase() !== callerEmail.toLowerCase().trim()) {
-    return {
-      success: false,
-      code: 'FORBIDDEN',
-      error: 'Bạn không có quyền hủy giữ chỗ của người dùng khác.',
+      error: 'Bạn không có quyền hủy giữ chỗ này.',
       status: 403,
     };
   }
@@ -429,4 +404,34 @@ export function getActiveHold(holdId: string): StoredHold | null {
     return null;
   }
   return hold;
+}
+
+/**
+ * Seeds a legacy/corrupt hold missing `ownerUserId` strictly for negative security tests.
+ * Must NEVER be auto-adopted by matching email.
+ */
+export function seedMissingOwnerHoldForTesting(params: {
+  holdId: string;
+  showtimeId: string;
+  seatIds: string[];
+  contactEmailSnapshot: string;
+}): void {
+  const canonical = resolveCanonicalShowtime(params.showtimeId);
+  const canonicalId = canonical?.canonicalShowtimeId ?? params.showtimeId;
+  holdsStore.set(params.holdId, {
+    holdId: params.holdId,
+    showtimeId: canonicalId,
+    seatIds: params.seatIds,
+    expiresAt: Date.now() + 300 * 1000,
+    totalPrice: 110000 * params.seatIds.length,
+    seats: params.seatIds.map((id) => ({
+      id,
+      label: id,
+      price: 110000,
+      type: SeatType.STANDARD,
+    })),
+    status: HoldStatus.ACTIVE,
+    ownerUserId: '',
+    contactEmailSnapshot: params.contactEmailSnapshot,
+  });
 }

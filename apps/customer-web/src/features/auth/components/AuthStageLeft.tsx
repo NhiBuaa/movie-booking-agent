@@ -19,9 +19,9 @@ export const AuthStageLeft: React.FC<AuthStageLeftProps> = ({ customSubtitle }) 
           className={styles.bannerImg}
         />
         <div className={styles.bannerOverlay}>
-          <h4 className={styles.bannerTitle}>
+          <p className={styles.bannerTitle}>
             Chuyến Tàu Cuối Hè — Định dạng IMAX Laser tại CGV Vincom Đồng Khởi
-          </h4>
+          </p>
           <p className={styles.bannerMeta}>
             Tác phẩm điện ảnh được yêu thích nhất tuần · Đã xác thực 12.450 lượt vé
           </p>
@@ -44,7 +44,7 @@ export const AuthStageLeft: React.FC<AuthStageLeftProps> = ({ customSubtitle }) 
             <Bot size={20} color="#ffffff" strokeWidth={2} />
           </span>
           <div className={styles.perkTextCol}>
-            <h5 className={styles.perkTitle}>Trợ Lý Buaa AI Cá Nhân Hóa</h5>
+            <h3 className={styles.perkTitle}>Trợ Lý Buaa AI Cá Nhân Hóa</h3>
             <p className={styles.perkDesc}>
               Ghi nhớ rạp gần nhà, thể loại phim ưa thích và tự động gợi ý vị trí ghế tối ưu.
             </p>
@@ -56,7 +56,7 @@ export const AuthStageLeft: React.FC<AuthStageLeftProps> = ({ customSubtitle }) 
             <Star size={20} color="#ffffff" fill="#ffffff" strokeWidth={1.5} />
           </span>
           <div className={styles.perkTextCol}>
-            <h5 className={styles.perkTitle}>Tích Điểm Thưởng C-Points</h5>
+            <h3 className={styles.perkTitle}>Tích Điểm Thưởng C-Points</h3>
             <p className={styles.perkDesc}>
               Tích lũy 5% - 10% giá trị mỗi đơn vé và bắp nước để đổi vé xem phim miễn phí.
             </p>
@@ -68,7 +68,7 @@ export const AuthStageLeft: React.FC<AuthStageLeftProps> = ({ customSubtitle }) 
             <Ticket size={20} color="#ffffff" strokeWidth={2} />
           </span>
           <div className={styles.perkTextCol}>
-            <h5 className={styles.perkTitle}>Ví Voucher & Giữ Chỗ Linh Hoạt</h5>
+            <h3 className={styles.perkTitle}>Ví Voucher & Giữ Chỗ Linh Hoạt</h3>
             <p className={styles.perkDesc}>
               Tự động áp dụng mã giảm giá tốt nhất và quản lý vé điện tử QR không cần in ấn.
             </p>
