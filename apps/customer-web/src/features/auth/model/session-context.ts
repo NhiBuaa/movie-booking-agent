@@ -1,7 +1,14 @@
 'use client';
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { AuthErrorCode, LogoutState, type AuthSnapshot, type LoginEmailRequest, type LogoutCurrentResult } from '@platform/contracts';
+import {
+  AuthErrorCode,
+  LogoutState,
+  type AuthSnapshot,
+  type LoginEmailRequest,
+  type LoginIdentifierRequest,
+  type LogoutCurrentResult,
+} from '@platform/contracts';
 import { AuthClientError, authClient } from '../../../lib/auth-client.ts';
 
 export type AuthViewStatus = 'loading' | 'authenticated' | 'unauthenticated' | 'pending_logout' | 'error';
@@ -13,7 +20,7 @@ export interface AuthSessionState {
   pendingLogout: boolean;
   lastErrorMessage: string | null;
   refresh: () => Promise<AuthSnapshot | null>;
-  signIn: (input: LoginEmailRequest) => Promise<AuthSnapshot>;
+  signIn: (input: LoginIdentifierRequest | LoginEmailRequest) => Promise<AuthSnapshot>;
   logoutCurrent: () => Promise<LogoutCurrentResult>;
   retryLogout: () => Promise<LogoutCurrentResult>;
   recordActivity: () => Promise<void>;
@@ -56,8 +63,9 @@ export function useSessionSnapshot(): AuthSessionState {
     }
   }, []);
 
-  const signIn = useCallback(async (input: LoginEmailRequest): Promise<AuthSnapshot> => {
-    const nextSnapshot = await authClient.signInEmail(input);
+  const signIn = useCallback(async (input: LoginIdentifierRequest | LoginEmailRequest): Promise<AuthSnapshot> => {
+    const nextSnapshot =
+      'identifier' in input ? await authClient.signInIdentifier(input) : await authClient.signInEmail(input);
     setSnapshot(nextSnapshot);
     setError(null);
     setStatus('authenticated');

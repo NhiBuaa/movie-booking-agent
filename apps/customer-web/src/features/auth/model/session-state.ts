@@ -2,6 +2,7 @@ import {
   AuthErrorCode,
   type AuthSnapshot,
   type LoginEmailRequest,
+  type LoginIdentifierRequest,
   type LogoutCurrentResult,
 } from '@platform/contracts';
 import { AuthClientError, authClient } from '../../../lib/auth-client.ts';
@@ -23,6 +24,7 @@ export interface AuthBroadcastEvent {
 
 export interface WebSessionClient {
   getSession(): Promise<AuthSnapshot | null>;
+  signInIdentifier?(input: LoginIdentifierRequest): Promise<AuthSnapshot>;
   signInEmail(input: LoginEmailRequest): Promise<AuthSnapshot>;
   logoutCurrent(): Promise<LogoutCurrentResult>;
   touchSession(): Promise<AuthSnapshot>;
@@ -269,7 +271,7 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
     return refreshInternal();
   }
 
-  async function signIn(input: LoginEmailRequest): Promise<AuthSnapshot> {
+  async function signIn(input: LoginIdentifierRequest | LoginEmailRequest): Promise<AuthSnapshot> {
     return lockManager.request(AUTH_LOCK_NAME, async () => {
       const opGen = ++state.generation;
       // Clear any previous user snapshot immediately before transitioning account
@@ -279,7 +281,10 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
         generation: opGen,
       });
 
-      const signedInSnapshot = await client.signInEmail(input);
+      const signedInSnapshot =
+        'identifier' in input
+          ? await (client.signInIdentifier ? client.signInIdentifier(input) : authClient.signInIdentifier(input))
+          : await client.signInEmail(input);
 
       // Post-sign-in cookie verification guards against concurrent sibling-tab cookie mutations
       let authoritativeSnapshot: AuthSnapshot | null = signedInSnapshot;

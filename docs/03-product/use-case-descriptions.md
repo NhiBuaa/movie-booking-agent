@@ -68,7 +68,7 @@ Timeout tra cứu mã thao tác cũ, không mặc định tạo lệnh mới. To
 
 - **Actor/kích hoạt:** khách chưa đăng nhập, gồm người đã có tài khoản khách hoặc được cấp vai trò vận hành muốn truy cập chức năng xác thực.
 - **Điều kiện trước:** có thông tin đăng nhập; quyền vận hành phải được cấp nội bộ nếu cần.
-- **Luồng:** cung cấp email/mật khẩu → xác thực → thiết lập phiên → truy cập chức năng thuộc quyền.
+- **Luồng:** cung cấp email hoặc số điện thoại và mật khẩu → xác thực → thiết lập phiên → truy cập chức năng thuộc quyền.
 - **Kết quả:** có phiên hợp lệ; đăng nhập không tự cấp quyền hoặc xác minh email.
 - **Ngoại lệ:** thông tin/phiên sai hoặc quyền đã thu hồi: không cho dùng chức năng tương ứng; có thể chuyển A-05.
 - **Quy tắc:** BR-01…BR-02. Phiên là điều kiện trước của use case khác, không include đăng nhập vào mọi hành động.

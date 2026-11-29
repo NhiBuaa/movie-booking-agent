@@ -1,6 +1,8 @@
 import {
   AuthErrorCode,
   parseLoginEmailRequestInput,
+  parseLoginIdentifier,
+  parseLoginIdentifierRequestInput,
   SessionMode,
 } from '@platform/contracts';
 import { betterAuth } from 'better-auth';
@@ -37,8 +39,8 @@ export interface SignInLimiterDecision {
 }
 
 export interface SignInLimiterHook {
-  beforeVerify(email: string, clientIp: string, now: Date): Promise<SignInLimiterDecision>;
-  afterVerify(email: string, clientIp: string, succeeded: boolean, now: Date): Promise<void>;
+  beforeVerify(identifierKey: string, clientIp: string, now: Date): Promise<SignInLimiterDecision>;
+  afterVerify(identifierKey: string, clientIp: string, succeeded: boolean, now: Date): Promise<void>;
   withHashConcurrencySlot<T>(fn: () => Promise<T>): Promise<{ executed: true; result: T } | { executed: false }>;
 }
 
@@ -220,30 +222,23 @@ export function createIdentityAuthService(options: CreateIdentityAuthServiceOpti
     },
   });
 
-  const signInEmail = async (ctx: IdentityRouteContext): Promise<Response> => {
-    const started = performance.now();
-    let rawJson: unknown;
-    try {
-      rawJson = JSON.parse(ctx.bodyBuffer.toString('utf8'));
-    } catch {
-      ctx.logStep('sign_in_parse', performance.now() - started, AuthErrorCode.BAD_REQUEST, 'rejected');
-      return jsonResponse({ code: AuthErrorCode.BAD_REQUEST, message: 'Malformed JSON body.' }, 400);
-    }
+  const INVALID_CREDENTIALS_PUBLIC_MESSAGE = 'Email, số điện thoại hoặc mật khẩu không đúng.';
 
-    const parsed = parseLoginEmailRequestInput(rawJson);
-    if (!parsed.success) {
-      ctx.logStep('sign_in_validate', performance.now() - started, AuthErrorCode.BAD_REQUEST, 'rejected');
-      return jsonResponse(
-        { code: AuthErrorCode.BAD_REQUEST, message: 'Email, password, and rememberMe are required.' },
-        400
-      );
+  const executeSignInFlow = async (
+    ctx: IdentityRouteContext,
+    started: number,
+    params: {
+      rateLimitKey: string;
+      resolveEmail: () => Promise<string | null>;
+      password: string;
+      rememberMe: boolean;
     }
-
+  ): Promise<Response> => {
     const currentNow = now();
     if (limiter) {
       let decision: SignInLimiterDecision;
       try {
-        decision = await limiter.beforeVerify(parsed.data.email, ctx.clientIp, currentNow);
+        decision = await limiter.beforeVerify(params.rateLimitKey, ctx.clientIp, currentNow);
       } catch {
         ctx.logStep('sign_in_limiter', performance.now() - started, AuthErrorCode.AUTH_UNAVAILABLE, 'error');
         return jsonResponse(
@@ -272,6 +267,13 @@ export function createIdentityAuthService(options: CreateIdentityAuthServiceOpti
       // Pre-probe DB availability explicitly so DB outage cleanly maps to 503 rather than swallowed 401
       await pool.query('SELECT 1');
 
+      const resolvedEmail = await params.resolveEmail();
+      if (!resolvedEmail) {
+        // Equalize timing for unknown phone numbers inside the hash concurrency slot
+        await hashForTimingEqualization(params.password);
+        throw new RejectedCredentialError();
+      }
+
       const forwardedHeaders = new Headers();
       forwardedHeaders.set('content-type', 'application/json');
       const userAgent = ctx.request.headers.get('user-agent');
@@ -282,7 +284,11 @@ export function createIdentityAuthService(options: CreateIdentityAuthServiceOpti
       const authReq = new Request(`${config.baseUrl}/api/auth/sign-in/email`, {
         method: 'POST',
         headers: forwardedHeaders,
-        body: JSON.stringify(parsed.data),
+        body: JSON.stringify({
+          email: resolvedEmail,
+          password: params.password,
+          rememberMe: params.rememberMe,
+        }),
       });
 
       return await auth.handler(authReq);
@@ -307,11 +313,11 @@ export function createIdentityAuthService(options: CreateIdentityAuthServiceOpti
     } catch (err) {
       if (err instanceof RejectedCredentialError) {
         if (limiter) {
-          await limiter.afterVerify(parsed.data.email, ctx.clientIp, false, now()).catch(() => undefined);
+          await limiter.afterVerify(params.rateLimitKey, ctx.clientIp, false, now()).catch(() => undefined);
         }
         ctx.logStep('sign_in_rejected', performance.now() - started, AuthErrorCode.INVALID_CREDENTIALS, 'rejected');
         return jsonResponse(
-          { code: AuthErrorCode.INVALID_CREDENTIALS, message: 'Email hoặc mật khẩu không đúng.' },
+          { code: AuthErrorCode.INVALID_CREDENTIALS, message: INVALID_CREDENTIALS_PUBLIC_MESSAGE },
           401
         );
       }
@@ -332,11 +338,11 @@ export function createIdentityAuthService(options: CreateIdentityAuthServiceOpti
         );
       }
       if (limiter) {
-        await limiter.afterVerify(parsed.data.email, ctx.clientIp, false, now()).catch(() => undefined);
+        await limiter.afterVerify(params.rateLimitKey, ctx.clientIp, false, now()).catch(() => undefined);
       }
       ctx.logStep('sign_in_invalid', performance.now() - started, AuthErrorCode.INVALID_CREDENTIALS, 'rejected');
       return jsonResponse(
-        { code: AuthErrorCode.INVALID_CREDENTIALS, message: 'Email hoặc mật khẩu không đúng.' },
+        { code: AuthErrorCode.INVALID_CREDENTIALS, message: INVALID_CREDENTIALS_PUBLIC_MESSAGE },
         401
       );
     }
@@ -366,13 +372,13 @@ export function createIdentityAuthService(options: CreateIdentityAuthServiceOpti
     if (!authoritative) {
       ctx.logStep('sign_in_postcheck_null', performance.now() - started, AuthErrorCode.INVALID_CREDENTIALS, 'rejected');
       return jsonResponse(
-        { code: AuthErrorCode.INVALID_CREDENTIALS, message: 'Email hoặc mật khẩu không đúng.' },
+        { code: AuthErrorCode.INVALID_CREDENTIALS, message: INVALID_CREDENTIALS_PUBLIC_MESSAGE },
         401
       );
     }
 
     if (limiter) {
-      await limiter.afterVerify(parsed.data.email, ctx.clientIp, true, now()).catch(() => undefined);
+      await limiter.afterVerify(params.rateLimitKey, ctx.clientIp, true, now()).catch(() => undefined);
     }
 
     const headers = new Headers({
@@ -394,6 +400,78 @@ export function createIdentityAuthService(options: CreateIdentityAuthServiceOpti
 
     ctx.logStep('sign_in_success', performance.now() - started, 'SESSION_CREATED', 'ok');
     return new Response(JSON.stringify(payload), { status: 200, headers });
+  };
+
+  const signInEmail = async (ctx: IdentityRouteContext): Promise<Response> => {
+    const started = performance.now();
+    let rawJson: unknown;
+    try {
+      rawJson = JSON.parse(ctx.bodyBuffer.toString('utf8'));
+    } catch {
+      ctx.logStep('sign_in_parse', performance.now() - started, AuthErrorCode.BAD_REQUEST, 'rejected');
+      return jsonResponse({ code: AuthErrorCode.BAD_REQUEST, message: 'Malformed JSON body.' }, 400);
+    }
+
+    const parsed = parseLoginEmailRequestInput(rawJson);
+    if (!parsed.success) {
+      ctx.logStep('sign_in_validate', performance.now() - started, AuthErrorCode.BAD_REQUEST, 'rejected');
+      return jsonResponse(
+        { code: AuthErrorCode.BAD_REQUEST, message: 'Email, password, and rememberMe are required.' },
+        400
+      );
+    }
+
+    return executeSignInFlow(ctx, started, {
+      rateLimitKey: `email:${parsed.data.email}`,
+      resolveEmail: async () => parsed.data.email,
+      password: parsed.data.password,
+      rememberMe: parsed.data.rememberMe,
+    });
+  };
+
+  const signInIdentifier = async (ctx: IdentityRouteContext): Promise<Response> => {
+    const started = performance.now();
+    let rawJson: unknown;
+    try {
+      rawJson = JSON.parse(ctx.bodyBuffer.toString('utf8'));
+    } catch {
+      ctx.logStep('sign_in_parse', performance.now() - started, AuthErrorCode.BAD_REQUEST, 'rejected');
+      return jsonResponse({ code: AuthErrorCode.BAD_REQUEST, message: 'Malformed JSON body.' }, 400);
+    }
+
+    const parsed = parseLoginIdentifierRequestInput(rawJson);
+    if (!parsed.success) {
+      ctx.logStep('sign_in_validate', performance.now() - started, AuthErrorCode.BAD_REQUEST, 'rejected');
+      return jsonResponse(
+        { code: AuthErrorCode.BAD_REQUEST, message: 'Identifier (email or phone), password, and rememberMe are required.' },
+        400
+      );
+    }
+
+    const parsedId = parseLoginIdentifier(parsed.data.identifier);
+    if (!parsedId) {
+      ctx.logStep('sign_in_validate', performance.now() - started, AuthErrorCode.BAD_REQUEST, 'rejected');
+      return jsonResponse(
+        { code: AuthErrorCode.BAD_REQUEST, message: 'Identifier (email or phone), password, and rememberMe are required.' },
+        400
+      );
+    }
+
+    return executeSignInFlow(ctx, started, {
+      rateLimitKey: parsedId.rateLimitKey,
+      resolveEmail: async () => {
+        if (parsedId.kind === 'email') {
+          return parsedId.canonical;
+        }
+        const row = await pool.query<{ email: string }>(
+          'SELECT "email" FROM "users" WHERE "phone_number" = ANY($1::text[]) LIMIT 1',
+          [parsedId.lookupVariants]
+        );
+        return row.rows[0]?.email ?? null;
+      },
+      password: parsed.data.password,
+      rememberMe: parsed.data.rememberMe,
+    });
   };
 
   const getSession = async (ctx: IdentityRouteContext): Promise<Response> => {
@@ -427,6 +505,7 @@ export function createIdentityAuthService(options: CreateIdentityAuthServiceOpti
   };
 
   const handlers: IdentityServerHandlers = {
+    signInIdentifier,
     signInEmail,
     getSession,
     sessionTouch: customRoutes?.sessionTouch,

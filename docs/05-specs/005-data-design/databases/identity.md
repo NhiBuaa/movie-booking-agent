@@ -137,7 +137,7 @@ erDiagram
         VARCHAR(255) name "NN"
         VARCHAR(255) email "NN, UNIQUE"
         BOOLEAN email_verified "NN, DEFAULT FALSE"
-        VARCHAR(50) phone_number "NULLABLE"
+        VARCHAR(50) phone_number "NULLABLE, UNIQUE WHEN NOT NULL"
         VARCHAR(500) image_url "NULLABLE"
         VARCHAR(32) status "NN, CHECK ACTIVE, PENDING_CLOSURE, DELETED"
         TIMESTAMPTZ anonymized_at "NULLABLE"
@@ -304,7 +304,7 @@ erDiagram
 | `name` | `VARCHAR(255)` | NOT NULL | Không có | Họ và tên người dùng hiển thị | Better Auth Core |
 | `email` | `VARCHAR(255)` | NOT NULL | Không có | Địa chỉ email duy nhất, dùng làm tên đăng nhập | BR-02, Better Auth |
 | `email_verified` | `BOOLEAN` | NOT NULL | `FALSE` | Trạng thái email đã được xác minh qua mã/link gửi email | BR-02, Q4 |
-| `phone_number` | `VARCHAR(50)` | NULL | NULL | Số điện thoại liên hệ (tùy chọn) | BR-02 |
+| `phone_number` | `VARCHAR(50)` | NULL | NULL | Số điện thoại liên hệ (tùy chọn khi đăng ký, duy nhất khi khác NULL để phục vụ đăng nhập cùng `email`) | BR-02 |
 | `image_url` | `VARCHAR(500)` | NULL | NULL | URL ảnh đại diện của người dùng | Better Auth Core |
 | `status` | `VARCHAR(32)` | NOT NULL | `'ACTIVE'` | Trạng thái: `ACTIVE`, `PENDING_CLOSURE`, `DELETED` | BR-38 |
 | `anonymized_at` | `TIMESTAMPTZ` | NULL | NULL | Mốc thời gian thực hiện ẩn danh hóa thông tin nhân thân | BR-38, NFR-PRIV-01 |
@@ -482,6 +482,7 @@ Lưu vết quy trình đổi email hai bước bảo vệ tài khoản người 
 
 - `users`:
   - `UNIQUE (email)`: Mỗi địa chỉ email chỉ thuộc về duy nhất một tài khoản.
+  - `UNIQUE (phone_number) WHERE phone_number IS NOT NULL` và ràng buộc chuẩn hóa canonical (`0...` ↔ `+84...`): Mỗi số điện thoại khác `NULL` chỉ thuộc về duy nhất một tài khoản, ngăn trùng lặp giữa các cách nhập và phục vụ tra cứu đăng nhập an toàn.
   - `CHECK (status IN ('ACTIVE', 'PENDING_CLOSURE', 'DELETED'))`: Trạng thái tài khoản hợp lệ.
 - `accounts`:
   - `UNIQUE (provider_id, account_id)`: Một tài khoản từ nhà cung cấp liên kết duy nhất với một bản ghi xác thực.

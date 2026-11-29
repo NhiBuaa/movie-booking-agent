@@ -5,6 +5,7 @@ import {
   IdentityGetSessionResponseSchema,
   LogoutCurrentResultSchema,
   parseLoginEmailRequestInput,
+  parseLoginIdentifierRequestInput,
   type ApiAuthErrorResponse,
   type ApiResponse,
   type AuthSnapshot,
@@ -14,9 +15,10 @@ import {
 const AUTH_BODY_CAP_BYTES = 16 * 1024;
 const DEFAULT_IDENTITY_TIMEOUT_MS = 8_000;
 
-type FacadeEndpointKey = 'sign-in/email' | 'get-session' | 'session/touch' | 'logout-current';
+type FacadeEndpointKey = 'sign-in/identifier' | 'sign-in/email' | 'get-session' | 'session/touch' | 'logout-current';
 
 const ALLOWED_ENDPOINTS: ReadonlyMap<FacadeEndpointKey, 'GET' | 'POST'> = new Map([
+  ['sign-in/identifier', 'POST'],
   ['sign-in/email', 'POST'],
   ['get-session', 'GET'],
   ['session/touch', 'POST'],
@@ -127,6 +129,7 @@ function normalizeRouteSegments(segments: string[]): FacadeEndpointKey | null {
   }
   const joined = segments.join('/');
   if (
+    joined === 'sign-in/identifier' ||
     joined === 'sign-in/email' ||
     joined === 'get-session' ||
     joined === 'session/touch' ||
@@ -216,16 +219,25 @@ export function createAuthFacadeHandler(options: AuthFacadeOptions = {}) {
         return bffError(AuthErrorCode.PAYLOAD_TOO_LARGE, 'Request body exceeds 16 KiB limit.', 413);
       }
 
-      if (endpoint === 'sign-in/email') {
+      if (endpoint === 'sign-in/identifier' || endpoint === 'sign-in/email') {
         let parsedJson: unknown;
         try {
           parsedJson = JSON.parse(new TextDecoder().decode(buf));
         } catch {
           return bffError(AuthErrorCode.BAD_REQUEST, 'Malformed JSON request body.', 400);
         }
-        const validated = parseLoginEmailRequestInput(parsedJson);
+        const validated =
+          endpoint === 'sign-in/identifier'
+            ? parseLoginIdentifierRequestInput(parsedJson)
+            : parseLoginEmailRequestInput(parsedJson);
         if (!validated.success) {
-          return bffError(AuthErrorCode.BAD_REQUEST, 'Email, password, and rememberMe are required.', 400);
+          return bffError(
+            AuthErrorCode.BAD_REQUEST,
+            endpoint === 'sign-in/identifier'
+              ? 'Identifier (email or phone), password, and rememberMe are required.'
+              : 'Email, password, and rememberMe are required.',
+            400
+          );
         }
         forwardBody = JSON.stringify(validated.data);
       } else {

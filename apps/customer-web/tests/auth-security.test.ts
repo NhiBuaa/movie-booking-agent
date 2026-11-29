@@ -52,7 +52,22 @@ describe('T033 Web BFF Auth security, no-store cache, anti-spoofing, and fail-cl
       }
       if (req.url === '/api/auth/sign-in/email' && req.method === 'POST') {
         res.writeHead(401, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ code: AuthErrorCode.INVALID_CREDENTIALS, message: 'Email hoặc mật khẩu không đúng.' }));
+        res.end(
+          JSON.stringify({
+            code: AuthErrorCode.INVALID_CREDENTIALS,
+            message: 'Email, số điện thoại hoặc mật khẩu không đúng.',
+          })
+        );
+        return;
+      }
+      if (req.url === '/api/auth/sign-in/identifier' && req.method === 'POST') {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            code: AuthErrorCode.INVALID_CREDENTIALS,
+            message: 'Email, số điện thoại hoặc mật khẩu không đúng.',
+          })
+        );
         return;
       }
       res.writeHead(404).end();

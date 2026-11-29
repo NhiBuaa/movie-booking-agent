@@ -50,9 +50,9 @@ describe('T010 Isolated PostgreSQL + Redis schema, constraints, and migration re
         dialect: string;
         entries: Array<{ idx: number; version: string; when: number; tag: string; breakpoints: boolean }>;
       };
-      const brokenTag = '0002_broken_test_migration';
+      const brokenTag = '0003_broken_test_migration';
       journal.entries.push({
-        idx: 2,
+        idx: 3,
         version: '7',
         when: Date.now() + 1000,
         tag: brokenTag,
@@ -163,7 +163,7 @@ describe('T010 Isolated PostgreSQL + Redis schema, constraints, and migration re
     const insertedUser = await env.pool.query<{ status: string }>('SELECT status FROM "users" WHERE id = $1', [userId]);
     expect(insertedUser.rows[0]?.status).toBe('ACTIVE');
 
-    // Enforce CHECK & UNIQUE constraints
+    // Enforce CHECK & UNIQUE constraints (including partial + canonical phone uniqueness)
     await expect(
       env.pool.query('INSERT INTO "users" ("id", "name", "email", "status") VALUES ($1, $2, $3, $4)', [
         generateUUIDv7(),
@@ -172,6 +172,38 @@ describe('T010 Isolated PostgreSQL + Redis schema, constraints, and migration re
         'UNKNOWN_STATE',
       ])
     ).rejects.toThrow();
+
+    // Multiple NULL phone numbers remain permitted (phone is optional)
+    await env.pool.query('INSERT INTO "users" ("id", "name", "email", "phone_number") VALUES ($1, $2, $3, NULL)', [
+      generateUUIDv7(),
+      'No Phone 1',
+      'nophone1@test.cinora.local',
+    ]);
+    await env.pool.query('INSERT INTO "users" ("id", "name", "email", "phone_number") VALUES ($1, $2, $3, NULL)', [
+      generateUUIDv7(),
+      'No Phone 2',
+      'nophone2@test.cinora.local',
+    ]);
+
+    // Exact duplicate phone rejected with SQLSTATE 23505
+    await expect(
+      env.pool.query('INSERT INTO "users" ("id", "name", "email", "phone_number") VALUES ($1, $2, $3, $4)', [
+        generateUUIDv7(),
+        'Dup E164 Phone',
+        'dup-e164@test.cinora.local',
+        '+84901234567',
+      ])
+    ).rejects.toMatchObject({ code: '23505' });
+
+    // Equivalent domestic `0...` vs existing `+84...` phone ALSO rejected by canonical unique index
+    await expect(
+      env.pool.query('INSERT INTO "users" ("id", "name", "email", "phone_number") VALUES ($1, $2, $3, $4)', [
+        generateUUIDv7(),
+        'Dup Domestic Phone',
+        'dup-domestic@test.cinora.local',
+        '0901234567',
+      ])
+    ).rejects.toMatchObject({ code: '23505' });
 
     await expect(
       env.pool.query(

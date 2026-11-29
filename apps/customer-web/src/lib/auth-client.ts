@@ -6,6 +6,7 @@ import {
   AuthErrorCode,
   type AuthSnapshot,
   type LoginEmailRequest,
+  type LoginIdentifierRequest,
   type LogoutCurrentResult,
 } from '@platform/contracts';
 
@@ -59,54 +60,69 @@ async function parseAuthError(res: Response, fallbackCode: AuthErrorCode): Promi
   );
 }
 
+async function postSignIn(
+  endpointPath: '/api/auth/sign-in/identifier' | '/api/auth/sign-in/email',
+  input: LoginIdentifierRequest | LoginEmailRequest,
+  options: AuthClientRequestOptions = {}
+): Promise<AuthSnapshot> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  let res: Response;
+  try {
+    res = await fetchImpl(endpointPath, {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+      signal: options.signal,
+    });
+  } catch {
+    throw new AuthClientError(
+      AuthErrorCode.AUTH_UNAVAILABLE,
+      'Không thể kết nối tới dịch vụ xác thực.',
+      503
+    );
+  }
+
+  if (!res.ok) {
+    throw await parseAuthError(res, AuthErrorCode.AUTH_UNAVAILABLE);
+  }
+
+  let rawJson: unknown;
+  try {
+    rawJson = await res.json();
+  } catch {
+    throw new AuthClientError(
+      AuthErrorCode.AUTH_UNAVAILABLE,
+      'Phản hồi đăng nhập không hợp lệ.',
+      503
+    );
+  }
+
+  const parsed = ApiAuthSnapshotResponseSchema.safeParse(rawJson);
+  if (!parsed.success) {
+    throw new AuthClientError(
+      AuthErrorCode.AUTH_UNAVAILABLE,
+      'Dữ liệu phiên đăng nhập không hợp lệ.',
+      503
+    );
+  }
+  return parsed.data.data;
+}
+
 export const authClient = {
+  async signInIdentifier(
+    input: LoginIdentifierRequest,
+    options: AuthClientRequestOptions = {}
+  ): Promise<AuthSnapshot> {
+    return postSignIn('/api/auth/sign-in/identifier', input, options);
+  },
+
   async signInEmail(
     input: LoginEmailRequest,
     options: AuthClientRequestOptions = {}
   ): Promise<AuthSnapshot> {
-    const fetchImpl = options.fetchImpl ?? fetch;
-    let res: Response;
-    try {
-      res = await fetchImpl('/api/auth/sign-in/email', {
-        method: 'POST',
-        credentials: 'same-origin',
-        cache: 'no-store',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(input),
-        signal: options.signal,
-      });
-    } catch {
-      throw new AuthClientError(
-        AuthErrorCode.AUTH_UNAVAILABLE,
-        'Không thể kết nối tới dịch vụ xác thực.',
-        503
-      );
-    }
-
-    if (!res.ok) {
-      throw await parseAuthError(res, AuthErrorCode.AUTH_UNAVAILABLE);
-    }
-
-    let rawJson: unknown;
-    try {
-      rawJson = await res.json();
-    } catch {
-      throw new AuthClientError(
-        AuthErrorCode.AUTH_UNAVAILABLE,
-        'Phản hồi đăng nhập không hợp lệ.',
-        503
-      );
-    }
-
-    const parsed = ApiAuthSnapshotResponseSchema.safeParse(rawJson);
-    if (!parsed.success) {
-      throw new AuthClientError(
-        AuthErrorCode.AUTH_UNAVAILABLE,
-        'Dữ liệu phiên đăng nhập không hợp lệ.',
-        503
-      );
-    }
-    return parsed.data.data;
+    return postSignIn('/api/auth/sign-in/email', input, options);
   },
 
   async getSession(options: AuthClientRequestOptions = {}): Promise<AuthSnapshot | null> {

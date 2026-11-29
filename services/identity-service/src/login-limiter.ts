@@ -102,25 +102,25 @@ export function createRedisLoginLimiter(options: CreateRedisLoginLimiterOptions)
   const { redis, hmacSecret, maxConcurrency = 2 } = options;
   let activeHashSlots = 0;
 
-  const keysFor = (normalizedEmail: string, clientIp: string) => {
-    const emailHash = hmacDigest(hmacSecret, 'email', normalizedEmail);
+  const keysFor = (canonicalIdentifierKey: string, clientIp: string) => {
+    const identifierHash = hmacDigest(hmacSecret, 'identifier', canonicalIdentifierKey);
     const ipHash = hmacDigest(hmacSecret, 'ip', clientIp);
     return {
-      emailFailsKey: `auth:rl:ef:${emailHash}`,
-      emailCooldownKey: `auth:rl:ec:${emailHash}`,
+      identifierFailsKey: `auth:rl:ef:${identifierHash}`,
+      identifierCooldownKey: `auth:rl:ec:${identifierHash}`,
       ipWindowKey: `auth:rl:ip:${ipHash}`,
     };
   };
 
   return {
-    async beforeVerify(email: string, clientIp: string, now: Date): Promise<SignInLimiterDecision> {
-      const { emailCooldownKey, ipWindowKey } = keysFor(email, clientIp);
+    async beforeVerify(identifierKey: string, clientIp: string, now: Date): Promise<SignInLimiterDecision> {
+      const { identifierCooldownKey, ipWindowKey } = keysFor(identifierKey, clientIp);
       const memberId = `${now.getTime()}:${crypto.randomUUID()}`;
 
       const rawResult = (await redis.eval(
         BEFORE_VERIFY_LUA,
         2,
-        emailCooldownKey,
+        identifierCooldownKey,
         ipWindowKey,
         String(now.getTime()),
         String(IP_WINDOW_MS),
@@ -144,15 +144,15 @@ export function createRedisLoginLimiter(options: CreateRedisLoginLimiterOptions)
       };
     },
 
-    async afterVerify(email: string, clientIp: string, succeeded: boolean, now: Date): Promise<void> {
-      const { emailFailsKey, emailCooldownKey } = keysFor(email, clientIp);
+    async afterVerify(identifierKey: string, clientIp: string, succeeded: boolean, now: Date): Promise<void> {
+      const { identifierFailsKey, identifierCooldownKey } = keysFor(identifierKey, clientIp);
       const memberId = `${now.getTime()}:${crypto.randomUUID()}`;
 
       await redis.eval(
         AFTER_VERIFY_LUA,
         2,
-        emailFailsKey,
-        emailCooldownKey,
+        identifierFailsKey,
+        identifierCooldownKey,
         String(now.getTime()),
         String(EMAIL_FAILURE_WINDOW_MS),
         String(EMAIL_FAILURE_THRESHOLD),

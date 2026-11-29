@@ -52,11 +52,12 @@ docker compose -f docker-compose.dev.yml down -v
 
 Script [`seed-cli.ts`](../../services/identity-service/tests/helpers/seed-cli.ts) chỉ chạy khi `NODE_ENV !== 'production'`, URL DB chứa `test` hoặc `ephemeral`, và bảng `users` đang trống. Vì `identity-service` khởi động song song sau `identity-migrate` (không chờ `identity-seed`), hãy kiểm tra container `identity-seed` đã kết thúc với mã `0` (`docker compose -f docker-compose.dev.yml ps -a`) trước khi thử đăng nhập các tài khoản dưới đây. Nếu lần seed đầu bị ngắt giữa chừng (khiến bảng `users` không còn rỗng), xóa volume dev (`docker compose -f docker-compose.dev.yml down -v`) rồi chạy lại `--profile seed up`:
 
-- **Verified ACTIVE**: `active.verified@example.test` / `MovieBooking#2026!Verified`
-- **Unverified ACTIVE** (đăng nhập được, bị chặn tạo hold/đơn mới cho tới khi xác minh): `active.unverified@example.test` / `MovieBooking#2026!Unverified`
-- **PENDING_CLOSURE** (đăng nhập/xem dữ liệu cũ được, bị chặn giao dịch mới): `pending.closure@example.test` / `MovieBooking#2026!Pending`
+- **Verified ACTIVE**: `verified.customer@test.cinora.local` (hoặc SĐT `0912345678` / `+84912345678`) / `correct horse battery staple`
+- **Verified ACTIVE (tương thích hash 007)**: `registered.007@test.cinora.local` (hoặc SĐT `0901234567` / `+84901234567`) / `mật khẩu rất dài và an toàn`
+- **Unverified ACTIVE** (đăng nhập được, bị chặn tạo hold/đơn mới cho tới khi xác minh): `unverified.customer@test.cinora.local` (hoặc SĐT `0987654321` / `+84987654321`) / `unverified valid passphrase 99`
+- **PENDING_CLOSURE** (đăng nhập/xem dữ liệu cũ được, bị chặn giao dịch mới): `pending.closure@test.cinora.local` (hoặc SĐT `0934567890` / `+84934567890`) / `pending closure passphrase 2026`
 
-*(Chi tiết thêm về fixture legacy/compromised xem tại [`tests/fixtures/accounts.ts`](../../services/identity-service/tests/fixtures/accounts.ts).)*
+*(Có thể đăng nhập bằng email hoặc số điện thoại `0...` / `+84...`, có hoặc không có khoảng trắng; chi tiết các tài khoản `LOCKED`, `DELETED`, `compromised`, `legacy-v1-scrypt-nfkc` `legacy.customer@test.cinora.local` / `Cinema99\uFF21` xem tại [`tests/fixtures/accounts.ts`](../../services/identity-service/tests/fixtures/accounts.ts).)*
 
 ## 3. Chạy stack đánh giá kiểu production (`docker-compose.prod.yml`)
 

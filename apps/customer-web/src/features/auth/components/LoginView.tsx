@@ -3,13 +3,14 @@
 import React, { Suspense, useId, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { AlertCircle, ArrowRight, Eye, EyeOff, Lock, LogIn, Mail } from 'lucide-react';
-import { normalizeEmail } from '@platform/contracts';
+import { AlertCircle, Eye, Info } from 'lucide-react';
+import { parseLoginIdentifier } from '@platform/contracts';
 import { authClient } from '../../../lib/auth-client.ts';
 import { mapLoginErrorToVietnamese, resolveSafePostLoginPath } from '../model/login-utils.ts';
 import { useOptionalAuthSession } from '../model/session-context.ts';
 import { SubNavHeader } from './SubNavHeader.tsx';
 import { AuthStageLeft } from './AuthStageLeft.tsx';
+import { AuthSecurityPledge } from './AuthSecurityPledge.tsx';
 import styles from '../styles/auth.module.css';
 
 function NextPathResolver({ onResolved }: { onResolved: (path: string) => void }) {
@@ -26,15 +27,16 @@ export const LoginView: React.FC = () => {
   const authSession = useOptionalAuthSession();
   const errorId = useId();
   const statusId = useId();
-  const emailInputRef = useRef<HTMLInputElement | null>(null);
+  const identifierInputRef = useRef<HTMLInputElement | null>(null);
   const passwordInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [email, setEmail] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [ssoNotice, setSsoNotice] = useState<string | null>(null);
   const [safeRedirectPath, setSafeRedirectPath] = useState('/');
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -42,27 +44,33 @@ export const LoginView: React.FC = () => {
     if (isLoading) return;
 
     // Read current DOM value as fallback when browser password managers autofill without synthetic events
-    const rawEmail = emailInputRef.current?.value ?? email;
+    const rawIdentifier = identifierInputRef.current?.value ?? identifier;
     const rawPassword = passwordInputRef.current?.value ?? password;
-    const normalized = normalizeEmail(rawEmail);
 
-    if (!normalized || !rawPassword) {
-      setErrorMessage('Vui lòng nhập địa chỉ email và mật khẩu để đăng nhập.');
+    if (!rawIdentifier.trim() || !rawPassword) {
+      setErrorMessage('Vui lòng nhập email hoặc số điện thoại và mật khẩu để đăng nhập.');
+      return;
+    }
+
+    const parsedIdentifier = parseLoginIdentifier(rawIdentifier);
+    if (!parsedIdentifier) {
+      setErrorMessage('Vui lòng nhập email hoặc số điện thoại Việt Nam hợp lệ (0... hoặc +84...).');
       return;
     }
 
     setErrorMessage(null);
+    setSsoNotice(null);
     setIsLoading(true);
     try {
       const credentials = {
-        email: normalized,
+        identifier: parsedIdentifier.canonical,
         password: rawPassword,
         rememberMe,
       };
       if (authSession) {
         await authSession.signIn(credentials);
       } else {
-        await authClient.signInEmail(credentials);
+        await authClient.signInIdentifier(credentials);
       }
       router.replace(safeRedirectPath);
     } catch (err) {
@@ -70,6 +78,12 @@ export const LoginView: React.FC = () => {
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const handleSsoPlaceholderClick = (provider: 'Google' | 'Apple') => {
+    setSsoNotice(
+      `Đăng nhập qua ${provider} hiện chưa được kích hoạt ở phiên bản này. Vui lòng sử dụng Email hoặc Số điện thoại và mật khẩu bên dưới.`
+    );
   };
 
   return (
@@ -82,21 +96,72 @@ export const LoginView: React.FC = () => {
       <SubNavHeader
         backHref="/"
         backLabel="Quay lại Khám phá"
-        breadcrumbCurrent="Đăng nhập tài khoản"
+        breadcrumbCurrent="Xác thực & Tài khoản người dùng"
       />
 
-      {/* 02 / Double-Stage */}
+      {/* 02 / Main Double-Stage + Security Pledge */}
       <div className={styles.mainContainer}>
         <div className={styles.doubleStageLayout}>
           <AuthStageLeft />
 
           <div className={styles.stageRight}>
             <div className={styles.authCard}>
-              <div className={styles.authCardHeader}>
-                <h1 className={styles.authHeading}>Đăng nhập tài khoản</h1>
-                <p className={styles.authSubheading}>
-                  Sử dụng email và mật khẩu đã đăng ký với CinoraAgent.
-                </p>
+              <h1 className={styles.srOnly}>Đăng nhập tài khoản</h1>
+
+              {/* Top Segmented Switcher */}
+              <nav
+                className={styles.segmentedSwitcher}
+                aria-label="Chuyển đổi đăng nhập và đăng ký tài khoản"
+              >
+                <Link
+                  href="/auth/login"
+                  aria-current="page"
+                  className={`${styles.switcherTab} ${styles.switcherTabActive}`}
+                >
+                  Đăng nhập
+                </Link>
+                <Link href="/auth/register" className={styles.switcherTab}>
+                  Đăng ký tài khoản
+                </Link>
+              </nav>
+
+              {/* Social SSO Buttons (Visual placeholder preserved per scope without fake sign-in) */}
+              <div className={styles.socialButtonsRow}>
+                <button
+                  type="button"
+                  className={styles.socialBtn}
+                  onClick={() => handleSsoPlaceholderClick('Google')}
+                >
+                  <img src="/icons/google.svg" alt="" width={16} height={16} aria-hidden="true" />
+                  <span>Tiếp tục với Google</span>
+                </button>
+                <button
+                  type="button"
+                  className={styles.socialBtn}
+                  onClick={() => handleSsoPlaceholderClick('Apple')}
+                >
+                  <img src="/icons/apple.svg" alt="" width={16} height={16} aria-hidden="true" />
+                  <span>Tiếp tục với Apple</span>
+                </button>
+              </div>
+
+              {ssoNotice && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  data-testid="sso-placeholder-notice"
+                  className={styles.infoNotice}
+                >
+                  <Info size={16} aria-hidden="true" style={{ flexShrink: 0, marginTop: 1 }} />
+                  <span>{ssoNotice}</span>
+                </div>
+              )}
+
+              {/* Divider */}
+              <div className={styles.dividerRow}>
+                <span className={styles.dividerLine} aria-hidden="true" />
+                <span>Hoặc tiếp tục với Email / Số điện thoại</span>
+                <span className={styles.dividerLine} aria-hidden="true" />
               </div>
 
               {errorMessage && (
@@ -114,28 +179,27 @@ export const LoginView: React.FC = () => {
 
               <form onSubmit={handleSubmit} className={styles.form} noValidate>
                 <div className={styles.inputGroup}>
-                  <label htmlFor="login-email" className={styles.label}>
-                    Địa chỉ email
+                  <label htmlFor="login-identifier" className={styles.label}>
+                    Email hoặc Số điện thoại
                   </label>
                   <div className={styles.inputWrapper}>
-                    <Mail size={16} className={styles.inputIcon} aria-hidden="true" />
                     <input
-                      ref={emailInputRef}
-                      id="login-email"
-                      name="email"
-                      type="email"
+                      ref={identifierInputRef}
+                      id="login-identifier"
+                      name="identifier"
+                      type="text"
                       inputMode="email"
                       autoComplete="username"
                       autoCapitalize="none"
                       autoCorrect="off"
                       spellCheck={false}
                       className={styles.inputField}
-                      value={email}
+                      value={identifier}
                       onChange={(e) => {
-                        setEmail(e.target.value);
+                        setIdentifier(e.target.value);
                         if (errorMessage) setErrorMessage(null);
                       }}
-                      placeholder="ten@example.com"
+                      placeholder="Nhập email hoặc số điện thoại"
                       aria-invalid={Boolean(errorMessage)}
                       aria-describedby={errorMessage ? errorId : undefined}
                       required
@@ -148,14 +212,13 @@ export const LoginView: React.FC = () => {
                     Mật khẩu
                   </label>
                   <div className={styles.inputWrapper}>
-                    <Lock size={16} className={styles.inputIcon} aria-hidden="true" />
                     <input
                       ref={passwordInputRef}
                       id="login-password"
                       name="password"
                       type={showPassword ? 'text' : 'password'}
                       autoComplete="current-password"
-                      className={styles.inputField}
+                      className={`${styles.inputField} ${styles.inputFieldWithToggle}`}
                       value={password}
                       onChange={(e) => {
                         setPassword(e.target.value);
@@ -173,7 +236,17 @@ export const LoginView: React.FC = () => {
                       aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiển thị mật khẩu'}
                       aria-pressed={showPassword}
                     >
-                      {showPassword ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
+                      {showPassword ? (
+                        <Eye size={20} color="#8f8f8f" aria-hidden="true" />
+                      ) : (
+                        <img
+                          src="/icons/auth-eye-slash.svg"
+                          alt=""
+                          width={24}
+                          height={24}
+                          aria-hidden="true"
+                        />
+                      )}
                     </button>
                   </div>
                 </div>
@@ -190,6 +263,9 @@ export const LoginView: React.FC = () => {
                     />
                     <span>Ghi nhớ đăng nhập trên thiết bị này</span>
                   </label>
+                  <Link href="/auth/forgot-password" className={styles.forgotLink}>
+                    Quên mật khẩu?
+                  </Link>
                 </div>
 
                 <button
@@ -198,8 +274,7 @@ export const LoginView: React.FC = () => {
                   disabled={isLoading}
                   aria-describedby={isLoading ? statusId : undefined}
                 >
-                  <LogIn size={16} aria-hidden="true" />
-                  <span>{isLoading ? 'ĐANG XÁC THỰC...' : 'ĐĂNG NHẬP'}</span>
+                  <span>{isLoading ? 'Đang xác thực...' : 'Đăng Nhập Vào CinoraAgent'}</span>
                 </button>
 
                 {isLoading && (
@@ -209,37 +284,25 @@ export const LoginView: React.FC = () => {
                 )}
               </form>
 
-              <p className={styles.termsText}>
-                Bằng việc đăng nhập, bạn đồng ý với{' '}
-                <Link href="/help">Điều khoản dịch vụ</Link> và{' '}
-                <Link href="/help">Chính sách bảo mật dữ liệu</Link> của CinoraAgent.
-              </p>
-
-              {/* Honest availability disclosure per FR-016 */}
-              <div className={styles.honestAvailabilityBox} aria-label="Trạng thái tính năng tài khoản">
-                <span className={styles.unavailableTag}>Đăng ký &amp; Quên mật khẩu</span>
-                <span>
-                  Tự đăng ký tài khoản mới và đặt lại mật khẩu trực tuyến chưa mở trong phiên bản
-                  này. Vui lòng{' '}
-                  <Link href="/help" className={styles.forgotLink}>
-                    xem Trung tâm trợ giúp
-                  </Link>{' '}
-                  khi cần hỗ trợ tài khoản.
-                </span>
-              </div>
-
               <div className={styles.guestRecoveryBox}>
                 <span className={styles.guestRecoveryTitle}>
                   Bạn chỉ muốn xem lịch chiếu phim trước khi đăng nhập?
                 </span>
                 <Link href="/" className={styles.guestBtn}>
-                  <span>Khám phá phim &amp; lịch chiếu</span>
-                  <ArrowRight size={14} aria-hidden="true" />
+                  Khám phá phim &amp; lịch chiếu
                 </Link>
               </div>
+
+              <p className={styles.termsText}>
+                Bằng việc tiếp tục đăng nhập, bạn đồng ý với{' '}
+                <Link href="/help">Điều khoản dịch vụ</Link> và{' '}
+                <Link href="/help">Chính sách bảo mật dữ liệu</Link> của CinoraAgent.
+              </p>
             </div>
           </div>
         </div>
+
+        <AuthSecurityPledge />
       </div>
     </div>
   );

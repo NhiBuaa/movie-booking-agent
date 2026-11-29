@@ -43,15 +43,15 @@ test.describe('T034 Private Booking Auth Boundaries & Identity Outage Separation
     const pageB = await ctxB.newPage();
 
     await pageA.goto(`${stack.webBaseUrl}/auth/login`);
-    await pageA.getByLabel(/Địa chỉ email/i).fill('verified.customer@test.cinora.local');
+    await pageA.getByLabel(/Email hoặc Số điện thoại/i).fill('verified.customer@test.cinora.local');
     await pageA.getByLabel(/^Mật khẩu$/i).fill('correct horse battery staple');
-    await pageA.getByRole('button', { name: /ĐĂNG NHẬP/i }).click();
+    await pageA.getByRole('button', { name: /Đăng Nhập Vào CinoraAgent/i }).click();
     await pageA.waitForURL(`${stack.webBaseUrl}/`);
 
     await pageB.goto(`${stack.webBaseUrl}/auth/login`);
-    await pageB.getByLabel(/Địa chỉ email/i).fill('registered.007@test.cinora.local');
+    await pageB.getByLabel(/Email hoặc Số điện thoại/i).fill('registered.007@test.cinora.local');
     await pageB.getByLabel(/^Mật khẩu$/i).fill('m\u1EADt kh\u1EA9u r\u1EA5t d\u00E0i v\u00E0 an to\u00E0n');
-    await pageB.getByRole('button', { name: /ĐĂNG NHẬP/i }).click();
+    await pageB.getByRole('button', { name: /Đăng Nhập Vào CinoraAgent/i }).click();
     await pageB.waitForURL(`${stack.webBaseUrl}/`);
 
     // 2. Unauthenticated/spoofed request rejected with 401

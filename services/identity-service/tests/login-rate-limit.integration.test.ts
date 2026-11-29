@@ -271,4 +271,39 @@ describe('T027 Redis login rate limiter, HMAC keys, concurrency cap, and outage 
       await new Promise<void>((resolve, reject) => outageServer.close((e) => (e ? reject(e) : resolve())));
     }
   });
+
+  it('normalizes phone variants (0... vs +84...) into a single HMAC limiter bucket without PII in Redis keys', async () => {
+    const user = TEST_ACCOUNT_FIXTURES.find((f) => f.key === 'activeVerified')!;
+
+    for (let i = 0; i < 4; i += 1) {
+      const res = await fetch(`${baseUrl}/api/auth/sign-in/identifier`, {
+        method: 'POST',
+        headers: { Origin: 'http://127.0.0.1:3000', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: '0912 345 678', password: 'wrong-password-1', rememberMe: false }),
+      });
+      expect(res.status).toBe(401);
+    }
+
+    // 5th failure with E.164 `+84912345678` hits same bucket and triggers cooldown
+    const fifth = await fetch(`${baseUrl}/api/auth/sign-in/identifier`, {
+      method: 'POST',
+      headers: { Origin: 'http://127.0.0.1:3000', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: user.phoneNumber, password: 'wrong-password-2', rememberMe: false }),
+    });
+    expect(fifth.status).toBe(401);
+
+    const lockedPhoneAttempt = await fetch(`${baseUrl}/api/auth/sign-in/identifier`, {
+      method: 'POST',
+      headers: { Origin: 'http://127.0.0.1:3000', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: '0912345678', password: user.testSecretInput, rememberMe: false }),
+    });
+    expect(lockedPhoneAttempt.status).toBe(429);
+    expect(((await lockedPhoneAttempt.json()) as { code: string }).code).toBe('AUTH_RATE_LIMITED');
+
+    const keys = await env.redis.keys('auth:rl:*');
+    for (const k of keys) {
+      expect(k).not.toContain('912345678');
+      expect(k).not.toContain('0912345678');
+    }
+  });
 });

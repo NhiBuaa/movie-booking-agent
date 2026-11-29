@@ -75,9 +75,16 @@ export function createRedactedLogger(sink: AuthLogSink = (entry) => console.info
   };
 }
 
-export type AllowedRouteId = 'sign_in_email' | 'get_session' | 'session_touch' | 'logout_current' | 'health';
+export type AllowedRouteId =
+  | 'sign_in_identifier'
+  | 'sign_in_email'
+  | 'get_session'
+  | 'session_touch'
+  | 'logout_current'
+  | 'health';
 
 const ROUTE_ALLOWLIST: ReadonlyArray<{ method: string; path: string; id: AllowedRouteId }> = [
+  { method: 'POST', path: '/api/auth/sign-in/identifier', id: 'sign_in_identifier' },
   { method: 'POST', path: '/api/auth/sign-in/email', id: 'sign_in_email' },
   { method: 'GET', path: '/api/auth/get-session', id: 'get_session' },
   { method: 'POST', path: '/api/auth/session/touch', id: 'session_touch' },

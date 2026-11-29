@@ -1,0 +1,2 @@
+CREATE UNIQUE INDEX "users_phone_number_uidx" ON "users" USING btree ("phone_number") WHERE "users"."phone_number" IS NOT NULL;--> statement-breakpoint
+CREATE UNIQUE INDEX "users_phone_number_canonical_uidx" ON "users" USING btree ((CASE WHEN "phone_number" LIKE '0%' THEN '+84' || substring("phone_number" from 2) ELSE "phone_number" END)) WHERE "users"."phone_number" IS NOT NULL;

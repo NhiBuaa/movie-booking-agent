@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { ArrowLeft, Info } from 'lucide-react';
 import { SubNavHeader } from './SubNavHeader.tsx';
 import { AuthStageLeft } from './AuthStageLeft.tsx';
+import { AuthSecurityPledge } from './AuthSecurityPledge.tsx';
 import styles from '../styles/auth.module.css';
 
 export const ForgotPasswordView: React.FC = () => {
@@ -47,12 +48,14 @@ export const ForgotPasswordView: React.FC = () => {
               <div style={{ marginTop: 20 }}>
                 <Link href="/auth/login" className={styles.submitBtn}>
                   <ArrowLeft size={16} aria-hidden="true" />
-                  <span>QUAY LẠI ĐĂNG NHẬP</span>
+                  <span>Quay lại đăng nhập</span>
                 </Link>
               </div>
             </div>
           </div>
         </div>
+
+        <AuthSecurityPledge />
       </div>
     </div>
   );

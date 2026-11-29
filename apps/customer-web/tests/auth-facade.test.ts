@@ -228,39 +228,46 @@ describe('T015 Web Auth BFF facade & client', () => {
     expect(okLogout.state).toBe('ENDED');
   });
 
-  it('round-trips sign-in/email, get-session, session/touch, and logout-current through Next route over HTTP', async () => {
+  it('round-trips sign-in/identifier, sign-in/email, get-session, session/touch, and logout-current through Next route over HTTP', async () => {
+    const capturedBodies: Array<{ url: string; body: string }> = [];
     const server = createServer((req, res) => {
-      if (req.url === '/api/auth/sign-in/email' && req.method === 'POST') {
-        res.writeHead(200, {
-          'content-type': 'application/json',
-          'set-cookie': [
-            'better-auth.session_token=http_tok.sig; Path=/; HttpOnly; SameSite=Lax',
-            'better-auth.dont_remember=true.sig; Path=/; HttpOnly; SameSite=Lax',
-          ],
-        });
-        res.end(JSON.stringify({ ...sampleSnapshot, token: 'raw-token-must-strip' }));
-        return;
-      }
-      if (req.url === '/api/auth/get-session' && req.method === 'GET') {
-        const hasCookie = (req.headers.cookie ?? '').includes('http_tok.sig');
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify(hasCookie ? { ...sampleSnapshot, token: 'raw-token-must-strip' } : null));
-        return;
-      }
-      if (req.url === '/api/auth/session/touch' && req.method === 'POST') {
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify(sampleSnapshot));
-        return;
-      }
-      if (req.url === '/api/auth/logout-current' && req.method === 'POST') {
-        res.writeHead(200, {
-          'content-type': 'application/json',
-          'set-cookie': 'better-auth.session_token=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax',
-        });
-        res.end(JSON.stringify({ state: LogoutState.ENDED }));
-        return;
-      }
-      res.writeHead(404).end();
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const bodyText = Buffer.concat(chunks).toString('utf8');
+        capturedBodies.push({ url: req.url ?? '', body: bodyText });
+        if ((req.url === '/api/auth/sign-in/email' || req.url === '/api/auth/sign-in/identifier') && req.method === 'POST') {
+          res.writeHead(200, {
+            'content-type': 'application/json',
+            'set-cookie': [
+              'better-auth.session_token=http_tok.sig; Path=/; HttpOnly; SameSite=Lax',
+              'better-auth.dont_remember=true.sig; Path=/; HttpOnly; SameSite=Lax',
+            ],
+          });
+          res.end(JSON.stringify({ ...sampleSnapshot, token: 'raw-token-must-strip' }));
+          return;
+        }
+        if (req.url === '/api/auth/get-session' && req.method === 'GET') {
+          const hasCookie = (req.headers.cookie ?? '').includes('http_tok.sig');
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify(hasCookie ? { ...sampleSnapshot, token: 'raw-token-must-strip' } : null));
+          return;
+        }
+        if (req.url === '/api/auth/session/touch' && req.method === 'POST') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify(sampleSnapshot));
+          return;
+        }
+        if (req.url === '/api/auth/logout-current' && req.method === 'POST') {
+          res.writeHead(200, {
+            'content-type': 'application/json',
+            'set-cookie': 'better-auth.session_token=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax',
+          });
+          res.end(JSON.stringify({ state: LogoutState.ENDED }));
+          return;
+        }
+        res.writeHead(404).end();
+      });
     });
 
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -269,6 +276,25 @@ describe('T015 Web Auth BFF facade & client', () => {
     process.env.IDENTITY_SERVICE_URL = `http://127.0.0.1:${port}`;
 
     try {
+      const signInIdRes = await routePost(
+        new Request('http://127.0.0.1:3000/api/auth/sign-in/identifier', {
+          method: 'POST',
+          headers: { Origin: 'http://127.0.0.1:3000', 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            identifier: ' 0912 345 678 ',
+            password: 'correct horse battery staple',
+            rememberMe: false,
+          }),
+        }),
+        { params: Promise.resolve({ path: ['sign-in', 'identifier'] }) }
+      );
+      expect(signInIdRes.status).toBe(200);
+      expect(JSON.parse(capturedBodies[0]!.body)).toEqual({
+        identifier: '+84912345678',
+        password: 'correct horse battery staple',
+        rememberMe: false,
+      });
+
       const signInRes = await routePost(
         new Request('http://127.0.0.1:3000/api/auth/sign-in/email', {
           method: 'POST',
@@ -285,6 +311,20 @@ describe('T015 Web Auth BFF facade & client', () => {
       expect(signInRes.headers.getSetCookie()).toHaveLength(2);
       const signInBody = await signInRes.text();
       expect(signInBody).not.toContain('raw-token-must-strip');
+
+      const badIdentifier = await routePost(
+        new Request('http://127.0.0.1:3000/api/auth/sign-in/identifier', {
+          method: 'POST',
+          headers: { Origin: 'http://127.0.0.1:3000', 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            identifier: 'invalid-phone-123',
+            password: 'secret',
+            rememberMe: false,
+          }),
+        }),
+        { params: Promise.resolve({ path: ['sign-in', 'identifier'] }) }
+      );
+      expect(badIdentifier.status).toBe(400);
 
       const getRes = await routeGet(
         new Request('http://127.0.0.1:3000/api/auth/get-session', {

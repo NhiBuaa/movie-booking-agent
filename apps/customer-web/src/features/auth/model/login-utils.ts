@@ -47,7 +47,7 @@ export function mapLoginErrorToVietnamese(error: unknown): string {
   if (error instanceof AuthClientError) {
     switch (error.code) {
       case AuthErrorCode.INVALID_CREDENTIALS:
-        return 'Email hoặc mật khẩu không đúng.';
+        return 'Email, số điện thoại hoặc mật khẩu không đúng.';
       case AuthErrorCode.AUTH_RATE_LIMITED: {
         if (error.retryAfterSeconds && error.retryAfterSeconds > 0) {
           const waitText =
@@ -63,7 +63,7 @@ export function mapLoginErrorToVietnamese(error: unknown): string {
       case AuthErrorCode.AUTH_UNAVAILABLE:
         return 'Dịch vụ đăng nhập hiện tạm thời gián đoạn. Vui lòng thử lại sau.';
       case AuthErrorCode.BAD_REQUEST:
-        return 'Vui lòng nhập địa chỉ email hợp lệ và mật khẩu để đăng nhập.';
+        return 'Vui lòng nhập email hoặc số điện thoại hợp lệ và mật khẩu để đăng nhập.';
       case AuthErrorCode.FORBIDDEN:
         return 'Yêu cầu đăng nhập bị từ chối bởi chính sách bảo mật nguồn.';
       case AuthErrorCode.PAYLOAD_TOO_LARGE:

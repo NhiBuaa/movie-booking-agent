@@ -14,6 +14,7 @@ không suy quyền từ format. Điều này hòa giải lỗi prefix `usr_` + U
 |---|---|
 | User.id | PK, immutable; nguồn subject cho mọi kênh |
 | User.email | Unique theo quy tắc canonical email của Identity; chỉ trim ngoài/lowercase email, không áp cho mật khẩu; giá trị hiển thị giữ riêng nếu cần |
+| User.phoneNumber | Nullable, **Unique khi khác NULL** (partial unique index `users_phone_number_uidx` + unique index chuẩn hóa canonical `+84[35789][0-9]{8}` `users_phone_number_canonical_uidx`); hỗ trợ đăng nhập bằng số điện thoại `0...` hoặc `+84...` cùng mật khẩu |
 | User.emailVerified | Boolean, false không cấm login; true là điều kiện giữ/mua ở biên nghiệp vụ |
 | User.name | Dùng hiển thị danh tính tối thiểu, không là bằng chứng owner |
 | User.status | Đề xuất `ACTIVE`, `PENDING_CLOSURE`, `LOCKED`, `DELETED`; server-owned, client không được ghi qua A-03 |
@@ -50,13 +51,13 @@ Nguồn thời gian phía máy chủ; test điều khiển clock hoặc timestam
 
 ## Rate counters (dữ liệu tạm của Identity)
 
-Redis keys gồm purpose + HMAC canonical identifier hoặc IP bằng secret ổn định dùng chung các replica.
-Không lưu password/raw email/raw IP trong key hoặc log. Atomic increment/window/cooldown, TTL tối đa
+Redis keys gồm purpose (`email` hoặc `phone` trên định danh canonical `email:...` / `phone:+84...`) + HMAC canonical identifier hoặc IP bằng secret ổn định dùng chung các replica.
+Không lưu password/raw email/raw phone/raw IP trong key hoặc log. Atomic increment/window/cooldown, TTL tối đa
 1 giờ theo đề xuất plan; Redis không là authority session hoặc evidence quyền. Secret thiếu phải báo cấu hình,
 không tạo key khác nhau mỗi process khiến bypass giới hạn dùng chung.
 
-Window sai theo email, cooldown không trượt theo yêu cầu bị từ chối và reset bởi login đúng trước ngưỡng
-theo plan §4. Counter IP độc lập; reset email không reset IP. Lưu thời điểm bằng clock server và thao tác
+Window sai theo định danh canonical (chuẩn hóa cùng một bucket giữa `0...`, `+84...` và khoảng trắng/chữ hoa), cooldown không trượt theo yêu cầu bị từ chối và reset bởi login đúng trước ngưỡng
+theo plan §4. Counter IP độc lập; reset theo định danh không reset IP. Lưu thời điểm bằng clock server và thao tác
 prune/count/đặt hạn atomic. Hết TTL counter không được làm thay đổi thời hạn hoặc quyền phiên PostgreSQL.
 
 ## Phạm vi dữ liệu ở BFF mô phỏng
