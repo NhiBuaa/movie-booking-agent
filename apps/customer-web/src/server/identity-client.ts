@@ -246,6 +246,10 @@ export function createAuthFacadeHandler(options: AuthFacadeOptions = {}) {
     if (userAgent) {
       forwardHeaders.set('user-agent', userAgent);
     }
+    const forwardedFor = request.headers.get('x-forwarded-for');
+    if (forwardedFor) {
+      forwardHeaders.set('x-forwarded-for', forwardedFor);
+    }
     if (expectedMethod === 'POST') {
       forwardHeaders.set('origin', verifiedOrigin);
       forwardHeaders.set('content-type', 'application/json');

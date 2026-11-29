@@ -1,0 +1,123 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${DEV_POSTGRES_USER:-identity_dev}
+      POSTGRES_PASSWORD: ${DEV_POSTGRES_PASSWORD:-identity_dev_local_pass}
+      POSTGRES_DB: ${DEV_POSTGRES_DB:-identity_dev_test}
+    ports:
+      - "${DEV_POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - dev_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "${DEV_REDIS_PORT:-6380}:6379"
+    volumes:
+      - dev_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  identity-migrate:
+    build:
+      context: .
+      dockerfile: services/identity-service/Dockerfile
+      target: dev
+    restart: "no"
+    environment:
+      NODE_ENV: development
+      IDENTITY_DATABASE_URL: postgresql://${DEV_POSTGRES_USER:-identity_dev}:${DEV_POSTGRES_PASSWORD:-identity_dev_local_pass}@postgres:5432/${DEV_POSTGRES_DB:-identity_dev_test}
+    command: ["node", "src/db/migrate.ts"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  identity-seed:
+    profiles: ["seed"]
+    build:
+      context: .
+      dockerfile: services/identity-service/Dockerfile
+      target: dev
+    restart: "no"
+    environment:
+      NODE_ENV: development
+      IDENTITY_DATABASE_URL: postgresql://${DEV_POSTGRES_USER:-identity_dev}:${DEV_POSTGRES_PASSWORD:-identity_dev_local_pass}@postgres:5432/${DEV_POSTGRES_DB:-identity_dev_test}
+    command: ["node", "tests/helpers/seed-cli.ts"]
+    depends_on:
+      identity-migrate:
+        condition: service_completed_successfully
+
+  identity-service:
+    build:
+      context: .
+      dockerfile: services/identity-service/Dockerfile
+      target: dev
+    environment:
+      NODE_ENV: development
+      IDENTITY_TEST_MODE: "true"
+      IDENTITY_BIND_HOST: "0.0.0.0"
+      IDENTITY_PORT: "4010"
+      IDENTITY_BASE_URL: http://localhost:${DEV_IDENTITY_PORT:-4010}
+      IDENTITY_DATABASE_URL: postgresql://${DEV_POSTGRES_USER:-identity_dev}:${DEV_POSTGRES_PASSWORD:-identity_dev_local_pass}@postgres:5432/${DEV_POSTGRES_DB:-identity_dev_test}
+      IDENTITY_REDIS_URL: redis://redis:6379/0
+      BETTER_AUTH_SECRET: ${DEV_BETTER_AUTH_SECRET:-dev_only_better_auth_secret_min_32_characters_ok}
+      IDENTITY_RATE_LIMIT_HMAC_SECRET: ${DEV_RATE_LIMIT_HMAC_SECRET:-dev_only_rate_limit_hmac_secret_32_characters}
+      IDENTITY_TRUSTED_WEB_ORIGINS: ${DEV_TRUSTED_WEB_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      IDENTITY_TRUSTED_NATIVE_SCHEMES: cinora-customer://,exp://
+    ports:
+      - "${DEV_IDENTITY_PORT:-4010}:4010"
+    volumes:
+      - ./services/identity-service/src:/app/services/identity-service/src:ro
+      - ./services/identity-service/drizzle:/app/services/identity-service/drizzle:ro
+      - ./packages/contracts/src:/app/packages/contracts/src:ro
+    command: ["node", "--watch", "src/runtime.ts"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4010/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      start_period: 10s
+      retries: 5
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      identity-migrate:
+        condition: service_completed_successfully
+
+  customer-web:
+    build:
+      context: .
+      dockerfile: apps/customer-web/Dockerfile
+      target: dev
+    environment:
+      NODE_ENV: development
+      NEXT_TELEMETRY_DISABLED: "1"
+      WATCHPACK_POLLING: ${WATCHPACK_POLLING:-true}
+      IDENTITY_SERVICE_URL: http://identity-service:4010
+      WEB_ALLOWED_ORIGINS: ${DEV_TRUSTED_WEB_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      IDENTITY_TRUSTED_WEB_ORIGINS: ${DEV_TRUSTED_WEB_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      CINEMA_CORE_WEBHOOK_SECRET: ${DEV_CINEMA_CORE_WEBHOOK_SECRET:-dev_only_cinema_core_webhook_secret_32_chars}
+      CINEMA_CORE_TICKET_SECRET: ${DEV_CINEMA_CORE_TICKET_SECRET:-dev_only_cinema_core_ticket_secret_32_chars_ok}
+    ports:
+      - "${DEV_WEB_PORT:-3000}:3000"
+    volumes:
+      - ./apps/customer-web/src:/app/apps/customer-web/src
+      - ./apps/customer-web/public:/app/apps/customer-web/public:ro
+      - ./packages/contracts/src:/app/packages/contracts/src:ro
+    depends_on:
+      identity-service:
+        condition: service_healthy
+
+volumes:
+  dev_pg_data:
+  dev_redis_data:

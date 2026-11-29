@@ -240,7 +240,7 @@ export async function startIdentityServer(
   const config = loadIdentityConfig(env);
   const server = createIdentityHttpServer({ config, handlers });
   await new Promise<void>((resolve) => {
-    server.listen(config.port, '127.0.0.1', () => resolve());
+    server.listen(config.port, config.bindHost, () => resolve());
   });
   return server;
 }

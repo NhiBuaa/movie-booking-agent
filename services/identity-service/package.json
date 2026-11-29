@@ -12,7 +12,8 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "node src/db/migrate.ts"
+    "db:migrate": "node src/db/migrate.ts",
+    "db:seed:dev": "node tests/helpers/seed-cli.ts"
   },
   "dependencies": {
     "@node-rs/argon2": "2.2.2",

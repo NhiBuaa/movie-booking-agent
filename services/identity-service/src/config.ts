@@ -1,6 +1,7 @@
 export interface IdentityConfig {
   nodeEnv: 'development' | 'test' | 'production';
   port: number;
+  bindHost: '127.0.0.1' | '::1' | 'localhost' | '0.0.0.0';
   baseUrl: string;
   databaseUrl: string;
   redisUrl: string;
@@ -98,6 +99,16 @@ function requireSecret(raw: string | undefined, envName: string): string {
   return raw;
 }
 
+const ALLOWED_BIND_HOSTS = new Set(['127.0.0.1', '::1', 'localhost', '0.0.0.0'] as const);
+
+function parseBindHost(raw: string | undefined): '127.0.0.1' | '::1' | 'localhost' | '0.0.0.0' {
+  const candidate = (raw ?? '127.0.0.1').trim();
+  if (!ALLOWED_BIND_HOSTS.has(candidate as '127.0.0.1' | '::1' | 'localhost' | '0.0.0.0')) {
+    throw new Error('IDENTITY_BIND_HOST must be one of 127.0.0.1, ::1, localhost, or 0.0.0.0.');
+  }
+  return candidate as '127.0.0.1' | '::1' | 'localhost' | '0.0.0.0';
+}
+
 export function loadIdentityConfig(env: NodeJS.ProcessEnv = process.env): IdentityConfig {
   const nodeEnv =
     env.NODE_ENV === 'production' || env.NODE_ENV === 'test' || env.NODE_ENV === 'development'
@@ -121,6 +132,7 @@ export function loadIdentityConfig(env: NodeJS.ProcessEnv = process.env): Identi
   const trustedWebOrigins = parseExactOrigins(env.IDENTITY_TRUSTED_WEB_ORIGINS, 'IDENTITY_TRUSTED_WEB_ORIGINS');
   const trustedNativeSchemes = parseNativeSchemes(env.IDENTITY_TRUSTED_NATIVE_SCHEMES);
 
+  const bindHost = parseBindHost(env.IDENTITY_BIND_HOST);
   const port = Number.parseInt(env.IDENTITY_PORT ?? (parsedBase.port || '4010'), 10);
   if (!Number.isInteger(port) || port < (isTestMode ? 0 : 1) || port > 65535) {
     throw new Error('IDENTITY_PORT must be a valid TCP port (1-65535).');
@@ -135,6 +147,7 @@ export function loadIdentityConfig(env: NodeJS.ProcessEnv = process.env): Identi
   return {
     nodeEnv,
     port,
+    bindHost,
     baseUrl: parsedBase.origin,
     databaseUrl,
     redisUrl,

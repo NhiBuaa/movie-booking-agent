@@ -59,6 +59,11 @@ describe('T008 Identity config & HTTP security boundary', () => {
     expect(() =>
       loadIdentityConfig(validEnv({ IDENTITY_ENABLE_DIAGNOSTIC_EXPORT: 'true' }))
     ).toThrow(/NFR-PRIV-01/);
+    expect(loadIdentityConfig(validEnv()).bindHost).toBe('127.0.0.1');
+    expect(loadIdentityConfig(validEnv({ IDENTITY_BIND_HOST: '0.0.0.0' })).bindHost).toBe('0.0.0.0');
+    expect(() =>
+      loadIdentityConfig(validEnv({ IDENTITY_BIND_HOST: '192.168.1.50' }))
+    ).toThrow(/IDENTITY_BIND_HOST/);
   });
 
   it('enforces route allowlist (blocking upstream signup/reset/sign-out/admin) and security headers', async () => {

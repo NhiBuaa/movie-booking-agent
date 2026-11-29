@@ -47,7 +47,7 @@ export async function startConfiguredIdentityRuntime(
   });
 
   await new Promise<void>((resolve) => {
-    server.listen(config.port, '127.0.0.1', () => resolve());
+    server.listen(config.port, config.bindHost, () => resolve());
   });
 
   const addr = server.address();
@@ -58,7 +58,7 @@ export async function startConfiguredIdentityRuntime(
   return {
     config,
     server,
-    baseUrl: `http://127.0.0.1:${addr.port}`,
+    baseUrl: config.bindHost === '0.0.0.0' ? `http://127.0.0.1:${addr.port}` : `http://${config.bindHost}:${addr.port}`,
     async close() {
       await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
       await Promise.allSettled([pool.end(), redis.quit()]);
