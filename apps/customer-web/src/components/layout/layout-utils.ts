@@ -1,5 +1,16 @@
 export type HeaderTab = 'discovery' | 'agent' | 'cinemas' | 'tickets' | 'none';
-export type FooterDisplayState = 'none' | 'minimal' | 'full';
+export type FooterVariant = 'minimal' | 'full';
+export type FooterDisplayState = FooterVariant | 'none';
+
+const footerByRoute = new Map<string, FooterDisplayState>([
+  ['/auth/forgot-password', 'full'],
+  ['/chat', 'none'],
+  ['/booking', 'minimal'],
+  ['/checkout', 'minimal'],
+  ['/showtimes', 'minimal'],
+  ['/tickets', 'minimal'],
+  ['/auth', 'minimal'],
+]);
 
 export function resolveHeaderActiveTab(
   pathname: string | null | undefined,
@@ -20,24 +31,8 @@ export function resolveHeaderActiveTab(
 }
 
 export function resolveFooterDisplayState(pathname: string | null | undefined): FooterDisplayState {
-  if (!pathname) return 'full';
-
-  // S03 Agent Workspace: Full viewport screen without footer
-  if (pathname.startsWith('/chat')) {
-    return 'none';
-  }
-
-  // Booking Funnel, Checkout Funnel, Seat Map, E-Ticket Detail, Auth Pages
-  // (S08, S11, S12, S13, S14, S30, S31) use Minimal Footer as specified in Figma
-  if (
-    pathname.startsWith('/booking') ||
-    pathname.startsWith('/checkout') ||
-    pathname.startsWith('/showtimes') ||
-    pathname.startsWith('/tickets') ||
-    pathname.startsWith('/auth')
-  ) {
-    return 'minimal';
-  }
-
-  return 'full';
+  const route = pathname?.replace(/\/+$/, '') || '/';
+  const section = route.split('/', 2).join('/');
+  // A page-specific choice takes precedence over the section default.
+  return footerByRoute.get(route) ?? footerByRoute.get(section) ?? 'full';
 }
