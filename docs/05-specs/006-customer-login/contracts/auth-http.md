@@ -1,8 +1,8 @@
-# HTTP contract — A-03 (plan v0.3.0, chưa triển khai)
+# HTTP contract — A-03 (đã triển khai phần Web + Identity tại PR #12 / `208c2ec`; Mobile `US4` chờ triển khai)
 
-Owner Auth là Identity & Access. Public DTO/schema nguồn sau triển khai ở `packages/contracts/src/auth/`;
+Owner Auth là Identity & Access. Public DTO/schema nguồn ở `packages/contracts/src/auth/schemas.ts`;
 ORM/hash nội bộ không xuất qua contracts. Cơ chế/tham số theo [plan v0.3.0](../plan.md), gồm cách tính thử sai đã được đồng ý; [spec](../spec.md)
-và [policy](../../../04-standards/password-policy.md) giữ hành vi. Chưa có endpoint được triển khai bởi tài liệu này.
+và [policy](../../../04-standards/password-policy.md) giữ hành vi. Bề mặt Web + Identity đã vận hành ở mức A-03 (`services/identity-service` + Web BFF `/api/auth/[...path]`); nhánh Customer Mobile SDK và hợp đồng JWT/JWKS cho Core/Agent độc lập vẫn chờ triển khai.
 
 ## Bề mặt và protocol
 

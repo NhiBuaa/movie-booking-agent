@@ -1,13 +1,13 @@
-# Data model — A-03 (plan v0.3.0, chưa triển khai)
+# Data model — A-03 (đã triển khai phần Web + Identity tại PR #12 / `208c2ec`; Mobile `US4` chờ triển khai)
 
 Nguồn hành vi: [spec](spec.md), [chuẩn mật khẩu v0.2.0](../../04-standards/password-policy.md).
-Giá trị phiên/rate/hash theo [plan v0.3.0](plan.md), kế thừa bản đã dùng chia tasks và cách tính thử sai được đồng ý bổ sung. Đây là thiết kế, không phải DDL/migration đã chạy.
+Giá trị phiên/rate/hash theo [plan v0.3.0](plan.md), kế thừa bản đã dùng chia tasks và cách tính thử sai được đồng ý bổ sung. Schema và migration thực tế đã tạo tại [`services/identity-service/src/db/schema.ts`](../../../services/identity-service/src/db/schema.ts) và [`services/identity-service/drizzle/`](../../../services/identity-service/drizzle/).
 
 ## Chủ dữ liệu và mapping
 
-Identity sở hữu PostgreSQL logic riêng. Đề xuất dùng schema Better Auth 1.7.26 sinh từ cấu hình
+Identity sở hữu PostgreSQL logic riêng. Dùng schema Better Auth `1.7.26` sinh từ cấu hình
 đã pin, map qua Drizzle; không copy nguyên DB draft hoặc sửa database của service khác.
-ID nội bộ đề xuất UUID v4 không tiền tố, dài 36 ký tự; API coi userId/sessionId là định danh opaque,
+ID nội bộ dùng **UUIDv7** không tiền tố, dài 36 ký tự do Better Auth `advanced.database.generateId` (`generateUUIDv7` tại `services/identity-service/src/utils/uuid.ts`) sinh (cột PostgreSQL giữ `DEFAULT gen_random_uuid()` làm fallback nếu có bản ghi chèn trực tiếp ngoài Better Auth); API coi `userId`/`sessionId` là định danh opaque,
 không suy quyền từ format. Điều này hòa giải lỗi prefix `usr_` + UUID dài hơn cột 36 của draft.
 
 | Entity / trường tối thiểu | Ràng buộc / mục đích |
@@ -79,7 +79,7 @@ không chỉ xóa tên khỏi màn hình. Không quyết định retention/backu
 Đối chiếu generated schema/adapter với version pin; kiểm enum/field mapping, unique indexes và khả năng atomic.
 Fixtures gồm hai tài khoản ACTIVE (verified/unverified), PENDING_CLOSURE, LOCKED/DELETED và password-compromised.
 Legacy fixtures nhận diện rõ format/cơ chế đã lưu. Unknown format hoặc owner chỉ có email chặn adoption/cutover,
-không tự sửa dữ liệu hoặc tạo migration ngoài quyền. Hiện chưa có DB Identity runtime được xác nhận.
+không tự sửa dữ liệu hoặc tạo migration ngoài quyền. Đợt Web + Identity (`PR #12` / `main` `208c2ec`) đã tạo schema/migrations thử nghiệm tại `services/identity-service/`; chưa áp dụng cutover dữ liệu người dùng thật.
 
 Mỗi legacy fixture có manifest của profile xác minh: nhận diện format, phiên bản/cơ chế, quy tắc chuẩn hóa,
 giới hạn đầu vào và nguồn vectors; dữ liệu chưa nhận diện không được nhận như một profile mặc định.

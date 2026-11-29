@@ -5,6 +5,7 @@
 **Status**: v0.3.0 — kế thừa v0.2.0 đã được chủ sản phẩm cho dùng chia tasks; bổ sung cách tính thử sai được trực tiếp đồng ý trong vòng review ngày 2026-11-20. Các sửa khác làm rõ nguồn, điều kiện kiểm và bàn giao theo yêu cầu “thực hiện nốt các phần còn lại”. Chưa cấp quyền code/cài đặt/runtime.
 **Approval reference**: Nội dung plan được trình có SHA256 `CDDDE41F7C675F0E4919FAA3BBB1B9E436AB1133DAB9950E37D6C4ABCC9FDC21` trước bổ sung ghi nhận này; code nền `2a007797ac9ce542d9747aad0f44f3e430eec581`. Nguồn là hội thoại hiện tại, chưa có commit/URL phê duyệt riêng. Yêu cầu chuyển bước không là nghiệm thu khả năng tương thích/runtime hoặc quyền triển khai.
 **Input**: [Spec hiện hành v0.3.2](spec.md), nền v0.3.0 được chủ sản phẩm duyệt bằng “tôi duyệt bản spec này”, hội thoại A-03 ngày 2026-11-20. SHA256 bản nền đã trình `FE88A03201D8510F98242CBF174D39927BE5ED72AD069F923FB0026415475D87`; ba câu trả lời A sau đó chốt PWD-001…005 tại [chuẩn v0.2.0](../../04-standards/password-policy.md). v0.3.1 ghi các câu trả lời; v0.3.2 hòa giải diễn đạt sau review, giữ FR/SC. Code nền `2a007797ac9ce542d9747aad0f44f3e430eec581`; chưa có commit/URL phê duyệt riêng.
+**Implementation Sync (`2026-11-29`)**: Phần `services/identity-service`, `packages/contracts/src/auth/schemas.ts`, `apps/customer-web` và bộ `Dockerfile` + `docker-compose.dev.yml` / `docker-compose.prod.yml` đã hợp nhất vào `main` (`208c2ec`, PR #12). Phần `apps/customer-mobile` (`US4`, `T003`, `T035`–`T043`) và các bước `T046`–`T048` vẫn đang chờ thực hiện.
 
 ## Summary
 

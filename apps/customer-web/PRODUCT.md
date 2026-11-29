@@ -83,9 +83,10 @@ bên ngoài hoặc quyền sử dụng tài sản của họ.
 
 - Web đã có màn hình và dữ liệu mẫu; ảnh nằm trong [artworks](public/images/artworks/),
   [cinemas](public/images/cinemas/) và [icons](public/icons/).
-- [CONTEXT.md](../../CONTEXT.md) và [đặc tả BFF](../../docs/05-specs/002-web-bff-routes/spec.md)
-  phân biệt hiện trạng mô phỏng với mô hình mục tiêu: adapter dùng bộ nhớ tiến trình,
-  định danh qua header mô phỏng; chưa xác nhận tích hợp Core, LLM, email hoặc thanh toán thật.
+- [CONTEXT.md](../../CONTEXT.md), [đặc tả BFF](../../docs/05-specs/002-web-bff-routes/spec.md)
+  và [đặc tả A-03](../../docs/05-specs/006-customer-login/spec.md) phân biệt phần đã xác thực thật với phần còn mô phỏng:
+  đăng nhập và phiên khách hàng Web đã nối tới `services/identity-service` cùng `AuthContext` kiểm tra phía máy chủ,
+  trong khi adapter hold/đơn/thanh toán vẫn dùng bộ nhớ tiến trình và chưa tích hợp Core, LLM, email hoặc thanh toán thật.
 - Màn hình, dữ liệu/ảnh mẫu và hợp đồng không chứng minh đối tác rạp, quyền nội dung,
   lời chứng thực của khách hàng, hiệu năng hay giao dịch thật. Init không tái kiểm chứng runtime.
 
