@@ -287,7 +287,7 @@ Quy định chuyển động chi tiết xem tại chuẩn chất lượng [`docs
 
 | Màn hình (Screen ID / Route) | Định hướng thị giác | Dữ kiện hình ảnh & Bố cục | Nhịp điệu chuyển động (Motion Feel) | Ràng buộc nghiệp vụ bất biến |
 |---|---|---|---|---|
-| **S01 — Discovery / Homepage** (`/`) | Cinematic Editorial tạp chí sang trọng | Hero banner 100vw, card phim tiêu điểm 2:3, dải danh mục Now Showing | **Expressive:** Mở màn trập, chữ kinetic, thẻ lướt êm ái khi cuộn | Không scroll-hijacking; cuộn tự nhiên của hệ điều hành |
+| **S01 — Discovery / Homepage** (`/`) | Cinematic Editorial tạp chí sang trọng | Hero dùng ảnh nền khổ ngang tràn chiều rộng, tối dần về đáy. Tiêu đề Roboto Slab, thông tin phim và nút Đặt vé ngay, Xem trailer đặt ở góc dưới bên trái. Dải danh mục Now Showing nằm riêng bên dưới. | **Expressive:** Mở màn trập, chữ kinetic, thẻ lướt êm ái khi cuộn | Không scroll-hijacking; cuộn tự nhiên của hệ điều hành |
 | **S02 — Search & Movie Listing** (`/search`, `/movies`) | Lưới biên tập tối giản, bộ lọc sắc cạnh | Chip lọc 0px, lưới poster 2:3 xen kẽ nhịp điệu, thông tin CineScore | **Restrained:** Thẻ tự trượt vào tọa độ mới khi đổi bộ lọc (FLIP) | Kết quả tìm kiếm hiển thị ngay sau khi đổi bộ lọc |
 | **S03 — Buaa AI Workspace** (`/chat`) | Không gian kỹ thuật đen sâu, minimal chrome | Khung chat phẳng viền `#303030`, thẻ phim nhúng nhỏ gọn | **Restrained:** Streaming chữ dứt khoát, quầng sáng thở nhẹ | AI không bao giờ bịa đặt trạng thái vé khi Core chưa ký |
 | **S06 — Movie Details** (`/movies/:id`) | Poster tiêu điểm lớn, câu chuyện điện ảnh | Backdrop 100vw mờ đáy, bảng lịch chiếu 2 cột, thẻ diễn viên | **Expressive:** Tiêu đề trượt nhẹ, thông tin lịch chiếu trượt vào từ phải | Bảng giờ chiếu phải dễ đọc và chọn ngay lập tức |
