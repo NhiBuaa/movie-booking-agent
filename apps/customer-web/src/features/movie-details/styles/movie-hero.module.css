@@ -115,6 +115,18 @@
   margin: 0 0 16px 0;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  /* Skip the entrance if the static title is already visible when hydration finishes. */
+  .movieTitle:not([data-title-ready]) {
+    animation: titleOpeningGrace 500ms step-end;
+  }
+}
+
+@keyframes titleOpeningGrace {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 /* Tags Row (Figma Node 481:312) */
 .tagsRow {
   display: flex;

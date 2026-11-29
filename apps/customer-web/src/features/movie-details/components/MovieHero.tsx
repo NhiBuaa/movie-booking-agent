@@ -1,8 +1,10 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
+import { revealTitle } from '@/components/motion/title-reveal';
+import titleMotion from '@/components/motion/title-reveal.module.css';
 import {
   ArrowLeft,
   ArrowRight,
@@ -26,6 +28,26 @@ interface MovieHeroProps {
 export const MovieHero: React.FC<MovieHeroProps> = ({ movie, onOpenTrailer }) => {
   const [isFavorited, setIsFavorited] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+
+  useLayoutEffect(() => {
+    const title = titleRef.current;
+    if (!title) return;
+
+    let stop: (() => void) | undefined;
+    const frame = requestAnimationFrame(() => {
+      const pending = getComputedStyle(title).opacity === '0';
+      title.setAttribute('data-title-ready', '');
+      const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+      if (pending && window.scrollY < 8 && !location.hash && navigation?.type !== 'back_forward') {
+        stop = revealTitle(title);
+      }
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      stop?.();
+    };
+  }, [movie.slug]);
 
   const handleShare = async () => {
     try {
@@ -66,7 +88,10 @@ export const MovieHero: React.FC<MovieHeroProps> = ({ movie, onOpenTrailer }) =>
           {/* Left Content Column */}
           <div className={styles.leftContent}>
             {/* Movie Title (Figma Node 471:252) */}
-            <h1 className={styles.movieTitle}>{movie.title}</h1>
+            <h1 key={movie.slug} ref={titleRef} className={`${styles.movieTitle} ${titleMotion.heading}`}>
+              {movie.title}
+              <span className={titleMotion.layer} aria-hidden="true" data-title-reveal-layer />
+            </h1>
 
             {/* Technical Format & Age Tags (Figma Node 481:312) */}
             <div className={styles.tagsRow}>

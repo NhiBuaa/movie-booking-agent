@@ -11,7 +11,7 @@ interface FeaturedCinemasProps {
 export const FeaturedCinemas: React.FC<FeaturedCinemasProps> = ({ cinemas }) => {
   return (
     <section className={styles.cinemasSection} aria-label="Featured Cinemas">
-      <div className={styles.sectionHeader}>
+      <div className={styles.sectionHeader} data-discovery-reveal>
         <h2 className={styles.heading}>CỤM RẠP NỔI BẬT & CÔNG NGHỆ PHÒNG CHIẾU</h2>
         <Link href="/cinemas" className={styles.allLink}>
           <span>TẤT CẢ 18 CỤM RẠP</span>
@@ -21,7 +21,7 @@ export const FeaturedCinemas: React.FC<FeaturedCinemasProps> = ({ cinemas }) => 
 
       <div className={styles.cinemasGrid}>
         {cinemas.map((cinema) => (
-          <div key={cinema.id} className={styles.cinemaCard}>
+          <div key={cinema.id} className={styles.cinemaCard} data-discovery-reveal="card">
             <h3 className={styles.cardTitle}>
               {cinema.name} · [ {cinema.badge} ]
             </h3>

@@ -2,6 +2,7 @@
 
 import React from 'react';
 import Link from 'next/link';
+import titleMotion from '@/components/motion/title-reveal.module.css';
 import type { MovieItem } from '../model/types.ts';
 import styles from '../styles/hero-banner.module.css';
 
@@ -14,7 +15,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ movie }) => {
   const duration = `${movie.durationMinutes} phút`;
 
   return (
-    <section className={styles.heroSection} aria-label="Hero Spotlight">
+    <section className={styles.heroSection} aria-label="Hero Spotlight" data-discovery-hero>
       <img
         src={movie.backdropUrl || movie.posterUrl}
         alt=""
@@ -23,12 +24,15 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ movie }) => {
       />
 
       <div className={styles.container}>
-        <h1 className={styles.title}>{movie.title}</h1>
-        <p className={styles.metadataDesktop}>
+        <h1 className={`${styles.title} ${titleMotion.heading}`} data-discovery-opening-text>
+          {movie.title}
+          <span className={titleMotion.layer} aria-hidden="true" data-title-reveal-layer />
+        </h1>
+        <p className={styles.metadataDesktop} data-discovery-opening-text>
           {movie.ageRating}<span> / </span>{genres}
           <span> / </span>{duration}<span> / </span>{movie.format}
         </p>
-        <p className={styles.metadataMobile}>
+        <p className={styles.metadataMobile} data-discovery-opening-text>
           {movie.ageRating} · {duration} · {movie.format}<br />
           {genres}
         </p>

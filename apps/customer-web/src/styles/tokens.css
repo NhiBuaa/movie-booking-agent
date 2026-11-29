@@ -44,6 +44,7 @@
   --spacing-64: 64px;
 
   /* Layout */
+  --header-height: 72px;
   --page-max-width: 1760px;
   --page-padding-x: 48px;
   --radius-sharp: 0px;

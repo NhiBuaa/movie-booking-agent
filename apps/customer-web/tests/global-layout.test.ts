@@ -71,6 +71,18 @@ describe('Global Layout Navigation & Footer Synchronization', () => {
       assert.strictEqual(resolveFooterDisplayState('/auth/login'), 'minimal');
     });
 
+    it('prefers a page-specific footer over its route group', () => {
+      assert.strictEqual(resolveFooterDisplayState('/auth/forgot-password'), 'full');
+      assert.strictEqual(resolveFooterDisplayState('/auth/forgot-password/'), 'full');
+      assert.strictEqual(resolveFooterDisplayState('/auth/register'), 'minimal');
+    });
+
+    it('matches complete route segments rather than similarly named pages', () => {
+      assert.strictEqual(resolveFooterDisplayState('/chat/room'), 'none');
+      assert.strictEqual(resolveFooterDisplayState('/chat-updates'), 'full');
+      assert.strictEqual(resolveFooterDisplayState('/booking-help'), 'full');
+    });
+
     it('should fallback to "full" when pathname is null', () => {
       assert.strictEqual(resolveFooterDisplayState(null), 'full');
     });
