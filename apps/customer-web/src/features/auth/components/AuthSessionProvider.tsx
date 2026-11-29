@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { AuthSnapshot, LoginEmailRequest, LogoutCurrentResult } from '@platform/contracts';
+import type { AuthSnapshot, LoginEmailRequest, LoginIdentifierRequest, LogoutCurrentResult } from '@platform/contracts';
 import { AuthSessionContext, type AuthSessionState } from '../model/session-context.ts';
 import {
   AUTH_BROADCAST_CHANNEL,
@@ -150,7 +150,7 @@ export const AuthSessionProvider: React.FC<{ children: React.ReactNode }> = ({ c
       pendingLogout: storeState.pendingLogout,
       lastErrorMessage: storeState.error?.message ?? null,
       refresh: (): Promise<AuthSnapshot | null> => store.refresh(),
-      signIn: (input: LoginEmailRequest): Promise<AuthSnapshot> => store.signIn(input),
+      signIn: (input: LoginIdentifierRequest | LoginEmailRequest): Promise<AuthSnapshot> => store.signIn(input),
       logoutCurrent: (): Promise<LogoutCurrentResult> => store.logoutCurrent(),
       retryLogout: (): Promise<LogoutCurrentResult> => store.retryLogout(),
       recordActivity: (): Promise<void> => store.recordActivity(),

@@ -74,13 +74,14 @@ Lưu trữ thông tin cơ bản của người dùng định danh trong toàn h�
 | `name` | `VARCHAR(255)` | `NOT NULL` | Họ và tên đầy đủ của khách hàng |
 | `email` | `VARCHAR(255)` | `NOT NULL, UNIQUE` | Địa chỉ email (đã chuẩn hóa lowercase, trim khoảng trắng, kiểm tra định dạng CANONICAL_EMAIL_REGEX tương thích 100% Better Auth v1.1.x+ / Zod) |
 | `email_verified` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | Trạng thái xác minh email; khởi tạo luôn là `false` tại A-01 |
-| `phone_number` | `VARCHAR(32)` | `NULL` | Số điện thoại khách hàng (tùy chọn theo BR-02) |
+| `phone_number` | `VARCHAR(32)` | `NULL, UNIQUE WHEN NOT NULL` | Số điện thoại khách hàng (tùy chọn theo BR-02; chuẩn hóa E.164 `+84...` và duy nhất khi khác `NULL` theo `005` & `006` migration `0002`) |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT CURRENT_TIMESTAMP` | Thời điểm tạo tài khoản |
 | `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT CURRENT_TIMESTAMP` | Thời điểm cập nhật hồ sơ gần nhất |
 
 **Chỉ mục (Indexes)**:
 - `users_pkey`: `PRIMARY KEY (id)`
 - `users_email_unique`: `UNIQUE (email)` (Ràng buộc chống tạo trùng lặp email ở mức DB engine; mã lỗi `23505` khi bị tranh chấp)
+- `users_phone_number_uidx`: `UNIQUE (phone_number) WHERE phone_number IS NOT NULL` và `users_phone_number_canonical_uidx` (canonical `+84...`): Ràng buộc thực tế đã được tạo từ `006-customer-login` (`0002_empty_black_tarantula.sql`) phù hợp `BR-02` để phục vụ đăng nhập bằng SĐT; luồng đăng ký A-01 khi ghi SĐT tùy chọn cần chuẩn hóa `+84...` và xử lý xung đột `23505` phù hợp.
 
 ---
 

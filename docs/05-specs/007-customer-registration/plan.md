@@ -201,6 +201,8 @@ apps/customer-mobile/
 **Structure Decision**:
 Kiến trúc Monorepo phân tách rạch ròi: Shared Contracts tại `packages/contracts`, Backend Identity logic tại `services/identity-service`, Cinema Core consumer tại `services/cinema-core`, Web client tại `apps/customer-web`, và Mobile client tại `apps/customer-mobile`. Phân kỳ triển khai: Hoàn thành và nghiệm thu backend Identity, event pipeline Core và `apps/customer-web` trước, sau đó phát triển `apps/customer-mobile`.
 
+> **Đồng bộ liên feature sau `006-customer-login` (`2026-11-29`):** Hiện trạng nền không còn ở commit `2a00779`. `services/identity-service` đã có runtime Better Auth `1.7.26` + Drizzle schema/migrations (`0000`–`0002`, trong đó `users` đã có `status` và hai chỉ mục duy nhất `users_phone_number_uidx` / `users_phone_number_canonical_uidx` cho `+84...`), `packages/contracts/src/auth/schemas.ts` đã có Zod 4 + chuẩn hóa SĐT Việt Nam (`normalizePhoneNumber`), và `apps/customer-web/src/features/auth/components/RegisterView.tsx` hiện là shell Figma S31 hiển thị thông báo trung thực chưa khả dụng ở A-03. Khi triển khai A-01 (`007`), cần: (1) kế thừa bảng `users`/`accounts` hiện hành thay vì tạo mới từ đầu; (2) chuẩn hóa `phone` tùy chọn về `+84...` và bổ sung quy tắc xử lý xung đột `23505` khi trùng `phone_number` (không làm lệch thông điệp anti-enumeration); (3) mở rộng form A-01 ngay trên `RegisterView.tsx` & `auth.module.css` hiện hữu (chưa triển khai `POST /api/auth/register` hoặc `loyalty_members`).
+
 ---
 
 ## Complexity Tracking

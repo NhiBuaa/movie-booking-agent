@@ -72,7 +72,14 @@ export const AuthErrorCodeSchema = z.enum([
 ]);
 
 /**
- * Pure boundary schema kept free of transforms so JSON Schema export matches input and output identically.
+ * Canonical Vietnamese mobile number formats matching A-01/007 registration (`0...` or `+84...`).
+ * Normalized canonical storage/wire form uses E.164 `+84[35789][0-9]{8}`.
+ */
+export const VIETNAMESE_PHONE_REGEX = /^(0|\+84)[35789][0-9]{8}$/;
+export const CANONICAL_VN_PHONE_REGEX = /^\+84[35789][0-9]{8}$/;
+
+/**
+ * Pure boundary schemas kept free of transforms so JSON Schema export matches input and output identically.
  */
 export const LoginEmailRequestSchema = z.strictObject({
   email: z.email().max(320),
@@ -81,12 +88,72 @@ export const LoginEmailRequestSchema = z.strictObject({
 });
 export type LoginEmailRequest = z.infer<typeof LoginEmailRequestSchema>;
 
+export const LoginIdentifierRequestSchema = z.strictObject({
+  identifier: z.union([z.email().max(320), z.string().regex(CANONICAL_VN_PHONE_REGEX)]),
+  password: z.string().min(1).max(16_384),
+  rememberMe: z.boolean(),
+});
+export type LoginIdentifierRequest = z.infer<typeof LoginIdentifierRequestSchema>;
+
 /**
  * Canonicalizes customer email per A-03 data model: trims outer whitespace and lowercases email only,
  * leaving password characters and whitespace completely untouched.
  */
 export function normalizeEmail(rawEmail: string): string {
   return rawEmail.trim().toLowerCase();
+}
+
+/**
+ * Canonicalizes a Vietnamese mobile phone number (`0...` or `+84...`, ignoring spaces)
+ * into `+84[35789][0-9]{8}`, or returns `null` if invalid.
+ */
+export function normalizePhoneNumber(rawPhone: string): string | null {
+  const compact = rawPhone.trim().replace(/\s+/g, '');
+  if (!VIETNAMESE_PHONE_REGEX.test(compact)) {
+    return null;
+  }
+  return compact.startsWith('0') ? `+84${compact.slice(1)}` : compact;
+}
+
+/**
+ * Produces both `+84...` and `0...` lookup keys for a canonical phone number so PostgreSQL lookup
+ * works safely even with legacy rows created before `+84` canonicalization.
+ */
+export function getPhoneLookupVariants(canonicalPhone: string): string[] {
+  const normalized = CANONICAL_VN_PHONE_REGEX.test(canonicalPhone)
+    ? canonicalPhone
+    : normalizePhoneNumber(canonicalPhone);
+  if (!normalized) {
+    return [];
+  }
+  return [normalized, `0${normalized.slice(3)}`];
+}
+
+export type ParsedLoginIdentifier =
+  | { kind: 'email'; canonical: string; rateLimitKey: string }
+  | { kind: 'phone'; canonical: string; lookupVariants: string[]; rateLimitKey: string };
+
+export function parseLoginIdentifier(rawIdentifier: string): ParsedLoginIdentifier | null {
+  const normalizedPhone = normalizePhoneNumber(rawIdentifier);
+  if (normalizedPhone) {
+    return {
+      kind: 'phone',
+      canonical: normalizedPhone,
+      lookupVariants: getPhoneLookupVariants(normalizedPhone),
+      rateLimitKey: `phone:${normalizedPhone}`,
+    };
+  }
+
+  const normalizedEmail = normalizeEmail(rawIdentifier);
+  if (z.email().max(320).safeParse(normalizedEmail).success) {
+    return {
+      kind: 'email',
+      canonical: normalizedEmail,
+      rateLimitKey: `email:${normalizedEmail}`,
+    };
+  }
+
+  return null;
 }
 
 export function parseLoginEmailRequestInput(input: unknown) {
@@ -100,6 +167,22 @@ export function parseLoginEmailRequestInput(input: unknown) {
     }
   }
   return LoginEmailRequestSchema.safeParse(input);
+}
+
+export function parseLoginIdentifierRequestInput(input: unknown) {
+  if (input !== null && typeof input === 'object' && !Array.isArray(input)) {
+    const candidate = input as Record<string, unknown>;
+    if (typeof candidate.identifier === 'string') {
+      const parsedId = parseLoginIdentifier(candidate.identifier);
+      if (parsedId) {
+        return LoginIdentifierRequestSchema.safeParse({
+          ...candidate,
+          identifier: parsedId.canonical,
+        });
+      }
+    }
+  }
+  return LoginIdentifierRequestSchema.safeParse(input);
 }
 
 export const AuthUserSnapshotSchema = z.strictObject({
@@ -186,6 +269,7 @@ export interface AuthContext {
 export function exportAuthJsonSchemas() {
   return {
     LoginEmailRequest: z.toJSONSchema(LoginEmailRequestSchema),
+    LoginIdentifierRequest: z.toJSONSchema(LoginIdentifierRequestSchema),
     AuthSnapshot: z.toJSONSchema(AuthSnapshotSchema),
     IdentityGetSessionResponse: z.toJSONSchema(IdentityGetSessionResponseSchema),
     LogoutCurrentResult: z.toJSONSchema(LogoutCurrentResultSchema),

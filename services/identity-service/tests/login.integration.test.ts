@@ -307,4 +307,84 @@ describe('T012 Login, session creation, account state, and 007 compat integratio
       await new Promise<void>((resolve, reject) => outageServer.close((e) => (e ? reject(e) : resolve())));
     }
   });
+
+  it('signs in via /api/auth/sign-in/identifier using email or Vietnamese phone (0... and +84...) with identical 401 anti-enumeration', async () => {
+    const active = TEST_ACCOUNT_FIXTURES.find((f) => f.key === 'activeVerified')!;
+    const reg007 = TEST_ACCOUNT_FIXTURES.find((f) => f.key === 'registered007Compatible')!;
+    const locked = TEST_ACCOUNT_FIXTURES.find((f) => f.key === 'lockedAccount')!;
+    const compromised = TEST_ACCOUNT_FIXTURES.find((f) => f.key === 'compromisedActive')!;
+
+    // 1. Login with domestic `0...` and spaces -> matches `+84912345678`
+    const phoneDomesticRes = await fetch(`${baseUrl}/api/auth/sign-in/identifier`, {
+      method: 'POST',
+      headers: { Origin: 'http://127.0.0.1:3000', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        identifier: ' 0912 345 678 ',
+        password: active.testSecretInput,
+        rememberMe: false,
+      }),
+    });
+    expect(phoneDomesticRes.status).toBe(200);
+    const snap1 = AuthSnapshotSchema.parse(await phoneDomesticRes.json());
+    expect(snap1.user.id).toBe(active.userId);
+    expect(snap1.user.email).toBe(active.email);
+
+    // 2. Login with E.164 `+84...` for 007 account
+    const phoneE164Res = await fetch(`${baseUrl}/api/auth/sign-in/identifier`, {
+      method: 'POST',
+      headers: { Origin: 'http://127.0.0.1:3000', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        identifier: reg007.phoneNumber,
+        password: reg007.testSecretInput!.normalize('NFD'),
+        rememberMe: true,
+      }),
+    });
+    expect(phoneE164Res.status).toBe(200);
+    const snap2 = AuthSnapshotSchema.parse(await phoneE164Res.json());
+    expect(snap2.user.id).toBe(reg007.userId);
+    expect(snap2.session.mode).toBe('REMEMBERED');
+
+    // 3. Login via email on `/api/auth/sign-in/identifier`
+    const emailRes = await fetch(`${baseUrl}/api/auth/sign-in/identifier`, {
+      method: 'POST',
+      headers: { Origin: 'http://127.0.0.1:3000', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        identifier: ` ${active.email.toUpperCase()} `,
+        password: active.testSecretInput,
+        rememberMe: false,
+      }),
+    });
+    expect(emailRes.status).toBe(200);
+
+    // 4. Anti-enumeration parity across missing phone, wrong password for existing phone, locked phone, compromised phone
+    const invalidPhoneCases = [
+      { identifier: '0999888777', password: 'wrong-password-12345' },
+      { identifier: '0912345678', password: 'wrong-password-12345' },
+      { identifier: '0945678901', password: locked.testSecretInput! },
+      { identifier: '0967890123', password: compromised.testSecretInput! },
+    ];
+    const invalidResults: Array<{ status: number; code: string; message: string }> = [];
+    for (const c of invalidPhoneCases) {
+      const res = await fetch(`${baseUrl}/api/auth/sign-in/identifier`, {
+        method: 'POST',
+        headers: { Origin: 'http://127.0.0.1:3000', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...c, rememberMe: false }),
+      });
+      const json = (await res.json()) as { code: string; message: string };
+      invalidResults.push({ status: res.status, code: json.code, message: json.message });
+    }
+    for (const r of invalidResults) {
+      expect(r.status).toBe(401);
+      expect(r.code).toBe('INVALID_CREDENTIALS');
+      expect(r.message).toBe(invalidResults[0]!.message);
+    }
+
+    // Malformed identifier -> 400 BAD_REQUEST
+    const malformed = await fetch(`${baseUrl}/api/auth/sign-in/identifier`, {
+      method: 'POST',
+      headers: { Origin: 'http://127.0.0.1:3000', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: '0123456789', password: 'some-password', rememberMe: false }),
+    });
+    expect(malformed.status).toBe(400);
+  });
 });

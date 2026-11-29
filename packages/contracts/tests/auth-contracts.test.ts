@@ -9,12 +9,17 @@ import {
   AuthErrorCodeSchema,
   AuthSnapshotSchema,
   exportAuthJsonSchemas,
+  getPhoneLookupVariants,
   IdentityGetSessionResponseSchema,
   LoginEmailRequestSchema,
+  LoginIdentifierRequestSchema,
   LogoutCurrentResultSchema,
   LogoutState,
   normalizeEmail,
+  normalizePhoneNumber,
   parseLoginEmailRequestInput,
+  parseLoginIdentifier,
+  parseLoginIdentifierRequestInput,
   SessionMode,
 } from '../src/auth/schemas.ts';
 
@@ -67,6 +72,58 @@ describe('@platform/contracts — A-03 Auth boundary schemas (T007)', () => {
       expect(parsed.data.password).toBe('  keep leading and trailing spaces!  ');
       expect(parsed.data.rememberMe).toBe(true);
     }
+  });
+
+  it('normalizes and validates email or Vietnamese phone identifiers strictly for LoginIdentifierRequest', () => {
+    expect(normalizePhoneNumber('0901234567')).toBe('+84901234567');
+    expect(normalizePhoneNumber(' +84 901 234 567 ')).toBe('+84901234567');
+    expect(normalizePhoneNumber('0123456789')).toBeNull();
+    expect(getPhoneLookupVariants('+84901234567')).toEqual(['+84901234567', '0901234567']);
+
+    expect(parseLoginIdentifier('0901 234 567')).toEqual({
+      kind: 'phone',
+      canonical: '+84901234567',
+      lookupVariants: ['+84901234567', '0901234567'],
+      rateLimitKey: 'phone:+84901234567',
+    });
+
+    const parsedPhone = parseLoginIdentifierRequestInput({
+      identifier: ' 0901 234 567 ',
+      password: '  keep spaces  ',
+      rememberMe: false,
+    });
+    expect(parsedPhone.success).toBe(true);
+    if (parsedPhone.success) {
+      expect(parsedPhone.data.identifier).toBe('+84901234567');
+      expect(parsedPhone.data.password).toBe('  keep spaces  ');
+    }
+
+    const parsedEmail = parseLoginIdentifierRequestInput({
+      identifier: '  USER@CINORA.VN ',
+      password: 'secret-value-here',
+      rememberMe: true,
+    });
+    expect(parsedEmail.success).toBe(true);
+    if (parsedEmail.success) {
+      expect(parsedEmail.data.identifier).toBe('user@cinora.vn');
+    }
+
+    expect(
+      parseLoginIdentifierRequestInput({
+        identifier: 'not-an-email-or-phone',
+        password: 'secret',
+        rememberMe: false,
+      }).success
+    ).toBe(false);
+
+    expect(
+      LoginIdentifierRequestSchema.safeParse({
+        identifier: '+84901234567',
+        password: 'secret',
+        rememberMe: false,
+        role: 'ADMIN',
+      }).success
+    ).toBe(false);
   });
 
   it('validates public AuthSnapshot with ISO UTC timestamps and rejects leaked secrets, roles, or non-UTC offsets', () => {
@@ -204,6 +261,7 @@ describe('@platform/contracts — A-03 Auth boundary schemas (T007)', () => {
       'AuthSnapshot',
       'IdentityGetSessionResponse',
       'LoginEmailRequest',
+      'LoginIdentifierRequest',
       'LogoutCurrentResult',
     ]);
 
@@ -216,5 +274,10 @@ describe('@platform/contracts — A-03 Auth boundary schemas (T007)', () => {
     expect(loginJsonSchema.type).toBe('object');
     expect(loginJsonSchema.additionalProperties).toBe(false);
     expect(loginJsonSchema.required).toEqual(['email', 'password', 'rememberMe']);
+
+    const identifierJsonSchema = exported.LoginIdentifierRequest as Record<string, unknown>;
+    expect(identifierJsonSchema.type).toBe('object');
+    expect(identifierJsonSchema.additionalProperties).toBe(false);
+    expect(identifierJsonSchema.required).toEqual(['identifier', 'password', 'rememberMe']);
   });
 });

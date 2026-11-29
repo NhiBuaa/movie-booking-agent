@@ -1,3 +1,4 @@
+import { normalizePhoneNumber } from '@platform/contracts';
 import pg from 'pg';
 import { hashNewCustomerPassword, hashRawArgon2id } from '../../src/password-hash.ts';
 import { createLegacyScryptV1Hash } from '../../src/password-policy.ts';
@@ -33,6 +34,10 @@ export async function seedIdentityFixtures(databaseUrl: string): Promise<void> {
   try {
     for (const fixture of TEST_ACCOUNT_FIXTURES) {
       const storedHash = await computeFixtureHash(fixture);
+      const normalizedPhone =
+        fixture.phoneNumber !== undefined && fixture.phoneNumber !== null
+          ? normalizePhoneNumber(fixture.phoneNumber) ?? fixture.phoneNumber.trim()
+          : null;
       if (fixture.status !== undefined) {
         await pool.query(
           'INSERT INTO "users" ("id", "name", "email", "email_verified", "phone_number", "status") VALUES ($1, $2, $3, $4, $5, $6)',
@@ -41,7 +46,7 @@ export async function seedIdentityFixtures(databaseUrl: string): Promise<void> {
             fixture.displayName,
             fixture.email.trim().toLowerCase(),
             fixture.emailVerified,
-            fixture.phoneNumber ?? null,
+            normalizedPhone,
             fixture.status,
           ]
         );
@@ -54,7 +59,7 @@ export async function seedIdentityFixtures(databaseUrl: string): Promise<void> {
             fixture.displayName,
             fixture.email.trim().toLowerCase(),
             fixture.emailVerified,
-            fixture.phoneNumber ?? null,
+            normalizedPhone,
           ]
         );
       }

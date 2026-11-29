@@ -27,6 +27,7 @@ export interface IdentityRouteContext {
 export type IdentityRouteHandler = (ctx: IdentityRouteContext) => Promise<Response>;
 
 export interface IdentityServerHandlers {
+  signInIdentifier?: IdentityRouteHandler;
   signInEmail?: IdentityRouteHandler;
   getSession?: IdentityRouteHandler;
   sessionTouch?: IdentityRouteHandler;
@@ -179,6 +180,7 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
     }
 
     const handlerMap: Record<Exclude<AllowedRouteId, 'health'>, IdentityRouteHandler | undefined> = {
+      sign_in_identifier: handlers.signInIdentifier,
       sign_in_email: handlers.signInEmail,
       get_session: handlers.getSession,
       session_touch: handlers.sessionTouch,

@@ -31,6 +31,14 @@ export const users = pgTable(
       'users_status_check',
       sql`${table.status} IN ('ACTIVE', 'PENDING_CLOSURE', 'LOCKED', 'DELETED')`
     ),
+    uniqueIndex('users_phone_number_uidx')
+      .on(table.phoneNumber)
+      .where(sql`${table.phoneNumber} IS NOT NULL`),
+    uniqueIndex('users_phone_number_canonical_uidx')
+      .on(
+        sql`(CASE WHEN ${table.phoneNumber} LIKE '0%' THEN '+84' || substring(${table.phoneNumber} from 2) ELSE ${table.phoneNumber} END)`
+      )
+      .where(sql`${table.phoneNumber} IS NOT NULL`),
   ]
 );
 

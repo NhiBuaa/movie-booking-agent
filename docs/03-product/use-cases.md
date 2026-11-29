@@ -648,7 +648,7 @@ xác minh trước khi UI/Buaa trình bày thành công. Nhánh 0đ không tạo
 | Mã | Quy tắc mục tiêu | Nguồn |
 |---|---|---|
 | BR-01 | Một chuỗi rạp; giới hạn dữ liệu/quyền theo rạp được giao. Khách tự đăng ký; vai trò vận hành được cấp nội bộ. | Q3, Q5–Q7, Q21, Q28 |
-| BR-02 | Email + mật khẩu; số điện thoại tùy chọn. Phải đăng nhập và xác minh email trước lần giữ ghế/mua vé đầu tiên. | Q4, Q19 |
+| BR-02 | Email hoặc số điện thoại duy nhất (nếu cung cấp) + mật khẩu; số điện thoại tùy chọn khi đăng ký. Phải đăng nhập và xác minh email trước lần giữ ghế/mua vé đầu tiên. | Q4, Q19 |
 | BR-03 | Mỗi phòng có sơ đồ, số ghế riêng; giữ Standard/VIP/Sweetbox. 64 ghế là mẫu hiện có, không phải giới hạn sản phẩm mục tiêu. | Q29 |
 | BR-04 | Xác nhận danh sách ghế mới bắt đầu giữ; nguyên tử cả danh sách, tối đa 6 ghế, Sweetbox cả cặp, một hold còn hiệu lực/tài khoản, TTL 300 giây. | Q9 |
 | BR-05 | Không tự gia hạn TTL. Hết hạn không đồng nghĩa đã xác định thanh toán thất bại; tiếp tục đối soát khi kết quả chưa rõ. | Q9, Q15 |
@@ -1064,7 +1064,7 @@ code được ghi ở trên, không dùng mô hình hoặc việc đồng bộ d
 `2ce4893d66fa002f88a2208492f9aff19b4252f2`. Nguồn này mô tả HMAC webhook/ký vé trong BFF mô phỏng,
 kiểm tra sở hữu, bảo toàn đơn đã xác nhận và đối soát attempt thanh toán khác/muộn.
 Tiếp nối mốc đó, phần **Web + Identity + Docker của [đặc tả A-03 (`006-customer-login`)](../05-specs/006-customer-login/spec.md)**
-đã được merge vào `main` (`208c2ec0cfd5d7e704c414e5bda62b0e62643790`, PR #12): `apps/customer-web` đã thay form đăng nhập mô phỏng và `x-user-email` bằng phiên thật tại `services/identity-service` cùng `AuthContext` ở máy chủ (adapter Core vẫn dùng bộ nhớ tiến trình; phần Customer Mobile `US4` và các use case tài khoản khác chưa triển khai).
+đã được merge vào `main` (`208c2ec0cfd5d7e704c414e5bda62b0e62643790`, PR #12), và bản cập nhật `006` v0.3.3 trên nhánh `feat/customer-login-web` (chưa merge) bổ sung đăng nhập bằng email hoặc số điện thoại duy nhất (`BR-02`) cùng đồng bộ giao diện `/auth/login` Web theo Figma S31: `apps/customer-web` đã thay form đăng nhập mô phỏng và `x-user-email` bằng phiên thật tại `services/identity-service` cùng `AuthContext` ở máy chủ (adapter Core vẫn dùng bộ nhớ tiến trình; phần Customer Mobile `US4` và các use case tài khoản khác chưa triển khai).
 Bảng mục 7 vẫn là bằng chứng đọc mã tại `549d7b2`, không phải đánh giá các sửa sau đó.
 Xem CONTEXT và nguồn BFF/A-03 khi chuẩn bị triển khai tiếp; không dùng nhận xét webhook hoặc đăng nhập mô phỏng tại mốc cũ
 để kết luận phần đã thay thế trên nhánh chính.

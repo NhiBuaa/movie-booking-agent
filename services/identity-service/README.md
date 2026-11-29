@@ -8,10 +8,10 @@ Hiện đã triển khai phần **A-03 (Đăng nhập, duy trì phiên và đăn
 
 ## Trách nhiệm và phạm vi đã triển khai
 
-- Sở hữu database PostgreSQL logic riêng ([`src/db/schema.ts`](src/db/schema.ts), [`drizzle/`](drizzle/)) với các bảng `users`, `accounts`, `sessions`, `user_role_assignments`, `verifications`; không chia sẻ ORM hoặc truy vấn chéo sang database service khác.
+- Sở hữu database PostgreSQL logic riêng ([`src/db/schema.ts`](src/db/schema.ts), [`drizzle/`](drizzle/)) với các bảng `users` (gồm chỉ mục duy nhất từng phần `users_phone_number_uidx` và chuẩn hóa canonical `+84...` `users_phone_number_canonical_uidx` trong migration `0002_empty_black_tarantula.sql` khi `phone_number IS NOT NULL`), `accounts`, `sessions`, `user_role_assignments`, `verifications`; không chia sẻ ORM hoặc truy vấn chéo sang database service khác.
 - Chuẩn hóa và xác minh mật khẩu theo [chuẩn mật khẩu v0.2.0](../../docs/04-standards/password-policy.md) (`@node-rs/argon2` m=65536 KiB, t=3, p=1; hỗ trợ cả prefix `pwd2-nfc:`, hash `$argon2id$...` không prefix của `007`, và profile legacy `legacy-v1-scrypt-nfkc:` được khai báo rõ trong [`tests/fixtures/legacy-profiles.json`](tests/fixtures/legacy-profiles.json)).
-- Bảo vệ brute-force theo email (5 lần sai trong 15 phút trượt → chờ 15 phút) và theo IP (30 lần/phút) bằng Redis HMAC atomic ([`src/login-limiter.ts`](src/login-limiter.ts)) với giới hạn đồng thời Argon2id cố định (`2`).
-- Khóa cứng allowlist route ([`src/server.ts`](src/server.ts)): `POST /api/auth/sign-in/email`, `GET /api/auth/get-session`, `POST /api/auth/session/touch`, `POST /api/auth/logout-current` và `GET /health` (tắt public sign-up, OAuth, reset và admin endpoints).
+- Bảo vệ brute-force theo định danh canonical (`email:...` hoặc `phone:+84...`, chuẩn hóa cùng một bucket giữa `0...`, `+84...` và khoảng trắng; 5 lần sai trong 15 phút trượt → chờ 15 phút) và theo IP (30 lần/phút) bằng Redis HMAC atomic ([`src/login-limiter.ts`](src/login-limiter.ts)) với giới hạn đồng thời Argon2id cố định (`2`).
+- Khóa cứng allowlist route ([`src/server.ts`](src/server.ts)): `POST /api/auth/sign-in/identifier` (mặc định nhận email hoặc số điện thoại Việt Nam `0...`/`+84...` kèm mật khẩu, dùng dummy hash khi không tìm thấy tài khoản), `POST /api/auth/sign-in/email` (tương thích ngược), `GET /api/auth/get-session`, `POST /api/auth/session/touch`, `POST /api/auth/logout-current` và `GET /health` (tắt public sign-up, OAuth, reset và admin endpoints).
 
 ## Lệnh vận hành và kiểm thử
 

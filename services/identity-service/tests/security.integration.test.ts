@@ -126,12 +126,12 @@ describe('T033 Identity security integration (anti-enumeration, log redaction, q
       expect(r.body).toEqual(allowedStatuses[0]!.body);
     }
 
-    // Perform successful login & logout to inspect all log entries end-to-end
-    const okLogin = await fetch(`${baseUrl}/api/auth/sign-in/email`, {
+    // Perform successful phone login & logout to inspect all log entries end-to-end (including phone PII redaction)
+    const okLogin = await fetch(`${baseUrl}/api/auth/sign-in/identifier`, {
       method: 'POST',
       headers: { Origin: 'http://127.0.0.1:3000', 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        email: active.email,
+        identifier: '0912345678',
         password: active.testSecretInput,
         rememberMe: false,
       }),
@@ -149,6 +149,8 @@ describe('T033 Identity security integration (anti-enumeration, log redaction, q
     expect(capturedLogs.length).toBeGreaterThan(0);
     for (const sensitive of [
       active.email,
+      active.phoneNumber!,
+      '0912345678',
       active.userId,
       active.testSecretInput!,
       locked.email,

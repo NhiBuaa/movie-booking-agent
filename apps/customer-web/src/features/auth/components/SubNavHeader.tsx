@@ -2,7 +2,7 @@
 
 import React from 'react';
 import Link from 'next/link';
-import { ArrowLeft, ShieldCheck } from 'lucide-react';
+import { ArrowLeft } from 'lucide-react';
 import styles from '../styles/auth.module.css';
 
 interface SubNavHeaderProps {
@@ -19,23 +19,26 @@ export const SubNavHeader: React.FC<SubNavHeaderProps> = ({
   return (
     <div className={styles.subnav} role="navigation" aria-label="Auth Sub Navigation">
       <div className={styles.subnavInner}>
-        {/* Back CTA Button */}
-        <Link href={backHref} className={styles.backBtn}>
-          <ArrowLeft size={14} aria-hidden="true" />
-          <span>{backLabel}</span>
-        </Link>
+        <div className={styles.subnavLeft}>
+          <Link href={backHref} className={styles.backBtn} data-testid="subnav-back-btn">
+            <ArrowLeft size={16} color="#ffffff" aria-hidden="true" />
+            <span>{backLabel}</span>
+          </Link>
 
-        {/* Breadcrumb Hierarchy */}
-        <div className={styles.breadcrumbSec} aria-label="Breadcrumb">
-          <Link href="/" style={{ color: 'inherit' }}>Trang chủ</Link>
-          <span>/</span>
-          <span className={styles.breadcrumbCurrent}>{breadcrumbCurrent}</span>
+          <span className={styles.subnavDivider} aria-hidden="true" />
+
+          <div className={styles.breadcrumbSec} aria-label="Breadcrumb">
+            <Link href="/" className={styles.breadcrumbLink}>
+              Trang chủ
+            </Link>
+            <span aria-hidden="true">/</span>
+            <span className={styles.breadcrumbCurrent}>{breadcrumbCurrent}</span>
+          </div>
         </div>
 
-        {/* Security Trust Indicator */}
-        <div className={styles.securityIndicator}>
-          <ShieldCheck size={15} color="#22c55e" aria-hidden="true" />
-          <span>Bảo mật & an toàn thông tin cá nhân</span>
+        <div className={styles.securityIndicator} data-testid="subnav-security-indicator">
+          <img src="/icons/shield.svg" alt="" width={16} height={16} aria-hidden="true" />
+          <span>Bảo mật &amp; an toàn thông tin cá nhân</span>
         </div>
       </div>
     </div>

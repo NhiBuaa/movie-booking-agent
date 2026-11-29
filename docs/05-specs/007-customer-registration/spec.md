@@ -212,9 +212,9 @@ Khách hàng sử dụng ứng dụng Customer Mobile trên iOS hoặc Android c
 ### Key Entities & Ánh xạ kỹ thuật
 
 - **Identity Account (Tài khoản định danh - Logic)**: Thuộc quyền sở hữu duy nhất của Identity Service.
-  - Thuộc tính nghiệp vụ: `id` (UUID), `email` (string, unique, lowercase), `fullName` (string), `phone` (string, optional), `role` (`CUSTOMER`), `emailVerified` (boolean, khởi tạo `false`), `createdAt`, `updatedAt`.
-  - *Ánh xạ schema DB draft (`databases/identity.md`)*: Bảng `users` (`id`, `name`, `email`, `email_verified`, `phone_number`), bảng `accounts` (`password_hash`), bảng `user_role_assignments` (khóa chính `id` tiền tố `ura_`, `user_id`, cột `role_code = 'CUSTOMER'`, `cinema_id = NULL`).
-  - *Lưu ý*: DB draft là tài liệu tham chiếu cấu trúc, không phải quyết định schema triển khai vật lý đã duyệt; chi tiết schema sẽ do bước Plan thiết kế.
+  - Thuộc tính nghiệp vụ: `id` (UUID), `email` (string, unique, lowercase), `fullName` (string), `phone` (string, optional — nếu cung cấp phải hợp lệ và duy nhất sau chuẩn hóa `+84...` theo `BR-02`), `role` (`CUSTOMER`), `emailVerified` (boolean, khởi tạo `false`), `createdAt`, `updatedAt`.
+  - *Ánh xạ schema DB (`databases/identity.md` & runtime `services/identity-service` từ `006-customer-login`)*: Bảng `users` (`id`, `name`, `email`, `email_verified`, `phone_number` với ràng buộc `UNIQUE WHEN NOT NULL` + chuẩn hóa canonical `+84...` qua `users_phone_number_uidx` & `users_phone_number_canonical_uidx`), bảng `accounts` (`password_hash`), bảng `user_role_assignments` (`user_id`, `role_code = 'CUSTOMER'`, `cinema_id = NULL`).
+  - *Lưu ý đồng bộ liên feature (`2026-11-29`)*: Ràng buộc `users.phone_number UNIQUE WHEN NOT NULL` đã được bổ sung ở `databases/identity.md` và migration `0002_empty_black_tarantula.sql` của `006-customer-login`; khi triển khai `A-01` cần chuẩn hóa số điện thoại về `+84...` trước khi ghi và hòa giải cách xử lý trùng số điện thoại theo chính sách anti-enumeration (`Phương án B`).
 - **CineMember Profile (Hồ sơ hội viên - Logic)**: Thuộc quyền sở hữu của Cinema Core (module Hội viên).
   - Thuộc tính nghiệp vụ: `userId`, `memberCode` (mã hội viên), `membershipStatus` (`PENDING` | `ACTIVE`), `currentPoints` (`0`), `tier` (`BASIC` theo BR-28 / `STANDARD` trên UI).
   - *Ánh xạ schema DB draft (`databases/cinema-core.md`)*: Bảng `loyalty_members` (`user_id`, `current_tier = 'BASIC'`, `points_balance = 0`, `total_spending_12m = 0`). Được đồng bộ bất đồng bộ từ Identity Service qua Outbox Pattern.
@@ -229,7 +229,7 @@ Khách hàng sử dụng ứng dụng Customer Mobile trên iOS hoặc Android c
 | Mã yêu cầu | Nguồn thẩm quyền | Chủ đề quy định | Ánh xạ FR / SC | Ghi chú và ranh giới |
 |---|---|---|---|---|
 | **BR-01** | Mô hình sản phẩm; đã duyệt | Khách tự đăng ký vai trò `CUSTOMER`; vai trò vận hành cấp nội bộ | FR-008, SC-002 | Khớp `role_code = 'CUSTOMER'` trong `user_role_assignments` |
-| **BR-02** | Mô hình sản phẩm; đã duyệt | Email + mật khẩu; số điện thoại tùy chọn; xác minh email trước khi giữ ghế/mua vé | FR-001, FR-002, FR-010, FR-011, SC-001, SC-002 | Số điện thoại không bắt buộc; emailVerified khởi tạo là false |
+| **BR-02** | Mô hình sản phẩm; đã duyệt | Email hoặc số điện thoại duy nhất (nếu cung cấp) + mật khẩu; số điện thoại tùy chọn khi đăng ký; xác minh email trước khi giữ ghế/mua vé | FR-001, FR-002, FR-010, FR-011, SC-001, SC-002 | Số điện thoại không bắt buộc nhưng duy nhất khi khác `NULL`; `emailVerified` khởi tạo là `false` |
 | **BR-14** | Mô hình sản phẩm; đã duyệt | Tự thành hội viên khi đăng ký; điểm khởi tạo 0 | FR-009, SC-001 | Tạo hội viên bất đồng bộ qua outbox sang Cinema Core |
 | **PWD-001** | Chuẩn mật khẩu v0.2.0; đã duyệt | Mật khẩu mới dài 15–128 Unicode code points sau NFC | FR-003, SC-003 | Kiểm tra tại cả client và máy chủ; biên 14/15/128/129 |
 | **PWD-002** | Chuẩn mật khẩu v0.2.0; đã duyệt | Chấp nhận Unicode, khoảng trắng; chuẩn hóa NFC; giữ khoảng trắng đầu/cuối | FR-003, SC-003 | Không trim mật khẩu; hỗ trợ tiếng Việt có dấu |
