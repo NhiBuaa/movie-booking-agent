@@ -24,7 +24,14 @@ export const Header: React.FC<HeaderProps> = ({ activeTab = 'discovery' }) => {
 
   return (
     <header className={styles.header} role="banner">
-      <div className={styles.container}>
+      <div
+        className={styles.container}
+        onFocusCapture={(event) => {
+          if (event.target instanceof HTMLElement && event.target.matches(':focus-visible')) {
+            event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          }
+        }}
+      >
         {/* Brand */}
         <Link href="/" className={styles.brand} aria-label="CINORAGENT — Về trang chủ">
           <Film size={18} color="#ffffff" className={styles.brandIcon} aria-hidden="true" />
@@ -39,7 +46,7 @@ export const Header: React.FC<HeaderProps> = ({ activeTab = 'discovery' }) => {
             aria-current={currentTab === 'discovery' ? 'page' : undefined}
           >
             <Compass size={16} color="#ffffff" className={styles.navIcon} aria-hidden="true" />
-            <span>KHÁM PHÁ</span>
+            <span data-label="KHÁM PHÁ">KHÁM PHÁ</span>
           </Link>
           <Link
             href="/chat"
@@ -47,7 +54,7 @@ export const Header: React.FC<HeaderProps> = ({ activeTab = 'discovery' }) => {
             aria-current={currentTab === 'agent' ? 'page' : undefined}
           >
             <Bot size={16} color="#ffffff" className={styles.navIcon} aria-hidden="true" />
-            <span>BUAA AI</span>
+            <span data-label="BUAA AI">BUAA AI</span>
           </Link>
           <Link
             href="/cinemas"
@@ -55,7 +62,7 @@ export const Header: React.FC<HeaderProps> = ({ activeTab = 'discovery' }) => {
             aria-current={currentTab === 'cinemas' ? 'page' : undefined}
           >
             <Building2 size={16} color="#ffffff" className={styles.navIcon} aria-hidden="true" />
-            <span>RẠP CHIẾU</span>
+            <span data-label="RẠP CHIẾU">RẠP CHIẾU</span>
           </Link>
           <Link
             href="/my-tickets"
@@ -63,7 +70,7 @@ export const Header: React.FC<HeaderProps> = ({ activeTab = 'discovery' }) => {
             aria-current={currentTab === 'tickets' ? 'page' : undefined}
           >
             <Ticket size={16} color="#ffffff" className={styles.navIcon} aria-hidden="true" />
-            <span>VÉ CỦA TÔI</span>
+            <span data-label="VÉ CỦA TÔI">VÉ CỦA TÔI</span>
           </Link>
         </nav>
 

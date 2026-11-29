@@ -21,6 +21,17 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--spacing-24);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-padding-inline: var(--spacing-24);
+}
+
+.brand,
+.nav,
+.utilities {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .brand {
@@ -58,12 +69,15 @@
 .nav {
   display: flex;
   align-items: center;
+  align-self: stretch;
   gap: 28px;
+  padding-block: var(--spacing-4);
 }
 
 .navItem {
   display: flex;
   align-items: center;
+  align-self: stretch;
   gap: 8px;
   padding: 8px 12px;
   color: var(--color-fumo);
@@ -79,6 +93,16 @@
   color: var(--color-bianco-ferrari);
 }
 
+/* Reserve the bold label width before a tab becomes active. */
+.navItem span::after {
+  content: attr(data-label);
+  display: block;
+  height: 0;
+  font-weight: 700;
+  visibility: hidden;
+  overflow: hidden;
+}
+
 .navItem:active {
   transform: var(--active-press-scale);
 }
@@ -92,7 +116,7 @@
 .navItemActive::after {
   content: '';
   position: absolute;
-  bottom: -16px;
+  bottom: calc(-1 * var(--spacing-4));
   left: 0;
   right: 0;
   height: 2px;
@@ -142,6 +166,7 @@
   align-items: center;
   gap: 8px;
   padding: 6px 12px;
+  border: 1px solid transparent;
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.05em;
@@ -171,5 +196,14 @@
   }
   .container {
     padding: 0 24px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .brand:active,
+  .navItem:active,
+  .notificationBadge:active,
+  .accountBtn:active {
+    transform: none;
   }
 }
