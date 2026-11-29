@@ -2,16 +2,16 @@
 
 **Branch**: Worktree Codex quản lý tại `C:/Users/NhiBuaa/.codex/worktrees/docs-customer-login/movie-booking-agent`, detached HEAD; tên feature script trả về không là nhánh Git.
 **Date**: 2026-11-20
-**Status**: v0.3.0 — kế thừa v0.2.0 đã được chủ sản phẩm cho dùng chia tasks; bổ sung cách tính thử sai được trực tiếp đồng ý trong vòng review ngày 2026-11-20. Các sửa khác làm rõ nguồn, điều kiện kiểm và bàn giao theo yêu cầu “thực hiện nốt các phần còn lại”. Chưa cấp quyền code/cài đặt/runtime.
-**Approval reference**: Nội dung plan được trình có SHA256 `CDDDE41F7C675F0E4919FAA3BBB1B9E436AB1133DAB9950E37D6C4ABCC9FDC21` trước bổ sung ghi nhận này; code nền `2a007797ac9ce542d9747aad0f44f3e430eec581`. Nguồn là hội thoại hiện tại, chưa có commit/URL phê duyệt riêng. Yêu cầu chuyển bước không là nghiệm thu khả năng tương thích/runtime hoặc quyền triển khai.
-**Input**: [Spec hiện hành v0.3.2](spec.md), nền v0.3.0 được chủ sản phẩm duyệt bằng “tôi duyệt bản spec này”, hội thoại A-03 ngày 2026-11-20. SHA256 bản nền đã trình `FE88A03201D8510F98242CBF174D39927BE5ED72AD069F923FB0026415475D87`; ba câu trả lời A sau đó chốt PWD-001…005 tại [chuẩn v0.2.0](../../04-standards/password-policy.md). v0.3.1 ghi các câu trả lời; v0.3.2 hòa giải diễn đạt sau review, giữ FR/SC. Code nền `2a007797ac9ce542d9747aad0f44f3e430eec581`; chưa có commit/URL phê duyệt riêng.
+**Status**: v0.3.0 — bản thiết kế duyệt để chia tasks ngày `2026-11-20` (đã triển khai phần Web + Identity tại PR #12 / `main` `208c2ec` ngày `2026-11-29`; phần Mobile `US4` và `T046`–`T048` còn chờ triển khai).
+**Approval reference**: Nội dung plan gốc được trình tại mốc `2026-11-20` có SHA256 `CDDDE41F7C675F0E4919FAA3BBB1B9E436AB1133DAB9950E37D6C4ABCC9FDC21` trên code nền `2a007797ac9ce542d9747aad0f44f3e430eec581`.
+**Input**: [Spec hiện hành v0.3.2](spec.md), nền v0.3.0 được chủ sản phẩm duyệt bằng “tôi duyệt bản spec này”, hội thoại A-03 ngày 2026-11-20. SHA256 bản nền đã trình `FE88A03201D8510F98242CBF174D39927BE5ED72AD069F923FB0026415475D87`; ba câu trả lời A sau đó chốt PWD-001…005 tại [chuẩn v0.2.0](../../04-standards/password-policy.md). v0.3.1 ghi các câu trả lời; v0.3.2 hòa giải diễn đạt sau review, giữ FR/SC. Code nền ban đầu `2a007797ac9ce542d9747aad0f44f3e430eec581`.
 **Implementation Sync (`2026-11-29`)**: Phần `services/identity-service`, `packages/contracts/src/auth/schemas.ts`, `apps/customer-web` và bộ `Dockerfile` + `docker-compose.dev.yml` / `docker-compose.prod.yml` đã hợp nhất vào `main` (`208c2ec`, PR #12). Phần `apps/customer-mobile` (`US4`, `T003`, `T035`–`T043`) và các bước `T046`–`T048` vẫn đang chờ thực hiện.
 
 ## Summary
 
 Identity độc lập sở hữu Better Auth/PostgreSQL. Web gọi BFF cùng origin, Mobile dùng SDK Expo và Cookie vào API BFF hiện có; BFF kiểm phiên tại Identity rồi tạo AuthContext từ subject ổn định. Các adapter giao dịch BFF vẫn là mô phỏng, không trở thành Core độc lập đã triển khai. Giữ hướng JWT/JWKS cho API service độc lập của ADR-0008, chưa bật endpoint cấp token hoặc nhận đã hoàn tất tích hợp Core/Agent trong A-03.
 
-Một bộ tài liệu chuẩn: [research](research.md), [data model](data-model.md), [HTTP contract](contracts/auth-http.md), [hướng dẫn kiểm chứng](quickstart.md). Các giá trị phiên/rate/hash là thiết kế của đúng bản plan được dùng để chia [tasks](tasks.md), khác với quyết định PWD thuộc nguồn chung. Chỉ phân tasks/rà tài liệu trong đợt này; chưa viết code, migration, cài dependency, gọi provider hoặc commit/push/merge/deploy.
+Một bộ tài liệu chuẩn: [research](research.md), [data model](data-model.md), [HTTP contract](contracts/auth-http.md), [hướng dẫn kiểm chứng](quickstart.md). Các giá trị phiên/rate/hash trong bản plan này đã làm nền để chia [tasks](tasks.md) và triển khai đợt Web + Identity (`208c2ec`). Phần Mobile (`US4`) và các bước bàn giao cuối vẫn giữ nguyên ranh giới chưa thực thi trong tài liệu này.
 
 ## Technical Context
 

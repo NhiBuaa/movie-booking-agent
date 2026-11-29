@@ -22,6 +22,9 @@ Stack `dev` khởi chạy PostgreSQL 16, Redis 7, job migrate schema tự độn
 
 Tham số mặc định dành cho phát triển cục bộ đã có sẵn trong [docker-compose.dev.yml](../../docker-compose.dev.yml) và mẫu tuỳ chỉnh nằm tại [.env.dev.example](../../.env.dev.example) (tùy chọn copy sang `.env.dev`).
 
+> [!WARNING]
+> **Ràng buộc an toàn cho môi trường `dev`:** [`docker-compose.dev.yml`](../../docker-compose.dev.yml) mặc định bind cổng PostgreSQL (`5433`) với mật khẩu dev và Redis (`6380`, không đặt mật khẩu) trên mọi giao diện mạng (`0.0.0.0`) của máy host để tiện gỡ lỗi cục bộ. Chỉ chạy stack `dev` trên máy phát triển tin cậy/có firewall chặn truy cập LAN (hoặc tự giới hạn `127.0.0.1` / đổi mật khẩu trong `.env.dev` nếu chạy trên mạng dùng chung). Với nhu cầu cô lập port DB/Redis khỏi host, dùng [`docker-compose.prod.yml`](../../docker-compose.prod.yml).
+
 ```powershell
 # Khởi chạy stack dev và tự động seed tài khoản thử vào DB identity_dev_test
 docker compose -f docker-compose.dev.yml --profile seed up --build
@@ -47,7 +50,7 @@ docker compose -f docker-compose.dev.yml down -v
 
 ### Tài khoản thử mặc định khi chạy `--profile seed`
 
-Script [`seed-cli.ts`](../../services/identity-service/tests/helpers/seed-cli.ts) chỉ chạy khi `NODE_ENV !== 'production'`, URL DB chứa `test` hoặc `ephemeral`, và bảng `users` đang trống:
+Script [`seed-cli.ts`](../../services/identity-service/tests/helpers/seed-cli.ts) chỉ chạy khi `NODE_ENV !== 'production'`, URL DB chứa `test` hoặc `ephemeral`, và bảng `users` đang trống. Vì `identity-service` khởi động song song sau `identity-migrate` (không chờ `identity-seed`), hãy kiểm tra container `identity-seed` đã kết thúc với mã `0` (`docker compose -f docker-compose.dev.yml ps -a`) trước khi thử đăng nhập các tài khoản dưới đây. Nếu lần seed đầu bị ngắt giữa chừng (khiến bảng `users` không còn rỗng), xóa volume dev (`docker compose -f docker-compose.dev.yml down -v`) rồi chạy lại `--profile seed up`:
 
 - **Verified ACTIVE**: `active.verified@example.test` / `MovieBooking#2026!Verified`
 - **Unverified ACTIVE** (đăng nhập được, bị chặn tạo hold/đơn mới cho tới khi xác minh): `active.unverified@example.test` / `MovieBooking#2026!Unverified`
@@ -88,7 +91,11 @@ npm run build
 Kiểm thử trình duyệt E2E cho `apps/customer-web` bằng Playwright ([`playwright.config.ts`](../../apps/customer-web/playwright.config.ts)):
 
 ```powershell
+# Chạy toàn bộ ma trận Chromium + Microsoft Edge trong playwright.config.ts
 npm run test:e2e --workspace=apps/customer-web
+
+# Hoặc chỉ chạy các project Chromium nếu máy chưa cài Microsoft Edge
+npx playwright test --project=desktop-chromium --project=mobile-chromium --workspace=apps/customer-web
 ```
 
-Lưu ý khi chạy E2E trên máy cục bộ: cần cài browser Playwright trước nếu chưa có (`npx playwright install chromium --workspace=apps/customer-web`), và đối với [`real-stack.ts`](../../apps/customer-web/e2e/helpers/real-stack.ts), helper sẽ tự khởi động PostgreSQL/Redis qua Testcontainers cùng một instance Identity/Web cô lập theo từng file spec.
+Lưu ý khi chạy E2E trên máy cục bộ: [`playwright.config.ts`](../../apps/customer-web/playwright.config.ts) khai báo cả `chromium` (`desktop-chromium`, `mobile-chromium`) và `msedge` (`desktop-edge`, `mobile-edge`). Nếu chưa có browser tương ứng, cài trước bằng `npx playwright install chromium --workspace=apps/customer-web` (và `npx playwright install msedge --workspace=apps/customer-web` nếu chạy ma trận Edge đầy đủ); với [`real-stack.ts`](../../apps/customer-web/e2e/helpers/real-stack.ts), helper sẽ tự khởi động PostgreSQL/Redis qua Testcontainers cùng một instance Identity/Web cô lập theo từng file spec.
