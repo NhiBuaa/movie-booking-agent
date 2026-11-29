@@ -1,0 +1,164 @@
+export interface IdentityConfig {
+  nodeEnv: 'development' | 'test' | 'production';
+  port: number;
+  bindHost: '127.0.0.1' | '::1' | 'localhost' | '0.0.0.0';
+  baseUrl: string;
+  databaseUrl: string;
+  redisUrl: string;
+  betterAuthSecret: string;
+  rateLimitHmacSecret: string;
+  trustedWebOrigins: string[];
+  trustedNativeSchemes: string[];
+  trustProxy: boolean;
+  isTestMode: boolean;
+  bodyLimitBytes: number;
+  argon2MaxConcurrency: number;
+  enableDiagnosticExport: boolean;
+}
+
+const MIN_SECRET_LENGTH = 32;
+const FIXED_BODY_LIMIT_BYTES = 16 * 1024;
+const FIXED_ARGON2_MAX_CONCURRENCY = 2;
+
+export function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.toLowerCase();
+  return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1' || normalized === '[::1]';
+}
+
+function parseExactOrigins(raw: string | undefined, envName: string): string[] {
+  if (!raw || raw.trim().length === 0) {
+    throw new Error(`${envName} is required and must contain at least one exact origin.`);
+  }
+  const items = raw
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+
+  if (items.length === 0) {
+    throw new Error(`${envName} must not be empty.`);
+  }
+
+  const normalized: string[] = [];
+  for (const item of items) {
+    if (item.includes('*')) {
+      throw new Error(`${envName} must not contain wildcard origins: ${item}`);
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(item);
+    } catch {
+      throw new Error(`${envName} contains invalid URL origin: ${item}`);
+    }
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopbackHostname(parsed.hostname))) {
+      throw new Error(`${envName} requires https:// for non-loopback origins: ${item}`);
+    }
+    if (parsed.pathname !== '/' || parsed.search || parsed.hash) {
+      throw new Error(`${envName} entries must be exact scheme://host[:port] origins without path/query: ${item}`);
+    }
+    normalized.push(parsed.origin);
+  }
+  return Array.from(new Set(normalized));
+}
+
+function parseNativeSchemes(raw: string | undefined): string[] {
+  if (!raw || raw.trim().length === 0) {
+    return ['cinora://', 'exp://'];
+  }
+  const schemes = raw
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => entry.length > 0);
+  for (const scheme of schemes) {
+    if (scheme.includes('*') || !scheme.endsWith('://')) {
+      throw new Error(`IDENTITY_TRUSTED_NATIVE_SCHEMES must be exact '<scheme>://' prefixes: ${scheme}`);
+    }
+  }
+  return Array.from(new Set(schemes));
+}
+
+function requireUrl(raw: string | undefined, envName: string, allowedProtocols: string[]): string {
+  if (!raw || raw.trim().length === 0) {
+    throw new Error(`${envName} is required.`);
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw.trim());
+  } catch {
+    throw new Error(`${envName} must be a valid URL.`);
+  }
+  if (!allowedProtocols.includes(parsed.protocol)) {
+    throw new Error(`${envName} has unsupported protocol: ${parsed.protocol}`);
+  }
+  return parsed.toString();
+}
+
+function requireSecret(raw: string | undefined, envName: string): string {
+  if (!raw || raw.trim().length < MIN_SECRET_LENGTH) {
+    throw new Error(`${envName} is required and must be at least ${MIN_SECRET_LENGTH} characters.`);
+  }
+  return raw;
+}
+
+const ALLOWED_BIND_HOSTS = new Set(['127.0.0.1', '::1', 'localhost', '0.0.0.0'] as const);
+
+function parseBindHost(raw: string | undefined): '127.0.0.1' | '::1' | 'localhost' | '0.0.0.0' {
+  const candidate = (raw ?? '127.0.0.1').trim();
+  if (!ALLOWED_BIND_HOSTS.has(candidate as '127.0.0.1' | '::1' | 'localhost' | '0.0.0.0')) {
+    throw new Error('IDENTITY_BIND_HOST must be one of 127.0.0.1, ::1, localhost, or 0.0.0.0.');
+  }
+  return candidate as '127.0.0.1' | '::1' | 'localhost' | '0.0.0.0';
+}
+
+export function loadIdentityConfig(env: NodeJS.ProcessEnv = process.env): IdentityConfig {
+  const nodeEnv =
+    env.NODE_ENV === 'production' || env.NODE_ENV === 'test' || env.NODE_ENV === 'development'
+      ? env.NODE_ENV
+      : 'development';
+
+  const isTestMode = env.IDENTITY_TEST_MODE === 'true' || nodeEnv === 'test';
+  const baseUrlRaw = requireUrl(env.IDENTITY_BASE_URL, 'IDENTITY_BASE_URL', ['http:', 'https:']);
+  const parsedBase = new URL(baseUrlRaw);
+
+  if (parsedBase.protocol === 'http:') {
+    if (nodeEnv === 'production' || !isLoopbackHostname(parsedBase.hostname)) {
+      throw new Error('IDENTITY_BASE_URL may use http:// only on loopback hosts in non-production environments.');
+    }
+  }
+
+  const databaseUrl = requireUrl(env.IDENTITY_DATABASE_URL, 'IDENTITY_DATABASE_URL', ['postgres:', 'postgresql:']);
+  const redisUrl = requireUrl(env.IDENTITY_REDIS_URL, 'IDENTITY_REDIS_URL', ['redis:', 'rediss:']);
+  const betterAuthSecret = requireSecret(env.BETTER_AUTH_SECRET, 'BETTER_AUTH_SECRET');
+  const rateLimitHmacSecret = requireSecret(env.IDENTITY_RATE_LIMIT_HMAC_SECRET, 'IDENTITY_RATE_LIMIT_HMAC_SECRET');
+  const trustedWebOrigins = parseExactOrigins(env.IDENTITY_TRUSTED_WEB_ORIGINS, 'IDENTITY_TRUSTED_WEB_ORIGINS');
+  const trustedNativeSchemes = parseNativeSchemes(env.IDENTITY_TRUSTED_NATIVE_SCHEMES);
+
+  const bindHost = parseBindHost(env.IDENTITY_BIND_HOST);
+  const port = Number.parseInt(env.IDENTITY_PORT ?? (parsedBase.port || '4010'), 10);
+  if (!Number.isInteger(port) || port < (isTestMode ? 0 : 1) || port > 65535) {
+    throw new Error('IDENTITY_PORT must be a valid TCP port (1-65535).');
+  }
+
+  if (env.IDENTITY_ENABLE_DIAGNOSTIC_EXPORT === 'true') {
+    throw new Error(
+      'IDENTITY_ENABLE_DIAGNOSTIC_EXPORT cannot be enabled without configured NFR-PRIV-01 auto-expiry storage and access controls.'
+    );
+  }
+
+  return {
+    nodeEnv,
+    port,
+    bindHost,
+    baseUrl: parsedBase.origin,
+    databaseUrl,
+    redisUrl,
+    betterAuthSecret,
+    rateLimitHmacSecret,
+    trustedWebOrigins,
+    trustedNativeSchemes,
+    trustProxy: env.IDENTITY_TRUST_PROXY === 'true',
+    isTestMode,
+    bodyLimitBytes: FIXED_BODY_LIMIT_BYTES,
+    argon2MaxConcurrency: FIXED_ARGON2_MAX_CONCURRENCY,
+    enableDiagnosticExport: false,
+  };
+}

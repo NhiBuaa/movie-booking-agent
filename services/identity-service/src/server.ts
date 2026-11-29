@@ -1,0 +1,253 @@
+import http, { type IncomingMessage, type RequestListener, type ServerResponse } from 'node:http';
+import { pathToFileURL } from 'node:url';
+import { AuthErrorCode } from '@platform/contracts';
+import { loadIdentityConfig, type IdentityConfig } from './config.ts';
+import {
+  applyAuthSecurityHeaders,
+  checkOriginAndCsrf,
+  createRedactedLogger,
+  extractClientIp,
+  mapCsrfRejectionToStatus,
+  matchAllowedRoute,
+  PayloadTooLargeError,
+  readBoundedBody,
+  writeAuthErrorResponse,
+  type AllowedRouteId,
+  type AuthLogSink,
+} from './http-boundary.ts';
+
+export interface IdentityRouteContext {
+  request: Request;
+  bodyBuffer: Buffer;
+  clientIp: string;
+  config: IdentityConfig;
+  logStep: (step: string, durationMs: number, code: string, outcome: 'ok' | 'rejected' | 'error') => void;
+}
+
+export type IdentityRouteHandler = (ctx: IdentityRouteContext) => Promise<Response>;
+
+export interface IdentityServerHandlers {
+  signInEmail?: IdentityRouteHandler;
+  getSession?: IdentityRouteHandler;
+  sessionTouch?: IdentityRouteHandler;
+  logoutCurrent?: IdentityRouteHandler;
+  checkReady?: () => Promise<boolean>;
+}
+
+export interface CreateIdentityListenerOptions {
+  config: IdentityConfig;
+  handlers?: IdentityServerHandlers;
+  logSink?: AuthLogSink;
+}
+
+function buildWebHeaders(req: IncomingMessage): Headers {
+  const headers = new Headers();
+  for (const [key, value] of Object.entries(req.headers)) {
+    if (value === undefined) continue;
+    if (Array.isArray(value)) {
+      for (const item of value) headers.append(key, item);
+    } else {
+      headers.set(key, value);
+    }
+  }
+  return headers;
+}
+
+async function sendWebResponse(
+  res: ServerResponse,
+  response: Response,
+  allowedCorsOrigin?: string
+): Promise<void> {
+  res.statusCode = response.status;
+  response.headers.forEach((value, key) => {
+    if (key.toLowerCase() === 'set-cookie') return;
+    res.setHeader(key, value);
+  });
+
+  const setCookies =
+    typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : [];
+  if (setCookies.length > 0) {
+    res.setHeader('Set-Cookie', setCookies);
+  }
+
+  applyAuthSecurityHeaders(res, allowedCorsOrigin);
+  const body = Buffer.from(await response.arrayBuffer());
+  res.end(body);
+}
+
+export function createIdentityRequestListener(options: CreateIdentityListenerOptions): RequestListener {
+  const { config, handlers = {}, logSink } = options;
+  const logger = createRedactedLogger(logSink);
+
+  return async (req: IncomingMessage, res: ServerResponse) => {
+    const startedAt = performance.now();
+    const requestUrl = new URL(req.url ?? '/', config.baseUrl);
+    const method = (req.method ?? 'GET').toUpperCase();
+
+    if (method === 'OPTIONS') {
+      const csrf = checkOriginAndCsrf(req, 'OPTIONS', config);
+      if (!csrf.allowed) {
+        logger.record({
+          component: 'http-boundary',
+          step: 'preflight',
+          durationMs: performance.now() - startedAt,
+          code: csrf.reason ?? 'FORBIDDEN',
+          outcome: 'rejected',
+        });
+        writeAuthErrorResponse(res, 403, AuthErrorCode.FORBIDDEN, 'Origin not permitted.');
+        return;
+      }
+      applyAuthSecurityHeaders(res, csrf.allowedCorsOrigin);
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
+
+    const routeId: AllowedRouteId | null = matchAllowedRoute(method, requestUrl.pathname);
+    if (!routeId) {
+      logger.record({
+        component: 'http-boundary',
+        step: 'route_allowlist',
+        durationMs: performance.now() - startedAt,
+        code: 'ROUTE_NOT_ALLOWED',
+        outcome: 'rejected',
+      });
+      writeAuthErrorResponse(res, 404, AuthErrorCode.BAD_REQUEST, 'Endpoint not found.');
+      return;
+    }
+
+    if (routeId === 'health') {
+      applyAuthSecurityHeaders(res);
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify({ status: 'ok' }));
+      return;
+    }
+
+    if (Array.from(requestUrl.searchParams.keys()).length > 0) {
+      logger.record({
+        component: 'http-boundary',
+        step: 'query_override_rejected',
+        durationMs: performance.now() - startedAt,
+        code: AuthErrorCode.BAD_REQUEST,
+        outcome: 'rejected',
+      });
+      writeAuthErrorResponse(res, 400, AuthErrorCode.BAD_REQUEST, 'Query parameters are not permitted on A-03 auth endpoints.');
+      return;
+    }
+
+    const csrf = checkOriginAndCsrf(req, routeId, config);
+    if (!csrf.allowed) {
+      const mapped = mapCsrfRejectionToStatus(csrf.reason);
+      logger.record({
+        component: 'http-boundary',
+        step: 'csrf_origin_check',
+        durationMs: performance.now() - startedAt,
+        code: csrf.reason ?? mapped.code,
+        outcome: 'rejected',
+      });
+      writeAuthErrorResponse(res, mapped.status, mapped.code, 'Request origin or content type rejected.');
+      return;
+    }
+
+    let bodyBuffer: Buffer = Buffer.alloc(0);
+    if (method === 'POST') {
+      try {
+        bodyBuffer = await readBoundedBody(req, config.bodyLimitBytes);
+      } catch (err) {
+        if (err instanceof PayloadTooLargeError) {
+          logger.record({
+            component: 'http-boundary',
+            step: 'body_cap',
+            durationMs: performance.now() - startedAt,
+            code: AuthErrorCode.PAYLOAD_TOO_LARGE,
+            outcome: 'rejected',
+          });
+          writeAuthErrorResponse(res, 413, AuthErrorCode.PAYLOAD_TOO_LARGE, 'Request body exceeds 16 KiB limit.');
+          return;
+        }
+        logger.record({
+          component: 'http-boundary',
+          step: 'body_read',
+          durationMs: performance.now() - startedAt,
+          code: AuthErrorCode.BAD_REQUEST,
+          outcome: 'error',
+        });
+        writeAuthErrorResponse(res, 400, AuthErrorCode.BAD_REQUEST, 'Unable to read request body.');
+        return;
+      }
+    }
+
+    const handlerMap: Record<Exclude<AllowedRouteId, 'health'>, IdentityRouteHandler | undefined> = {
+      sign_in_email: handlers.signInEmail,
+      get_session: handlers.getSession,
+      session_touch: handlers.sessionTouch,
+      logout_current: handlers.logoutCurrent,
+    };
+
+    const targetHandler = handlerMap[routeId];
+    if (!targetHandler) {
+      logger.record({
+        component: 'http-boundary',
+        step: routeId,
+        durationMs: performance.now() - startedAt,
+        code: AuthErrorCode.AUTH_UNAVAILABLE,
+        outcome: 'error',
+      });
+      writeAuthErrorResponse(res, 503, AuthErrorCode.AUTH_UNAVAILABLE, 'Identity authentication handler unavailable.');
+      return;
+    }
+
+    try {
+      const webRequest = new Request(requestUrl.toString(), {
+        method,
+        headers: buildWebHeaders(req),
+        body: method === 'POST' ? new Uint8Array(bodyBuffer) : undefined,
+      });
+
+      const response = await targetHandler({
+        request: webRequest,
+        bodyBuffer,
+        clientIp: extractClientIp(req, config),
+        config,
+        logStep: (step, durationMs, code, outcome) => {
+          logger.record({ component: 'identity-service', step, durationMs, code, outcome });
+        },
+      });
+
+      await sendWebResponse(res, response, csrf.allowedCorsOrigin);
+    } catch {
+      logger.record({
+        component: 'identity-service',
+        step: routeId,
+        durationMs: performance.now() - startedAt,
+        code: AuthErrorCode.AUTH_UNAVAILABLE,
+        outcome: 'error',
+      });
+      writeAuthErrorResponse(res, 503, AuthErrorCode.AUTH_UNAVAILABLE, 'Identity service error.');
+    }
+  };
+}
+
+export function createIdentityHttpServer(options: CreateIdentityListenerOptions): http.Server {
+  return http.createServer(createIdentityRequestListener(options));
+}
+
+export async function startIdentityServer(
+  env: NodeJS.ProcessEnv = process.env,
+  handlers: IdentityServerHandlers = {}
+): Promise<http.Server> {
+  const config = loadIdentityConfig(env);
+  const server = createIdentityHttpServer({ config, handlers });
+  await new Promise<void>((resolve) => {
+    server.listen(config.port, config.bindHost, () => resolve());
+  });
+  return server;
+}
+
+const isEntrypoint =
+  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isEntrypoint) {
+  await startIdentityServer();
+}

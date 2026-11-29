@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type {
+  AuthContext,
   ComboItemDto,
   CreateOrderRequest,
   CreatePaymentIntentRequest,
@@ -37,13 +38,15 @@ export interface PaymentAttempt {
 
 export interface InternalOrderSummaryDto extends OrderSummaryDto {
   transactionId?: string;
-  userEmail: string;
+  ownerUserId: string;
+  contactEmailSnapshot: string;
   paymentAttempts?: Map<string, PaymentAttempt>;
 }
 
 const ordersStore = new Map<string, InternalOrderSummaryDto>();
 const ordersByHoldId = new Map<string, InternalOrderSummaryDto>();
 const ticketsStore = new Map<string, ETicketDto>();
+const ticketOwnersStore = new Map<string, string>();
 
 export const AVAILABLE_COMBOS: ComboItemDto[] = [
   {
@@ -77,7 +80,7 @@ export type CreateOrderResult =
   | { success: true; order: OrderSummaryDto }
   | { success: false; error: string; code: string; status: number };
 
-export function createOrder(req: CreateOrderRequest): CreateOrderResult {
+export function createOrder(req: CreateOrderRequest, owner: AuthContext): CreateOrderResult {
   // 1. Runtime validation for required fields
   if (!req || !req.holdId || !req.showtimeId) {
     return {
@@ -88,21 +91,23 @@ export function createOrder(req: CreateOrderRequest): CreateOrderResult {
     };
   }
 
-  if (!req.userEmail || !req.userEmail.trim()) {
+  if (!owner || !owner.userId || !owner.userId.trim()) {
     return {
       success: false,
-      code: 'MISSING_FIELD',
-      error: 'Vui lòng cung cấp email khách hàng (userEmail).',
-      status: 400,
+      code: 'UNAUTHENTICATED',
+      error: 'Yêu cầu đăng nhập hợp lệ để tạo đơn hàng.',
+      status: 401,
     };
   }
+  const normalizedOwnerUserId = owner.userId.trim();
 
+  const rawContactEmail = req.contactEmail?.trim() || owner.email.trim();
   const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  if (!emailRegex.test(req.userEmail.trim())) {
+  if (!emailRegex.test(rawContactEmail)) {
     return {
       success: false,
       code: 'INVALID_EMAIL',
-      error: 'Địa chỉ email đặt đơn không đúng định dạng.',
+      error: 'Địa chỉ email liên hệ không đúng định dạng.',
       status: 400,
     };
   }
@@ -218,12 +223,12 @@ export function createOrder(req: CreateOrderRequest): CreateOrderResult {
     };
   }
 
-  // 4. Ownership verification: Verify hold userEmail matches order userEmail
-  if (hold.userEmail && hold.userEmail.toLowerCase() !== req.userEmail.trim().toLowerCase()) {
+  // 4. Strict subject ownership verification: missing or mismatched ownerUserId fails closed
+  if (!hold.ownerUserId || !hold.ownerUserId.trim() || hold.ownerUserId.trim() !== normalizedOwnerUserId) {
     return {
       success: false,
       code: 'HOLD_OWNER_MISMATCH',
-      error: 'Email đặt đơn không khớp với người giữ chỗ.',
+      error: 'Tài khoản hiện tại không phải chủ sở hữu của mã giữ chỗ này.',
       status: 403,
     };
   }
@@ -293,7 +298,8 @@ export function createOrder(req: CreateOrderRequest): CreateOrderResult {
     paymentStatus: PaymentStatus.PENDING,
     holdExpiresAt: hold.expiresAt,
     holdDurationSeconds: Math.max(0, Math.floor((hold.expiresAt - Date.now()) / 1000)),
-    userEmail: req.userEmail.trim(),
+    ownerUserId: normalizedOwnerUserId,
+    contactEmailSnapshot: rawContactEmail.toLowerCase(),
     paymentAttempts: new Map<string, PaymentAttempt>(),
   };
 
@@ -301,7 +307,13 @@ export function createOrder(req: CreateOrderRequest): CreateOrderResult {
   ordersStore.set(orderId, order);
   ordersByHoldId.set(hold.holdId, order);
 
-  return { success: true, order };
+  const {
+    paymentAttempts: _attempts,
+    ownerUserId: _ownerId,
+    contactEmailSnapshot: _contactEmail,
+    ...publicOrderSummary
+  } = order;
+  return { success: true, order: publicOrderSummary };
 }
 
 export type CreatePaymentIntentResult =
@@ -310,7 +322,7 @@ export type CreatePaymentIntentResult =
 
 export function createPaymentIntent(
   req: CreatePaymentIntentRequest,
-  callerEmail?: string
+  callerUserId?: string
 ): CreatePaymentIntentResult {
   if (!req || !req.bookingId) {
     return {
@@ -341,16 +353,16 @@ export function createPaymentIntent(
     };
   }
 
-  // Strictly enforce ownership from trusted caller context
-  if (order.userEmail) {
-    if (!callerEmail || callerEmail.trim().toLowerCase() !== order.userEmail.toLowerCase()) {
-      return {
-        success: false,
-        code: 'FORBIDDEN',
-        error: 'Yêu cầu cung cấp email chủ sở hữu hợp lệ (x-user-email) để thanh toán đơn hàng.',
-        status: 403,
-      };
-    }
+  // Strictly enforce verified server-side owner subject (missing owner fails closed)
+  const normalizedCallerId = callerUserId?.trim();
+  const normalizedOrderOwner = order.ownerUserId?.trim();
+  if (!normalizedCallerId || !normalizedOrderOwner || normalizedCallerId !== normalizedOrderOwner) {
+    return {
+      success: false,
+      code: 'FORBIDDEN',
+      error: 'Bạn không có quyền khởi tạo thanh toán cho đơn hàng này.',
+      status: 403,
+    };
   }
 
   if (order.status === BookingStatus.CONFIRMED) {
@@ -692,6 +704,15 @@ export function processPaymentWebhook(
       qrPayload: JSON.stringify(qrData),
     };
 
+    if (!order.ownerUserId || !order.ownerUserId.trim()) {
+      return {
+        success: false,
+        code: 'FORBIDDEN',
+        error: 'Đơn hàng thiếu chủ sở hữu xác thực nên không thể phát hành vé.',
+        status: 403,
+      };
+    }
+
     // Atomic state transition: Only confirm order once ticket is generated and stored
     attempt.status = PaymentStatus.SUCCEEDED;
     order.status = BookingStatus.CONFIRMED;
@@ -701,6 +722,8 @@ export function processPaymentWebhook(
 
     ticketsStore.set(ticketCode, ticket);
     ticketsStore.set(order.bookingId, ticket);
+    ticketOwnersStore.set(ticketCode, order.ownerUserId);
+    ticketOwnersStore.set(order.bookingId, order.ownerUserId);
 
     return {
       success: true,
@@ -746,7 +769,7 @@ export type GetTicketResult =
 
 export function getTicketResult(
   ticketCodeOrBookingId: string,
-  callerEmail?: string
+  callerUserId?: string
 ): GetTicketResult {
   const ticket = ticketsStore.get(ticketCodeOrBookingId);
   if (!ticket) {
@@ -758,20 +781,81 @@ export function getTicketResult(
     };
   }
 
-  // Strictly enforce ticket ownership
+  // Fail closed when owner or caller subject is missing or mismatched
+  const normalizedCallerId = callerUserId?.trim();
   const order = ordersStore.get(ticket.bookingId);
-  if (order?.userEmail) {
-    if (!callerEmail || callerEmail.trim().toLowerCase() !== order.userEmail.toLowerCase()) {
-      return {
-        success: false,
-        code: 'FORBIDDEN',
-        error: 'Bạn không có quyền truy cập vé của người dùng khác.',
-        status: 403,
-      };
-    }
+  const ticketOwnerUserId = (
+    ticketOwnersStore.get(ticket.ticketCode) ??
+    ticketOwnersStore.get(ticket.bookingId) ??
+    order?.ownerUserId ??
+    ''
+  ).trim();
+  if (!normalizedCallerId || !ticketOwnerUserId || ticketOwnerUserId !== normalizedCallerId) {
+    return {
+      success: false,
+      code: 'FORBIDDEN',
+      error: 'Bạn không có quyền truy cập vé của tài khoản khác.',
+      status: 403,
+    };
   }
 
   return { success: true, ticket };
+}
+
+export function seedMissingOwnerOrderAndTicketForTesting(params: {
+  bookingId: string;
+  ticketCode: string;
+  contactEmailSnapshot: string;
+}): void {
+  const holdExpiresAt = Date.now() + 300 * 1000;
+  ordersStore.set(params.bookingId, {
+    orderId: `ORD-LEGACY-${params.bookingId}`,
+    bookingId: params.bookingId,
+    holdId: `HOLD-LEGACY-${params.bookingId}`,
+    showtimeId: 'slot-dk-04-1',
+    movieTitle: 'Chuyến tàu cuối hè',
+    posterUrl: '/posters/chuyen-tau-cuoi-he.jpg',
+    durationMinutes: 128,
+    format: AVAILABLE_COMBOS[0] ? ('2D_SUBTITLE' as never) : ('2D_SUBTITLE' as never),
+    cinemaName: 'CGV Vincom Đồng Khởi',
+    hallName: 'Phòng 1',
+    showDate: '2026-11-04',
+    showTime: '19:30',
+    seats: [{ id: 'D1', label: 'D1', price: 110000, type: 'standard' as never }],
+    combos: [],
+    seatsAmount: 110000,
+    combosAmount: 0,
+    discountAmount: 0,
+    serviceFee: 0,
+    totalAmount: 110000,
+    status: BookingStatus.CONFIRMED,
+    paymentMethod: PaymentMethod.MOMO,
+    paymentStatus: PaymentStatus.SUCCEEDED,
+    holdExpiresAt,
+    holdDurationSeconds: 300,
+    ownerUserId: '',
+    contactEmailSnapshot: params.contactEmailSnapshot,
+  });
+  ticketsStore.set(params.ticketCode, {
+    ticketCode: params.ticketCode,
+    bookingId: params.bookingId,
+    partnerTxnId: 'LEGACY-TXN',
+    paidAt: new Date().toISOString(),
+    movieTitle: 'Chuyến tàu cuối hè',
+    movieSlug: 'chuyen-tau-cuoi-he',
+    cinemaName: 'CGV Vincom Đồng Khởi',
+    hallName: 'Phòng 1',
+    showDate: '2026-11-04',
+    showTime: '19:30',
+    seats: ['D1'],
+    seatType: 'STANDARD',
+    comboDescription: '',
+    totalPaid: 110000,
+    paymentMethod: PaymentMethod.MOMO,
+    status: TicketStatus.ISSUED,
+    qrPayload: '{}',
+  });
+  ticketsStore.set(params.bookingId, ticketsStore.get(params.ticketCode)!);
 }
 
 export function expireOrderForTesting(bookingId: string): void {
@@ -786,8 +870,8 @@ export function expireOrderForTesting(bookingId: string): void {
 
 export function getTicketById(
   ticketCodeOrBookingId: string,
-  callerEmail?: string
+  callerUserId?: string
 ): ETicketDto | null {
-  const result = getTicketResult(ticketCodeOrBookingId, callerEmail);
+  const result = getTicketResult(ticketCodeOrBookingId, callerUserId);
   return result.success ? result.ticket : null;
 }

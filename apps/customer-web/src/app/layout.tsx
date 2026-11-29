@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import '../styles/globals.css';
+import { AuthSessionProvider } from '@/features/auth/components/AuthSessionProvider';
 import { Header } from '@/components/layout/Header';
 import { FooterWrapper } from '@/components/layout/FooterWrapper';
 
@@ -16,11 +17,13 @@ export default function RootLayout({
   return (
     <html lang="vi">
       <body>
-        <Header />
-        <main id="main-content" className="global-main">
-          {children}
-        </main>
-        <FooterWrapper />
+        <AuthSessionProvider>
+          <Header />
+          <main id="main-content" className="global-main">
+            {children}
+          </main>
+          <FooterWrapper />
+        </AuthSessionProvider>
       </body>
     </html>
   );

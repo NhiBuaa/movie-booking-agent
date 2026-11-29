@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import QRCode from 'qrcode';
 import { Plus, Compass, Ticket, MessageSquare, Search, Check } from 'lucide-react';
+import { useSessionSnapshot } from '../../auth/model/session-context.ts';
 import type {
   ChatBookingState,
   ChatMessage,
@@ -26,10 +27,27 @@ import { ChatComposer } from './ChatComposer.tsx';
 import styles from '../styles/agent-workspace.module.css';
 
 export const AgentWorkspaceView: React.FC = () => {
+  const { status, snapshot, pendingLogout } = useSessionSnapshot();
   const [bookingState, setBookingState] = useState<ChatBookingState>(createInitialBookingState);
   const [messages, setMessages] = useState<ChatMessage[]>(createInitialMessages);
   const [isTyping, setIsTyping] = useState<boolean>(false);
   const [activeSessionId, setActiveSessionId] = useState<string>('session-1');
+  const conversationEpochRef = useRef(0);
+
+  // Isolate transient client conversation state whenever signed-in user or logout-lock changes (never cancels holds)
+  const authScopeKey = pendingLogout
+    ? 'locked'
+    : status === 'authenticated' && snapshot
+      ? snapshot.user.id
+      : 'anonymous';
+
+  useEffect(() => {
+    conversationEpochRef.current += 1;
+    setBookingState(createInitialBookingState());
+    setMessages(createInitialMessages());
+    setIsTyping(false);
+    setActiveSessionId(`session-${authScopeKey}`);
+  }, [authScopeKey]);
 
   // Countdown timer effect for Atomic Hold
   useEffect(() => {
@@ -70,9 +88,13 @@ export const AgentWorkspaceView: React.FC = () => {
 
     setMessages((prev) => [...prev, userMsg]);
     setIsTyping(true);
+    const opEpoch = conversationEpochRef.current;
 
     // 2. Simulate AI Agent reasoning & response
     setTimeout(() => {
+      if (opEpoch !== conversationEpochRef.current) {
+        return;
+      }
       const { nextState, newMessages } = handleUserPrompt(text, bookingState);
       setBookingState(nextState);
       const agentOnlyMessages = newMessages.filter((m) => m.sender === 'agent');
@@ -166,20 +188,28 @@ export const AgentWorkspaceView: React.FC = () => {
           <div className={styles.historySection}>
             <div className={styles.historyTitle}>LỊCH SỬ CUỘC TRÒ CHUYỆN</div>
             <div className={styles.historyList}>
-              {AGENT_HISTORY_SESSIONS.map((session) => (
-                <button
-                  key={session.id}
-                  type="button"
-                  className={`${styles.historyItem} ${
-                    activeSessionId === session.id ? styles.historyItemActive : ''
-                  }`}
-                  onClick={() => setActiveSessionId(session.id)}
-                  title={session.title}
-                >
-                  <MessageSquare size={14} aria-hidden="true" />
-                  <span className={styles.historyItemTitle}>{session.title}</span>
-                </button>
-              ))}
+              {status === 'authenticated' || pendingLogout ? (
+                <p style={{ margin: 0, fontSize: 12, color: '#8f8f8f', lineHeight: 1.5 }}>
+                  {pendingLogout
+                    ? 'Đã khóa lịch sử hội thoại trong lúc chờ xác nhận đăng xuất.'
+                    : 'Chưa có lịch sử hội thoại đồng bộ trên máy chủ cho tài khoản này.'}
+                </p>
+              ) : (
+                AGENT_HISTORY_SESSIONS.map((session) => (
+                  <button
+                    key={session.id}
+                    type="button"
+                    className={`${styles.historyItem} ${
+                      activeSessionId === session.id ? styles.historyItemActive : ''
+                    }`}
+                    onClick={() => setActiveSessionId(session.id)}
+                    title={session.title}
+                  >
+                    <MessageSquare size={14} aria-hidden="true" />
+                    <span className={styles.historyItemTitle}>{session.title}</span>
+                  </button>
+                ))
+              )}
             </div>
           </div>
         </aside>

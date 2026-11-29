@@ -1,5 +1,8 @@
-import { describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { AccountStatus, SessionMode, type AuthSnapshot } from '@platform/contracts';
 import { GET as getMovies } from '../src/app/api/movies/route.ts';
 import { GET as getMovieById } from '../src/app/api/movies/[id]/route.ts';
 import { GET as getCinemas } from '../src/app/api/cinemas/route.ts';
@@ -20,7 +23,76 @@ import {
 } from '../src/server/crypto-utils.ts';
 import type { TicketQrPayload } from '@platform/contracts';
 
+const testSessionsByToken = new Map<string, AuthSnapshot>();
+let testIdentityClose: (() => Promise<void>) | undefined;
+let prevIdentityServiceUrl: string | undefined;
+
+function tokenForEmail(email: string): string {
+  const normalized = email.trim().toLowerCase();
+  const slug = Buffer.from(normalized, 'utf8').toString('hex');
+  if (!testSessionsByToken.has(slug)) {
+    const indexHex = testSessionsByToken.size.toString(16).padStart(12, '0');
+    testSessionsByToken.set(slug, {
+      user: {
+        id: `01955000-0000-7000-8000-${indexHex}`,
+        email: normalized,
+        name: `Test ${normalized}`,
+        emailVerified: true,
+        accountStatus: AccountStatus.ACTIVE,
+      },
+      session: {
+        id: `01955000-0000-7100-8000-${indexHex}`,
+        mode: SessionMode.STANDARD,
+        expiresAt: '2026-11-29T18:00:00.000Z',
+        absoluteExpiresAt: '2026-11-29T23:00:00.000Z',
+      },
+    });
+  }
+  return slug;
+}
+
+function authJsonHeaders(email: string): Record<string, string> {
+  return {
+    Origin: 'http://localhost:3000',
+    'Content-Type': 'application/json',
+    Cookie: `better-auth.session_token=${tokenForEmail(email)}`,
+  };
+}
+
+function authGetHeaders(email: string): Record<string, string> {
+  return {
+    Cookie: `better-auth.session_token=${tokenForEmail(email)}`,
+  };
+}
+
 describe('BFF Route Handlers — Integration & Contract Validation', () => {
+  before(async () => {
+    const server = createServer((req, res) => {
+      if (req.url === '/api/auth/get-session' && req.method === 'GET') {
+        const cookieHeader = req.headers.cookie ?? '';
+        const match = /better-auth\.session_token=([^;\s]+)/.exec(cookieHeader);
+        const snap = match ? testSessionsByToken.get(match[1]) ?? null : null;
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(snap));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as AddressInfo).port;
+    prevIdentityServiceUrl = process.env.IDENTITY_SERVICE_URL;
+    process.env.IDENTITY_SERVICE_URL = `http://127.0.0.1:${port}`;
+    testIdentityClose = () => new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  after(async () => {
+    if (prevIdentityServiceUrl === undefined) {
+      delete process.env.IDENTITY_SERVICE_URL;
+    } else {
+      process.env.IDENTITY_SERVICE_URL = prevIdentityServiceUrl;
+    }
+    await testIdentityClose?.();
+  });
   it('GET /api/movies should return movie catalog with search filter support', async () => {
     // 1. Get all movies
     const reqAll = new Request('http://localhost:3000/api/movies');
@@ -186,10 +258,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 1. Hold seat A1 using alias 'slot-dk-04-1'
     const reqHold1 = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('user1@example.com'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['A1'],
-        userEmail: 'user1@example.com',
       }),
     });
     const resHold1 = await postHold(reqHold1);
@@ -199,10 +271,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 2. Try to hold seat A1 using alias 'cgv-dong-khoi-slot-dk-04-1' -> 409 Conflict
     const reqHold2 = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('user2@example.com'),
       body: JSON.stringify({
         showtimeId: 'cgv-dong-khoi-slot-dk-04-1',
         seatIds: ['A1'],
-        userEmail: 'user2@example.com',
       }),
     });
     const resHold2 = await postHold(reqHold2);
@@ -213,8 +285,8 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 3. Clean up by releasing hold1
     const reqRelease = new Request('http://localhost:3000/api/hold', {
       method: 'DELETE',
-      headers: { 'x-user-email': 'user1@example.com' },
-      body: JSON.stringify({ holdId: hold1.holdId, userEmail: 'user1@example.com' }),
+      headers: authJsonHeaders('user1@example.com'),
+      body: JSON.stringify({ holdId: hold1.holdId }),
     });
     const resRelease = await deleteHold(reqRelease);
     assert.equal(resRelease.status, 200);
@@ -224,6 +296,7 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 1. Rejects > 6 seats
     const reqOverLimit = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('alice@example.com'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7'],
@@ -237,6 +310,7 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 2. Rejects unpaired Sweetbox
     const reqUnpairedSweetbox = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('alice@example.com'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['H1'], // Missing H2
@@ -250,6 +324,7 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 3. Rejects reserved seat (All-or-Nothing)
     const reqReserved = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('alice@example.com'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['B3', 'F5'], // B3 is reserved
@@ -263,6 +338,7 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 4. Duplicate seats rejection
     const reqDup = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('alice@example.com'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['E1', 'E1'],
@@ -276,6 +352,7 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 5. Nonexistent showtime -> 404
     const reqNonexistent = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('alice@example.com'),
       body: JSON.stringify({
         showtimeId: 'nonexistent-slot-999',
         seatIds: ['E1'],
@@ -289,10 +366,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 6. Successful hold with 300s TTL
     const reqValid = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('alice@example.com'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['E1', 'E2'],
-        userEmail: 'alice@example.com',
       }),
     });
     const resValid = await postHold(reqValid);
@@ -304,19 +381,20 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
 
     const holdId = bodyValid.data.holdId;
 
-    // 7. Release hold without email -> 403 Forbidden
-    const reqReleaseNoEmail = new Request('http://localhost:3000/api/hold', {
+    // 7. Release hold without session -> 401 Unauthenticated
+    const reqReleaseNoAuth = new Request('http://localhost:3000/api/hold', {
       method: 'DELETE',
+      headers: { Origin: 'http://localhost:3000', 'Content-Type': 'application/json' },
       body: JSON.stringify({ holdId }),
     });
-    const resReleaseNoEmail = await deleteHold(reqReleaseNoEmail);
-    assert.equal(resReleaseNoEmail.status, 403);
+    const resReleaseNoAuth = await deleteHold(reqReleaseNoAuth);
+    assert.equal(resReleaseNoAuth.status, 401);
 
-    // 8. Release hold with correct owner email -> 200 OK
+    // 8. Release hold with verified owner session -> 200 OK
     const reqRelease = new Request('http://localhost:3000/api/hold', {
       method: 'DELETE',
-      headers: { 'x-user-email': 'alice@example.com' },
-      body: JSON.stringify({ holdId, userEmail: 'alice@example.com' }),
+      headers: authJsonHeaders('alice@example.com'),
+      body: JSON.stringify({ holdId }),
     });
     const resRelease = await deleteHold(reqRelease);
     assert.equal(resRelease.status, 200);
@@ -325,45 +403,44 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
   });
 
   it('POST /api/orders should enforce ownership and reject reused consumed holds', async () => {
-    // 1. Create a hold with userEmail
+    // 1. Create a hold authenticated as Alice
     const reqHold = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('alice@example.com'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['C1', 'C2'],
-        userEmail: 'alice@example.com',
       }),
     });
     const resHold = await postHold(reqHold);
     assert.equal(resHold.status, 201);
     const { data: hold } = (await resHold.json()) as any;
 
-    // 2. Try release without email -> 403
-    const reqNoEmailRelease = new Request('http://localhost:3000/api/hold', {
+    // 2. Try release without session -> 401 Unauthenticated
+    const reqNoAuthRelease = new Request('http://localhost:3000/api/hold', {
       method: 'DELETE',
+      headers: { Origin: 'http://localhost:3000', 'Content-Type': 'application/json' },
       body: JSON.stringify({ holdId: hold.holdId }),
     });
-    const resNoEmailRelease = await deleteHold(reqNoEmailRelease);
-    assert.equal(resNoEmailRelease.status, 403);
+    const resNoAuthRelease = await deleteHold(reqNoAuthRelease);
+    assert.equal(resNoAuthRelease.status, 401);
 
-    // 3. Try release with different caller email -> 403 Forbidden
+    // 3. Try release as different authenticated user (Eve) -> 403 Forbidden
     const reqBadRelease = new Request('http://localhost:3000/api/hold', {
       method: 'DELETE',
-      body: JSON.stringify({
-        holdId: hold.holdId,
-        userEmail: 'eve@attacker.com',
-      }),
+      headers: authJsonHeaders('eve@attacker.com'),
+      body: JSON.stringify({ holdId: hold.holdId }),
     });
     const resBadRelease = await deleteHold(reqBadRelease);
     assert.equal(resBadRelease.status, 403);
 
-    // 4. Try create order with mismatched email -> 403
+    // 4. Try create order as mismatched authenticated user (Bob) -> 403 HOLD_OWNER_MISMATCH
     const reqMismatchedOrder = new Request('http://localhost:3000/api/orders', {
       method: 'POST',
+      headers: authJsonHeaders('bob@example.com'),
       body: JSON.stringify({
         holdId: hold.holdId,
         showtimeId: hold.showtimeId,
-        userEmail: 'bob@example.com',
         paymentMethod: 'momo',
       }),
     });
@@ -372,13 +449,13 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     const bodyMismatched = (await resMismatchedOrder.json()) as any;
     assert.equal(bodyMismatched.error.code, 'HOLD_OWNER_MISMATCH');
 
-    // 5. Create order with correct email -> 201 Success
+    // 5. Create order with authenticated Alice -> 201 Success
     const reqValidOrder = new Request('http://localhost:3000/api/orders', {
       method: 'POST',
+      headers: authJsonHeaders('alice@example.com'),
       body: JSON.stringify({
         holdId: hold.holdId,
         showtimeId: hold.showtimeId,
-        userEmail: 'alice@example.com',
         paymentMethod: 'momo',
       }),
     });
@@ -388,10 +465,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 6. Try reusing the same consumed hold -> 409 Conflict
     const reqReusedOrder = new Request('http://localhost:3000/api/orders', {
       method: 'POST',
+      headers: authJsonHeaders('alice@example.com'),
       body: JSON.stringify({
         holdId: hold.holdId,
         showtimeId: hold.showtimeId,
-        userEmail: 'alice@example.com',
         paymentMethod: 'momo',
       }),
     });
@@ -405,10 +482,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // Create fresh hold
     const reqHold = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('customer@cinora.vn'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['D1'],
-        userEmail: 'customer@cinora.vn',
       }),
     });
     const resHold = await postHold(reqHold);
@@ -417,10 +494,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 1. Negative combo quantity -> 400
     const reqNegativeCombo = new Request('http://localhost:3000/api/orders', {
       method: 'POST',
+      headers: authJsonHeaders('customer@cinora.vn'),
       body: JSON.stringify({
         holdId: hold.holdId,
         showtimeId: hold.showtimeId,
-        userEmail: 'customer@cinora.vn',
         paymentMethod: 'momo',
         combos: [{ id: 'combo-single', quantity: -2 }],
       }),
@@ -433,10 +510,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 2. Invalid payment method -> 400
     const reqBadMethod = new Request('http://localhost:3000/api/orders', {
       method: 'POST',
+      headers: authJsonHeaders('customer@cinora.vn'),
       body: JSON.stringify({
         holdId: hold.holdId,
         showtimeId: hold.showtimeId,
-        userEmail: 'customer@cinora.vn',
         paymentMethod: 'unsupported_method',
       }),
     });
@@ -450,10 +527,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 1. Create a hold
     const reqHold = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('nhibuaa@cinora.vn'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-2',
         seatIds: ['F5', 'F6'],
-        userEmail: 'nhibuaa@cinora.vn',
       }),
     });
     const resHold = await postHold(reqHold);
@@ -462,10 +539,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 2. Create Order
     const reqOrder = new Request('http://localhost:3000/api/orders', {
       method: 'POST',
+      headers: authJsonHeaders('nhibuaa@cinora.vn'),
       body: JSON.stringify({
         holdId: hold.holdId,
         showtimeId: hold.showtimeId,
-        userEmail: 'nhibuaa@cinora.vn',
         paymentMethod: 'momo',
         combos: [{ id: 'combo-duo', quantity: 1 }],
         voucherCode: 'CHAOBANMOI',
@@ -478,21 +555,22 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     const bookingId = bodyOrder.data.bookingId;
     const totalAmount = bodyOrder.data.totalAmount;
 
-    // 3. Payment Intent without ownership header -> 403 Forbidden
+    // 3. Payment Intent without session cookie -> 401 Unauthenticated
     const reqIntentNoAuth = new Request('http://localhost:3000/api/payment/intent', {
       method: 'POST',
+      headers: { Origin: 'http://localhost:3000', 'Content-Type': 'application/json' },
       body: JSON.stringify({
         bookingId,
         paymentMethod: 'momo',
       }),
     });
     const resIntentNoAuth = await postPaymentIntent(reqIntentNoAuth);
-    assert.equal(resIntentNoAuth.status, 403);
+    assert.equal(resIntentNoAuth.status, 401);
 
-    // 3b. Payment Intent with correct owner email -> 201 Created
+    // 3b. Payment Intent with verified owner session -> 201 Created
     const reqIntent = new Request('http://localhost:3000/api/payment/intent', {
       method: 'POST',
-      headers: { 'x-user-email': 'nhibuaa@cinora.vn' },
+      headers: authJsonHeaders('nhibuaa@cinora.vn'),
       body: JSON.stringify({
         bookingId,
         paymentMethod: 'momo',
@@ -506,7 +584,7 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
 
     // 4. IMPORTANT: Ticket must NOT be issued upon payment intent creation!
     const reqTicketBeforePay = new Request(`http://localhost:3000/api/tickets/${bookingId}`, {
-      headers: { 'x-user-email': 'nhibuaa@cinora.vn' },
+      headers: authGetHeaders('nhibuaa@cinora.vn'),
     });
     const resTicketBeforePay = await getTicketById(reqTicketBeforePay, {
       params: Promise.resolve({ id: bookingId }),
@@ -601,25 +679,25 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     const bodyValidWebhook = (await resValidWebhook.json()) as any;
     assert.equal(bodyValidWebhook.data.bookingStatus, 'CONFIRMED');
 
-    // 8. Query ticket without email -> 403 Forbidden
+    // 8. Query ticket without session -> 401 Unauthenticated
     const reqTicketNoAuth = new Request(`http://localhost:3000/api/tickets/${bookingId}`);
     const resTicketNoAuth = await getTicketById(reqTicketNoAuth, {
       params: Promise.resolve({ id: bookingId }),
     });
-    assert.equal(resTicketNoAuth.status, 403);
+    assert.equal(resTicketNoAuth.status, 401);
 
-    // 8b. Query ticket with wrong email -> 403 Forbidden
+    // 8b. Query ticket as wrong authenticated user -> 403 Forbidden
     const reqTicketWrongAuth = new Request(`http://localhost:3000/api/tickets/${bookingId}`, {
-      headers: { 'x-user-email': 'eve@attacker.com' },
+      headers: authGetHeaders('eve@attacker.com'),
     });
     const resTicketWrongAuth = await getTicketById(reqTicketWrongAuth, {
       params: Promise.resolve({ id: bookingId }),
     });
     assert.equal(resTicketWrongAuth.status, 403);
 
-    // 8c. Query ticket with correct owner email -> 200 OK
+    // 8c. Query ticket with verified owner session -> 200 OK
     const reqTicketAfterPay = new Request(`http://localhost:3000/api/tickets/${bookingId}`, {
-      headers: { 'x-user-email': 'nhibuaa@cinora.vn' },
+      headers: authGetHeaders('nhibuaa@cinora.vn'),
     });
     const resTicketAfterPay = await getTicketById(reqTicketAfterPay, {
       params: Promise.resolve({ id: bookingId }),
@@ -652,10 +730,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 1. Hold seat D5
     const reqHold = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('bob@example.com'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['D5'],
-        userEmail: 'bob@example.com',
       }),
     });
     const resHold = await postHold(reqHold);
@@ -665,10 +743,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 2. Create order
     const reqOrder = new Request('http://localhost:3000/api/orders', {
       method: 'POST',
+      headers: authJsonHeaders('bob@example.com'),
       body: JSON.stringify({
         holdId: hold.holdId,
         showtimeId: hold.showtimeId,
-        userEmail: 'bob@example.com',
         paymentMethod: 'momo',
       }),
     });
@@ -690,10 +768,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 5. A new customer can now successfully hold seat D5
     const reqNewHold = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('carol@example.com'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['D5'],
-        userEmail: 'carol@example.com',
       }),
     });
     const resNewHold = await postHold(reqNewHold);
@@ -702,10 +780,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 6. Old customer trying to reuse the old consumed/expired hold gets 409
     const reqReuse = new Request('http://localhost:3000/api/orders', {
       method: 'POST',
+      headers: authJsonHeaders('bob@example.com'),
       body: JSON.stringify({
         holdId: hold.holdId,
         showtimeId: hold.showtimeId,
-        userEmail: 'bob@example.com',
         paymentMethod: 'momo',
       }),
     });
@@ -717,10 +795,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 1. Hold seat G1 and create order
     const reqHold = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('dave@example.com'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['G1'],
-        userEmail: 'dave@example.com',
       }),
     });
     const resHold = await postHold(reqHold);
@@ -728,10 +806,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
 
     const reqOrder = new Request('http://localhost:3000/api/orders', {
       method: 'POST',
+      headers: authJsonHeaders('dave@example.com'),
       body: JSON.stringify({
         holdId: hold.holdId,
         showtimeId: hold.showtimeId,
-        userEmail: 'dave@example.com',
         paymentMethod: 'momo',
       }),
     });
@@ -741,7 +819,7 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 2. Create intent
     const reqIntent = new Request('http://localhost:3000/api/payment/intent', {
       method: 'POST',
-      headers: { 'x-user-email': 'dave@example.com' },
+      headers: authJsonHeaders('dave@example.com'),
       body: JSON.stringify({
         bookingId: order.bookingId,
         paymentMethod: 'momo',
@@ -780,10 +858,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 1. User Alice holds seat A2 and creates order
     const reqHoldAlice = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('alice.double@example.com'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['A2'],
-        userEmail: 'alice.double@example.com',
       }),
     });
     const resHoldAlice = await postHold(reqHoldAlice);
@@ -792,10 +870,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
 
     const reqOrderAlice = new Request('http://localhost:3000/api/orders', {
       method: 'POST',
+      headers: authJsonHeaders('alice.double@example.com'),
       body: JSON.stringify({
         holdId: holdAlice.holdId,
         showtimeId: holdAlice.showtimeId,
-        userEmail: 'alice.double@example.com',
         paymentMethod: 'momo',
       }),
     });
@@ -805,10 +883,9 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 2. Alice attempts to release the consumed hold -> rejected with 409 HOLD_ALREADY_CONSUMED
     const reqReleaseAlice = new Request('http://localhost:3000/api/hold', {
       method: 'DELETE',
-      headers: { 'x-user-email': 'alice.double@example.com' },
+      headers: authJsonHeaders('alice.double@example.com'),
       body: JSON.stringify({
         holdId: holdAlice.holdId,
-        userEmail: 'alice.double@example.com',
       }),
     });
     const resReleaseAlice = await deleteHold(reqReleaseAlice);
@@ -819,10 +896,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 3. User Bob tries to hold seat A2 -> rejected with 409 SEATS_UNAVAILABLE (A2 is still held by Alice's order)
     const reqHoldBob = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('bob.double@example.com'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['A2'],
-        userEmail: 'bob.double@example.com',
       }),
     });
     const resHoldBob = await postHold(reqHoldBob);
@@ -878,10 +955,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 1. Create hold and order
     const reqHold = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('nointent@example.com'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['F2'],
-        userEmail: 'nointent@example.com',
       }),
     });
     const resHold = await postHold(reqHold);
@@ -889,10 +966,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
 
     const reqOrder = new Request('http://localhost:3000/api/orders', {
       method: 'POST',
+      headers: authJsonHeaders('nointent@example.com'),
       body: JSON.stringify({
         holdId: hold.holdId,
         showtimeId: hold.showtimeId,
-        userEmail: 'nointent@example.com',
         paymentMethod: 'momo',
       }),
     });
@@ -927,10 +1004,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 1. Create hold and order
     const reqHold = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('retry@example.com'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['F3'],
-        userEmail: 'retry@example.com',
       }),
     });
     const resHold = await postHold(reqHold);
@@ -938,10 +1015,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
 
     const reqOrder = new Request('http://localhost:3000/api/orders', {
       method: 'POST',
+      headers: authJsonHeaders('retry@example.com'),
       body: JSON.stringify({
         holdId: hold.holdId,
         showtimeId: hold.showtimeId,
-        userEmail: 'retry@example.com',
         paymentMethod: 'momo',
       }),
     });
@@ -951,7 +1028,7 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 2. First intent creation (MoMo)
     const reqIntent1 = new Request('http://localhost:3000/api/payment/intent', {
       method: 'POST',
-      headers: { 'x-user-email': 'retry@example.com' },
+      headers: authJsonHeaders('retry@example.com'),
       body: JSON.stringify({
         bookingId: order.bookingId,
         paymentMethod: 'momo',
@@ -964,7 +1041,7 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 3. Retry same intent with MoMo -> must return IDENTICAL transactionId
     const reqIntentRetry = new Request('http://localhost:3000/api/payment/intent', {
       method: 'POST',
-      headers: { 'x-user-email': 'retry@example.com' },
+      headers: authJsonHeaders('retry@example.com'),
       body: JSON.stringify({
         bookingId: order.bookingId,
         paymentMethod: 'momo',
@@ -978,7 +1055,7 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 4. Switch payment method to zalopay
     const reqIntentZalo = new Request('http://localhost:3000/api/payment/intent', {
       method: 'POST',
-      headers: { 'x-user-email': 'retry@example.com' },
+      headers: authJsonHeaders('retry@example.com'),
       body: JSON.stringify({
         bookingId: order.bookingId,
         paymentMethod: 'zalopay',
@@ -1013,60 +1090,70 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     assert.equal(bodyConfirmed.data.bookingStatus, 'CONFIRMED');
   });
 
-  it('P2-5: Bắt buộc userEmail khi tạo hold và chặn hoàn toàn việc hủy ẩn danh', async () => {
-    // 1. Hold without userEmail -> 400 MISSING_USER_EMAIL
-    const reqNoEmail = new Request('http://localhost:3000/api/hold', {
+  it('P2-5: Bắt buộc AuthContext hợp lệ khi tạo hold và chặn hoàn toàn truy cập/hủy ẩn danh', async () => {
+    // 1. Hold without session cookie -> 401 UNAUTHENTICATED (spoofed body/header ignored)
+    const reqNoAuth = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: {
+        Origin: 'http://localhost:3000',
+        'Content-Type': 'application/json',
+        'x-user-email': 'victim@example.com',
+      },
+      body: JSON.stringify({
+        showtimeId: 'slot-dk-04-1',
+        seatIds: ['F7'],
+        userEmail: 'victim@example.com',
+      }),
+    });
+    const resNoAuth = await postHold(reqNoAuth);
+    assert.equal(resNoAuth.status, 401);
+    const bodyNoAuth = (await resNoAuth.json()) as any;
+    assert.equal(bodyNoAuth.error.code, 'UNAUTHENTICATED');
+
+    // 2. Cross-site / untrusted Origin rejected -> 403 FORBIDDEN
+    const reqBadOrigin = new Request('http://localhost:3000/api/hold', {
+      method: 'POST',
+      headers: {
+        ...authJsonHeaders('owner@example.com'),
+        Origin: 'https://attacker.example',
+      },
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['F7'],
       }),
     });
-    const resNoEmail = await postHold(reqNoEmail);
-    assert.equal(resNoEmail.status, 400);
-    const bodyNoEmail = (await resNoEmail.json()) as any;
-    assert.equal(bodyNoEmail.error.code, 'MISSING_USER_EMAIL');
+    const resBadOrigin = await postHold(reqBadOrigin);
+    assert.equal(resBadOrigin.status, 403);
+    const bodyBadOrigin = (await resBadOrigin.json()) as any;
+    assert.equal(bodyBadOrigin.error.code, 'FORBIDDEN');
 
-    // 2. Hold with invalid format email -> 400 INVALID_EMAIL
-    const reqBadEmail = new Request('http://localhost:3000/api/hold', {
-      method: 'POST',
-      body: JSON.stringify({
-        showtimeId: 'slot-dk-04-1',
-        seatIds: ['F7'],
-        userEmail: 'not-an-email',
-      }),
-    });
-    const resBadEmail = await postHold(reqBadEmail);
-    assert.equal(resBadEmail.status, 400);
-    const bodyBadEmail = (await resBadEmail.json()) as any;
-    assert.equal(bodyBadEmail.error.code, 'INVALID_EMAIL');
-
-    // 3. Valid hold creation
+    // 3. Valid authenticated hold creation
     const reqValidHold = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('owner@example.com'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['F7'],
-        userEmail: 'owner@example.com',
       }),
     });
     const resValidHold = await postHold(reqValidHold);
     assert.equal(resValidHold.status, 201);
     const { data: validHold } = (await resValidHold.json()) as any;
 
-    // 4. Anonymous release attempt (no caller email) -> 403 FORBIDDEN
+    // 4. Anonymous release attempt -> 401 UNAUTHENTICATED
     const reqAnonRelease = new Request('http://localhost:3000/api/hold', {
       method: 'DELETE',
+      headers: { Origin: 'http://localhost:3000', 'Content-Type': 'application/json' },
       body: JSON.stringify({ holdId: validHold.holdId }),
     });
     const resAnonRelease = await deleteHold(reqAnonRelease);
-    assert.equal(resAnonRelease.status, 403);
+    assert.equal(resAnonRelease.status, 401);
 
-    // 5. Wrong owner email release attempt -> 403 FORBIDDEN
+    // 5. Wrong authenticated owner release attempt -> 403 FORBIDDEN
     const reqWrongRelease = new Request('http://localhost:3000/api/hold', {
       method: 'DELETE',
-      headers: { 'x-user-email': 'stranger@example.com' },
-      body: JSON.stringify({ holdId: validHold.holdId, userEmail: 'stranger@example.com' }),
+      headers: authJsonHeaders('stranger@example.com'),
+      body: JSON.stringify({ holdId: validHold.holdId }),
     });
     const resWrongRelease = await deleteHold(reqWrongRelease);
     assert.equal(resWrongRelease.status, 403);
@@ -1074,7 +1161,7 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 6. Legitimate owner release -> 200 OK
     const reqGoodRelease = new Request('http://localhost:3000/api/hold', {
       method: 'DELETE',
-      headers: { 'x-user-email': 'owner@example.com' },
+      headers: authJsonHeaders('owner@example.com'),
       body: JSON.stringify({ holdId: validHold.holdId }),
     });
     const resGoodRelease = await deleteHold(reqGoodRelease);
@@ -1125,10 +1212,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
       // 1. Create hold and order
       const reqHold = new Request('http://localhost:3000/api/hold', {
         method: 'POST',
+        headers: authJsonHeaders('atomic.ticket@example.com'),
         body: JSON.stringify({
           showtimeId: 'slot-dk-04-1',
           seatIds: ['F8'],
-          userEmail: 'atomic.ticket@example.com',
         }),
       });
       const resHold = await postHold(reqHold);
@@ -1137,10 +1224,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
 
       const reqOrder = new Request('http://localhost:3000/api/orders', {
         method: 'POST',
+        headers: authJsonHeaders('atomic.ticket@example.com'),
         body: JSON.stringify({
           holdId: hold.holdId,
           showtimeId: hold.showtimeId,
-          userEmail: 'atomic.ticket@example.com',
           paymentMethod: 'momo',
         }),
       });
@@ -1151,7 +1238,7 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
       // 2. Create intent
       const reqIntent = new Request('http://localhost:3000/api/payment/intent', {
         method: 'POST',
-        headers: { 'x-user-email': 'atomic.ticket@example.com' },
+        headers: authJsonHeaders('atomic.ticket@example.com'),
         body: JSON.stringify({
           bookingId: order.bookingId,
           paymentMethod: 'momo',
@@ -1189,7 +1276,7 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
 
       // 4. Ticket MUST NOT exist prematurely, and order MUST NOT be marked confirmed
       const reqTicketBefore = new Request(`http://localhost:3000/api/tickets/${order.bookingId}`, {
-        headers: { 'x-user-email': 'atomic.ticket@example.com' },
+        headers: authGetHeaders('atomic.ticket@example.com'),
       });
       const resTicketBefore = await getTicketById(reqTicketBefore, {
         params: Promise.resolve({ id: order.bookingId }),
@@ -1213,7 +1300,7 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
 
       // 6. Ticket can now be successfully retrieved
       const reqTicketAfter = new Request(`http://localhost:3000/api/tickets/${order.bookingId}`, {
-        headers: { 'x-user-email': 'atomic.ticket@example.com' },
+        headers: authGetHeaders('atomic.ticket@example.com'),
       });
       const resTicketAfter = await getTicketById(reqTicketAfter, {
         params: Promise.resolve({ id: order.bookingId }),
@@ -1241,10 +1328,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 1. Create hold and order
     const reqHold = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('duplicate.pay@example.com'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['G2'],
-        userEmail: 'duplicate.pay@example.com',
       }),
     });
     const resHold = await postHold(reqHold);
@@ -1252,10 +1339,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
 
     const reqOrder = new Request('http://localhost:3000/api/orders', {
       method: 'POST',
+      headers: authJsonHeaders('duplicate.pay@example.com'),
       body: JSON.stringify({
         holdId: hold.holdId,
         showtimeId: hold.showtimeId,
-        userEmail: 'duplicate.pay@example.com',
         paymentMethod: 'momo',
       }),
     });
@@ -1265,7 +1352,7 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 2. Create first intent (MoMo)
     const reqIntent1 = new Request('http://localhost:3000/api/payment/intent', {
       method: 'POST',
-      headers: { 'x-user-email': 'duplicate.pay@example.com' },
+      headers: authJsonHeaders('duplicate.pay@example.com'),
       body: JSON.stringify({
         bookingId: order.bookingId,
         paymentMethod: 'momo',
@@ -1277,7 +1364,7 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 3. Switch method and create second intent (VNPAY)
     const reqIntent2 = new Request('http://localhost:3000/api/payment/intent', {
       method: 'POST',
-      headers: { 'x-user-email': 'duplicate.pay@example.com' },
+      headers: authJsonHeaders('duplicate.pay@example.com'),
       body: JSON.stringify({
         bookingId: order.bookingId,
         paymentMethod: 'vnpay',
@@ -1345,10 +1432,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 1. Create hold and order
     const reqHold = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('fail.retry@example.com'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['G3'],
-        userEmail: 'fail.retry@example.com',
       }),
     });
     const resHold = await postHold(reqHold);
@@ -1356,10 +1443,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
 
     const reqOrder = new Request('http://localhost:3000/api/orders', {
       method: 'POST',
+      headers: authJsonHeaders('fail.retry@example.com'),
       body: JSON.stringify({
         holdId: hold.holdId,
         showtimeId: hold.showtimeId,
-        userEmail: 'fail.retry@example.com',
         paymentMethod: 'momo',
       }),
     });
@@ -1369,7 +1456,7 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 2. Create intent 1
     const reqIntent1 = new Request('http://localhost:3000/api/payment/intent', {
       method: 'POST',
-      headers: { 'x-user-email': 'fail.retry@example.com' },
+      headers: authJsonHeaders('fail.retry@example.com'),
       body: JSON.stringify({
         bookingId: order.bookingId,
         paymentMethod: 'momo',
@@ -1401,7 +1488,7 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 4. Customer retries with MoMo -> MUST generate a FRESH transactionId (not reuse failed one)
     const reqIntentRetry = new Request('http://localhost:3000/api/payment/intent', {
       method: 'POST',
-      headers: { 'x-user-email': 'fail.retry@example.com' },
+      headers: authJsonHeaders('fail.retry@example.com'),
       body: JSON.stringify({
         bookingId: order.bookingId,
         paymentMethod: 'momo',
@@ -1439,10 +1526,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 1. Tạo hold và đơn hàng cho ghế E7
     const reqHold = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('vip.customer@cinora.vn'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['E7'],
-        userEmail: 'vip.customer@cinora.vn',
       }),
     });
     const resHold = await postHold(reqHold);
@@ -1451,10 +1538,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
 
     const reqOrder = new Request('http://localhost:3000/api/orders', {
       method: 'POST',
+      headers: authJsonHeaders('vip.customer@cinora.vn'),
       body: JSON.stringify({
         holdId: hold.holdId,
         showtimeId: hold.showtimeId,
-        userEmail: 'vip.customer@cinora.vn',
         paymentMethod: 'momo',
       }),
     });
@@ -1465,7 +1552,7 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 2. Tạo payment intent 1 (giao dịch đầu)
     const reqIntent1 = new Request('http://localhost:3000/api/payment/intent', {
       method: 'POST',
-      headers: { 'x-user-email': 'vip.customer@cinora.vn' },
+      headers: authJsonHeaders('vip.customer@cinora.vn'),
       body: JSON.stringify({
         bookingId: order.bookingId,
         paymentMethod: 'momo',
@@ -1477,7 +1564,7 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 3. Khách hàng retry với cổng khác (VNPAY) -> intent 2
     const reqIntent2 = new Request('http://localhost:3000/api/payment/intent', {
       method: 'POST',
-      headers: { 'x-user-email': 'vip.customer@cinora.vn' },
+      headers: authJsonHeaders('vip.customer@cinora.vn'),
       body: JSON.stringify({
         bookingId: order.bookingId,
         paymentMethod: 'vnpay',
@@ -1508,7 +1595,7 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
 
     // Kiểm tra vé đã được cấp
     const reqTicket = new Request(`http://localhost:3000/api/tickets/${order.bookingId}`, {
-      headers: { 'x-user-email': 'vip.customer@cinora.vn' },
+      headers: authGetHeaders('vip.customer@cinora.vn'),
     });
     const resTicket = await getTicketById(reqTicket, { params: Promise.resolve({ id: order.bookingId }) });
     assert.equal(resTicket.status, 200);
@@ -1552,10 +1639,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // Người dùng khác không thể đặt ghế E7 (tránh hai vé ISSUED cho cùng ghế)
     const reqHoldDuplicate = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('stranger@cinora.vn'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['E7'],
-        userEmail: 'stranger@cinora.vn',
       }),
     });
     const resHoldDuplicate = await postHold(reqHoldDuplicate);
@@ -1568,10 +1655,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 1. Tạo hold hợp lệ cho ghế D3
     const reqHold = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('combo.tester@cinora.vn'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['D3'],
-        userEmail: 'combo.tester@cinora.vn',
       }),
     });
     const resHold = await postHold(reqHold);
@@ -1581,10 +1668,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 2. Thử đặt combo với quantity quá lớn (1e20) -> 400 INVALID_COMBO_QUANTITY
     const reqBadCombo1 = new Request('http://localhost:3000/api/orders', {
       method: 'POST',
+      headers: authJsonHeaders('combo.tester@cinora.vn'),
       body: JSON.stringify({
         holdId: hold.holdId,
         showtimeId: hold.showtimeId,
-        userEmail: 'combo.tester@cinora.vn',
         paymentMethod: 'momo',
         combos: [{ id: 'combo-single', quantity: 1e20 }],
       }),
@@ -1597,10 +1684,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 3. Thử đặt combo với quantity > 10 (ví dụ 15) -> 400 INVALID_COMBO_QUANTITY
     const reqBadCombo2 = new Request('http://localhost:3000/api/orders', {
       method: 'POST',
+      headers: authJsonHeaders('combo.tester@cinora.vn'),
       body: JSON.stringify({
         holdId: hold.holdId,
         showtimeId: hold.showtimeId,
-        userEmail: 'combo.tester@cinora.vn',
         paymentMethod: 'momo',
         combos: [{ id: 'combo-single', quantity: 15 }],
       }),
@@ -1611,10 +1698,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 4. Thử đặt combo số lẻ (1.5) -> 400 INVALID_COMBO_QUANTITY
     const reqBadCombo3 = new Request('http://localhost:3000/api/orders', {
       method: 'POST',
+      headers: authJsonHeaders('combo.tester@cinora.vn'),
       body: JSON.stringify({
         holdId: hold.holdId,
         showtimeId: hold.showtimeId,
-        userEmail: 'combo.tester@cinora.vn',
         paymentMethod: 'momo',
         combos: [{ id: 'combo-single', quantity: 1.5 }],
       }),
@@ -1625,10 +1712,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 5. Xác nhận holdId KHÔNG bị consume khi validation thất bại: Có thể dùng tiếp để tạo đơn hợp lệ
     const reqGoodOrder = new Request('http://localhost:3000/api/orders', {
       method: 'POST',
+      headers: authJsonHeaders('combo.tester@cinora.vn'),
       body: JSON.stringify({
         holdId: hold.holdId,
         showtimeId: hold.showtimeId,
-        userEmail: 'combo.tester@cinora.vn',
         paymentMethod: 'momo',
         combos: [{ id: 'combo-single', quantity: 2 }],
       }),
@@ -1643,10 +1730,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 1. User tạo hold đầu tiên cho ghế A5 -> 201 Created
     const reqHold1 = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('one.hold@cinora.vn'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['A5'],
-        userEmail: 'one.hold@cinora.vn',
       }),
     });
     const resHold1 = await postHold(reqHold1);
@@ -1656,10 +1743,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 2. Cùng user cố tình tạo hold thứ hai cho ghế A6 trong khi hold 1 còn hiệu lực -> 409 USER_ALREADY_HAS_ACTIVE_HOLD
     const reqHold2 = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('one.hold@cinora.vn'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['A6'],
-        userEmail: 'one.hold@cinora.vn',
       }),
     });
     const resHold2 = await postHold(reqHold2);
@@ -1670,10 +1757,10 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 3. User khác vẫn có thể tạo hold bình thường cho ghế A6
     const reqOtherUser = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('other.user@cinora.vn'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['A6'],
-        userEmail: 'other.user@cinora.vn',
       }),
     });
     const resOtherUser = await postHold(reqOtherUser);
@@ -1682,18 +1769,18 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     // 4. Sau khi hủy hold1, user ban đầu có thể tạo hold mới
     const reqRelease = new Request('http://localhost:3000/api/hold', {
       method: 'DELETE',
-      headers: { 'x-user-email': 'one.hold@cinora.vn' },
-      body: JSON.stringify({ holdId: hold1.holdId, userEmail: 'one.hold@cinora.vn' }),
+      headers: authJsonHeaders('one.hold@cinora.vn'),
+      body: JSON.stringify({ holdId: hold1.holdId }),
     });
     const resRelease = await deleteHold(reqRelease);
     assert.equal(resRelease.status, 200);
 
     const reqHoldNew = new Request('http://localhost:3000/api/hold', {
       method: 'POST',
+      headers: authJsonHeaders('one.hold@cinora.vn'),
       body: JSON.stringify({
         showtimeId: 'slot-dk-04-1',
         seatIds: ['A7'],
-        userEmail: 'one.hold@cinora.vn',
       }),
     });
     const resHoldNew = await postHold(reqHoldNew);

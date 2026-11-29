@@ -944,3 +944,108 @@
     font-size: 20px;
   }
 }
+
+/* ==========================================================================
+   05 / A-03 ACCESSIBLE LOGIN & HONEST AVAILABILITY EXTENSIONS
+   ========================================================================== */
+.authCardHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 22px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--color-grafite);
+}
+
+.authHeading {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--color-bianco-ferrari);
+}
+
+.authSubheading {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--color-argento-chiaro);
+}
+
+.errorAlert {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  background-color: rgba(218, 41, 28, 0.16);
+  border: 1px solid var(--color-rosso-corsa);
+  border-left: 3px solid var(--color-rosso-corsa);
+  border-radius: var(--radius-sharp);
+  color: var(--color-bianco-ferrari);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.honestAvailabilityBox {
+  margin-top: 18px;
+  padding: 12px 14px;
+  background-color: var(--color-carbone-nero);
+  border: 1px solid var(--color-grafite);
+  border-radius: var(--radius-sharp);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-argento-chiaro);
+}
+
+.unavailableTag {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-bianco-ferrari);
+}
+
+.backBtn:focus-visible,
+.inputField:focus-visible,
+.eyeBtn:focus-visible,
+.checkbox:focus-visible,
+.submitBtn:focus-visible,
+.guestBtn:focus-visible,
+.forgotLink:focus-visible,
+.switchAuthLink:focus-visible {
+  outline: 2px solid var(--color-bianco-ferrari);
+  outline-offset: 2px;
+}
+
+.eyeBtn {
+  min-width: 36px;
+  min-height: 36px;
+}
+
+@media (max-width: 768px) {
+  .subnav {
+    height: auto;
+    min-height: 52px;
+    padding: 10px 0;
+  }
+  .subnavInner {
+    padding: 0 16px;
+    gap: 10px;
+  }
+  .breadcrumbSec {
+    display: none;
+  }
+  .securityIndicator {
+    font-size: 10px;
+  }
+  .mainContainer {
+    padding: 20px 16px 40px;
+  }
+}
+

@@ -2,42 +2,52 @@ import type {
   CreateHoldRequest,
   ReleaseHoldRequest,
 } from '@platform/contracts';
+import { resolveServerAuthContext, withPrivateNoStore } from '../../../server/auth-context.ts';
 import { createSeatHold, releaseSeatHold } from '../../../server/hold-adapter.ts';
 import { jsonError, jsonSuccess } from '../../../server/response.ts';
 
 export async function POST(request: Request) {
+  const auth = await resolveServerAuthContext(request, 'mutate');
+  if (!auth.ok) {
+    return auth.response;
+  }
+
   try {
     const body = (await request.json()) as CreateHoldRequest;
     if (!body || typeof body !== 'object') {
-      return jsonError('BAD_REQUEST', 'Dữ liệu yêu cầu không hợp lệ.', 400);
+      return withPrivateNoStore(jsonError('BAD_REQUEST', 'Dữ liệu yêu cầu không hợp lệ.', 400));
     }
 
-    const result = createSeatHold(body);
+    const result = createSeatHold(body, auth.context);
     if (!result.success) {
-      return jsonError(result.code, result.error, result.status);
+      return withPrivateNoStore(jsonError(result.code, result.error, result.status));
     }
 
-    return jsonSuccess(result.hold, 201, 'Giữ ghế thành công (TTL 5 phút).');
-  } catch (_err) {
-    return jsonError('BAD_REQUEST', 'Dữ liệu JSON yêu cầu không hợp lệ.', 400);
+    return withPrivateNoStore(jsonSuccess(result.hold, 201, 'Giữ ghế thành công (TTL 5 phút).'));
+  } catch {
+    return withPrivateNoStore(jsonError('BAD_REQUEST', 'Dữ liệu JSON yêu cầu không hợp lệ.', 400));
   }
 }
 
 export async function DELETE(request: Request) {
+  const auth = await resolveServerAuthContext(request, 'read_or_cancel');
+  if (!auth.ok) {
+    return auth.response;
+  }
+
   try {
     const body = (await request.json()) as ReleaseHoldRequest;
     if (!body || !body.holdId) {
-      return jsonError('MISSING_HOLD_ID', 'Vui lòng cung cấp mã giữ chỗ (holdId).', 400);
+      return withPrivateNoStore(jsonError('MISSING_HOLD_ID', 'Vui lòng cung cấp mã giữ chỗ (holdId).', 400));
     }
 
-    const callerEmail = body.userEmail || request.headers.get('x-user-email') || undefined;
-    const result = releaseSeatHold(body.holdId, callerEmail);
+    const result = releaseSeatHold(body.holdId, auth.context.userId);
     if (!result.success) {
-      return jsonError(result.code, result.error, result.status);
+      return withPrivateNoStore(jsonError(result.code, result.error, result.status));
     }
 
-    return jsonSuccess({ released: true }, 200, 'Hủy giữ chỗ thành công.');
-  } catch (_err) {
-    return jsonError('BAD_REQUEST', 'Dữ liệu JSON yêu cầu không hợp lệ.', 400);
+    return withPrivateNoStore(jsonSuccess({ released: true }, 200, 'Hủy giữ chỗ thành công.'));
+  } catch {
+    return withPrivateNoStore(jsonError('BAD_REQUEST', 'Dữ liệu JSON yêu cầu không hợp lệ.', 400));
   }
 }

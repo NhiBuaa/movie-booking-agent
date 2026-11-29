@@ -17,6 +17,10 @@ html, body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+html {
+  scrollbar-gutter: stable;
+}
+
 body {
   min-height: 100vh;
   min-height: 100dvh;

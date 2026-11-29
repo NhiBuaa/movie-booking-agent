@@ -1,0 +1,276 @@
+import crypto from 'node:crypto';
+import {
+  AccountStatus,
+  AccountStatusSchema,
+  AuthSnapshotSchema,
+  SessionMode,
+  SessionModeSchema,
+  type AuthSnapshot,
+} from '@platform/contracts';
+import type pg from 'pg';
+
+export const STANDARD_IDLE_MS = 30 * 60_000;
+export const STANDARD_ABSOLUTE_MS = 12 * 3_600_000;
+export const REMEMBERED_IDLE_MS = 7 * 86_400_000;
+export const REMEMBERED_ABSOLUTE_MS = 30 * 86_400_000;
+export const TOUCH_CLIENT_THROTTLE_SECONDS = 300;
+
+export interface SessionDeadlines {
+  mode: SessionMode;
+  lastActivityAt: Date;
+  idleExpiresAt: Date;
+  absoluteExpiresAt: Date;
+  expiresAt: Date;
+}
+
+export function computeSessionDeadlines(mode: SessionMode, now: Date): SessionDeadlines {
+  const idleMs = mode === SessionMode.REMEMBERED ? REMEMBERED_IDLE_MS : STANDARD_IDLE_MS;
+  const absoluteMs = mode === SessionMode.REMEMBERED ? REMEMBERED_ABSOLUTE_MS : STANDARD_ABSOLUTE_MS;
+
+  const lastActivityAt = new Date(now.getTime());
+  const idleExpiresAt = new Date(now.getTime() + idleMs);
+  const absoluteExpiresAt = new Date(now.getTime() + absoluteMs);
+  const expiresAt = new Date(Math.min(idleExpiresAt.getTime(), absoluteExpiresAt.getTime()));
+
+  return {
+    mode,
+    lastActivityAt,
+    idleExpiresAt,
+    absoluteExpiresAt,
+    expiresAt,
+  };
+}
+
+export interface AuthoritativeSessionRecord {
+  snapshot: AuthSnapshot;
+  token: string;
+  lastActivityAt: Date;
+  idleExpiresAt: Date;
+}
+
+interface SessionJoinedRow {
+  session_id: string;
+  session_token: string;
+  session_mode: string;
+  expires_at: Date | string;
+  absolute_expires_at: Date | string;
+  idle_expires_at: Date | string;
+  last_activity_at: Date | string;
+  user_id: string;
+  user_email: string;
+  user_name: string;
+  email_verified: boolean;
+  user_status: string;
+}
+
+function toDate(value: Date | string): Date {
+  return value instanceof Date ? value : new Date(value);
+}
+
+export function isUsableAccountStatus(status: string): status is 'ACTIVE' | 'PENDING_CLOSURE' {
+  return status === AccountStatus.ACTIVE || status === AccountStatus.PENDING_CLOSURE;
+}
+
+export function mapJoinedRowToAuthoritativeSession(
+  row: SessionJoinedRow,
+  now: Date
+): AuthoritativeSessionRecord | null {
+  if (!isUsableAccountStatus(row.user_status)) {
+    return null;
+  }
+
+  const expiresAt = toDate(row.expires_at);
+  const absoluteExpiresAt = toDate(row.absolute_expires_at);
+  const idleExpiresAt = toDate(row.idle_expires_at);
+  const lastActivityAt = toDate(row.last_activity_at);
+
+  const nowMs = now.getTime();
+  if (
+    nowMs >= expiresAt.getTime() ||
+    nowMs >= idleExpiresAt.getTime() ||
+    nowMs >= absoluteExpiresAt.getTime()
+  ) {
+    return null;
+  }
+
+  const parsedStatus = AccountStatusSchema.parse(row.user_status);
+  const parsedMode = SessionModeSchema.parse(row.session_mode);
+
+  const snapshot = AuthSnapshotSchema.parse({
+    user: {
+      id: row.user_id,
+      email: row.user_email,
+      name: row.user_name,
+      emailVerified: Boolean(row.email_verified),
+      accountStatus: parsedStatus,
+    },
+    session: {
+      id: row.session_id,
+      mode: parsedMode,
+      expiresAt: expiresAt.toISOString(),
+      absoluteExpiresAt: absoluteExpiresAt.toISOString(),
+    },
+  });
+
+  return {
+    snapshot,
+    token: row.session_token,
+    lastActivityAt,
+    idleExpiresAt,
+  };
+}
+
+/**
+ * Queries PostgreSQL directly without cookie cache or error suppression.
+ * Database errors intentionally propagate so callers distinguish outage (503) from missing/expired session (null/401).
+ */
+export async function readAuthoritativeSessionByToken(
+  pool: pg.Pool,
+  token: string,
+  now: Date
+): Promise<AuthoritativeSessionRecord | null> {
+  if (!token) return null;
+
+  const result = await pool.query<SessionJoinedRow>(
+    `SELECT
+      s."id" AS session_id,
+      s."token" AS session_token,
+      s."mode" AS session_mode,
+      s."expires_at" AS expires_at,
+      s."absolute_expires_at" AS absolute_expires_at,
+      s."idle_expires_at" AS idle_expires_at,
+      s."last_activity_at" AS last_activity_at,
+      u."id" AS user_id,
+      u."email" AS user_email,
+      u."name" AS user_name,
+      u."email_verified" AS email_verified,
+      u."status" AS user_status
+    FROM "sessions" s
+    INNER JOIN "users" u ON u."id" = s."user_id"
+    WHERE s."token" = $1
+    LIMIT 1`,
+    [token]
+  );
+
+  const row = result.rows[0];
+  if (!row) return null;
+  return mapJoinedRowToAuthoritativeSession(row, now);
+}
+
+/**
+ * Atomic conditional session touch: refuses expired sessions, refuses LOCKED/DELETED users,
+ * never mutates `mode` or `absolute_expires_at`, and clamps idle expiry strictly at `absolute_expires_at`.
+ */
+export async function touchSessionByToken(
+  pool: pg.Pool,
+  token: string,
+  now: Date
+): Promise<AuthoritativeSessionRecord | null> {
+  if (!token) return null;
+
+  const nowIso = now.toISOString();
+  const standardIdleMs = STANDARD_IDLE_MS;
+  const rememberedIdleMs = REMEMBERED_IDLE_MS;
+
+  const result = await pool.query<SessionJoinedRow>(
+    `UPDATE "sessions" s
+    SET
+      "last_activity_at" = $2::timestamptz,
+      "updated_at" = $2::timestamptz,
+      "idle_expires_at" = LEAST(
+        s."absolute_expires_at",
+        $2::timestamptz + (
+          CASE WHEN s."mode" = 'REMEMBERED' THEN $4::bigint ELSE $3::bigint END
+        ) * interval '1 millisecond'
+      ),
+      "expires_at" = LEAST(
+        s."absolute_expires_at",
+        $2::timestamptz + (
+          CASE WHEN s."mode" = 'REMEMBERED' THEN $4::bigint ELSE $3::bigint END
+        ) * interval '1 millisecond'
+      )
+    FROM "users" u
+    WHERE s."user_id" = u."id"
+      AND s."token" = $1
+      AND u."status" IN ('ACTIVE', 'PENDING_CLOSURE')
+      AND s."expires_at" > $2::timestamptz
+      AND s."idle_expires_at" > $2::timestamptz
+      AND s."absolute_expires_at" > $2::timestamptz
+    RETURNING
+      s."id" AS session_id,
+      s."token" AS session_token,
+      s."mode" AS session_mode,
+      s."expires_at" AS expires_at,
+      s."absolute_expires_at" AS absolute_expires_at,
+      s."idle_expires_at" AS idle_expires_at,
+      s."last_activity_at" AS last_activity_at,
+      u."id" AS user_id,
+      u."email" AS user_email,
+      u."name" AS user_name,
+      u."email_verified" AS email_verified,
+      u."status" AS user_status`,
+    [token, nowIso, standardIdleMs, rememberedIdleMs]
+  );
+
+  const row = result.rows[0];
+  if (!row) return null;
+  return mapJoinedRowToAuthoritativeSession(row, now);
+}
+
+export async function verifySignedSessionCookieToken(
+  cookieHeader: string | null | undefined,
+  secret: string,
+  useSecureCookieName: boolean
+): Promise<string | null> {
+  if (!cookieHeader) return null;
+
+  const expectedNames = useSecureCookieName
+    ? ['__Secure-better-auth.session_token', 'better-auth.session_token']
+    : ['better-auth.session_token', '__Secure-better-auth.session_token'];
+
+  const pairs = cookieHeader.split(';');
+  const cookieMap = new Map<string, string>();
+  for (const pair of pairs) {
+    const eqIdx = pair.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = pair.slice(0, eqIdx).trim();
+    if (!cookieMap.has(key)) {
+      let val = pair.slice(eqIdx + 1).trim();
+      if (val.startsWith('"') && val.endsWith('"')) {
+        val = val.slice(1, -1);
+      }
+      try {
+        cookieMap.set(key, decodeURIComponent(val));
+      } catch {
+        cookieMap.set(key, val);
+      }
+    }
+  }
+
+  let signedValue: string | undefined;
+  for (const name of expectedNames) {
+    const candidate = cookieMap.get(name);
+    if (candidate) {
+      signedValue = candidate;
+      break;
+    }
+  }
+  if (!signedValue) return null;
+
+  const dotIdx = signedValue.lastIndexOf('.');
+  if (dotIdx <= 0 || dotIdx === signedValue.length - 1) return null;
+  const rawToken = signedValue.slice(0, dotIdx);
+  const providedSigB64 = signedValue.slice(dotIdx + 1);
+
+  const expectedSig = crypto.createHmac('sha256', secret).update(rawToken).digest();
+  let providedSig: Buffer;
+  try {
+    providedSig = Buffer.from(providedSigB64, 'base64');
+  } catch {
+    return null;
+  }
+  if (providedSig.length !== expectedSig.length) return null;
+  if (!crypto.timingSafeEqual(providedSig, expectedSig)) return null;
+
+  return rawToken;
+}
