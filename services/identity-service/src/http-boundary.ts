@@ -81,6 +81,16 @@ export type AllowedRouteId =
   | 'get_session'
   | 'session_touch'
   | 'logout_current'
+  | 'pwd_recovery_request'
+  | 'pwd_recovery_resend'
+  | 'pwd_recovery_verify_otp'
+  | 'pwd_recovery_confirm'
+  | 'internal_claim_check_get'
+  | 'internal_issue_core_assertion'
+  | 'internal_authorize_core_action'
+  | 'internal_revocations_watermark'
+  | 'internal_revocations_since'
+  | 'internal_revocations_ack'
   | 'health';
 
 const ROUTE_ALLOWLIST: ReadonlyArray<{ method: string; path: string; id: AllowedRouteId }> = [
@@ -89,13 +99,35 @@ const ROUTE_ALLOWLIST: ReadonlyArray<{ method: string; path: string; id: Allowed
   { method: 'GET', path: '/api/auth/get-session', id: 'get_session' },
   { method: 'POST', path: '/api/auth/session/touch', id: 'session_touch' },
   { method: 'POST', path: '/api/auth/logout-current', id: 'logout_current' },
+  { method: 'POST', path: '/api/v1/identity/password-recovery/request', id: 'pwd_recovery_request' },
+  { method: 'POST', path: '/api/v1/identity/password-recovery/resend', id: 'pwd_recovery_resend' },
+  { method: 'POST', path: '/api/v1/identity/password-recovery/verify-otp', id: 'pwd_recovery_verify_otp' },
+  { method: 'POST', path: '/api/v1/identity/password-recovery/confirm', id: 'pwd_recovery_confirm' },
+  { method: 'POST', path: '/api/v1/internal/auth/issue-core-assertion', id: 'internal_issue_core_assertion' },
+  { method: 'POST', path: '/api/v1/internal/auth/authorize-core-action', id: 'internal_authorize_core_action' },
+  { method: 'GET', path: '/api/v1/internal/revocations/watermark', id: 'internal_revocations_watermark' },
+  { method: 'GET', path: '/api/v1/internal/revocations/since', id: 'internal_revocations_since' },
+  { method: 'POST', path: '/api/v1/internal/revocations/ack', id: 'internal_revocations_ack' },
   { method: 'GET', path: '/health', id: 'health' },
 ];
+
+const CLAIM_CHECK_ROUTE_PREFIX = '/api/v1/internal/claim-check/';
+
+export function isServerToServerRoute(routeId: AllowedRouteId): boolean {
+  return routeId.startsWith('pwd_recovery_') || routeId.startsWith('internal_');
+}
 
 export function matchAllowedRoute(method: string | undefined, pathname: string): AllowedRouteId | null {
   const upper = (method ?? '').toUpperCase();
   const found = ROUTE_ALLOWLIST.find((route) => route.method === upper && route.path === pathname);
-  return found ? found.id : null;
+  if (found) return found.id;
+  if (upper === 'GET' && pathname.startsWith(CLAIM_CHECK_ROUTE_PREFIX)) {
+    const claimId = pathname.slice(CLAIM_CHECK_ROUTE_PREFIX.length);
+    if (claimId.length > 0 && !claimId.includes('/')) {
+      return 'internal_claim_check_get';
+    }
+  }
+  return null;
 }
 
 export function applyAuthSecurityHeaders(res: ServerResponse, allowedCorsOrigin?: string): void {
@@ -164,6 +196,21 @@ export function checkOriginAndCsrf(
 
   if (secFetchSite === 'cross-site') {
     return { allowed: false, reason: 'CROSS_SITE_FETCH_FORBIDDEN' };
+  }
+
+  if (routeId !== 'OPTIONS' && isServerToServerRoute(routeId)) {
+    if (originHeader) {
+      return { allowed: false, reason: 'UNTRUSTED_ORIGIN' };
+    }
+    if (
+      routeId !== 'internal_claim_check_get' &&
+      routeId !== 'internal_revocations_watermark' &&
+      routeId !== 'internal_revocations_since' &&
+      !hasSafeJsonContentType(req)
+    ) {
+      return { allowed: false, reason: 'UNSUPPORTED_MEDIA_TYPE' };
+    }
+    return { allowed: true };
   }
 
   if (originHeader) {

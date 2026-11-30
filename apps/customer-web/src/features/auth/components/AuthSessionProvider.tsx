@@ -154,6 +154,12 @@ export const AuthSessionProvider: React.FC<{ children: React.ReactNode }> = ({ c
       logoutCurrent: (): Promise<LogoutCurrentResult> => store.logoutCurrent(),
       retryLogout: (): Promise<LogoutCurrentResult> => store.retryLogout(),
       recordActivity: (): Promise<void> => store.recordActivity(),
+      cacheFenceStore: {
+        getState: () => store.getState(),
+        runWithAuthLock: (fn) => store.runWithAuthLock(fn),
+        clearSessionIfMatches: (expected) => store.clearSessionIfMatches(expected),
+        adoptSessionFromFence: (snap) => store.adoptSessionFromFence(snap),
+      },
     }),
     [store, storeState]
   );

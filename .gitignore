@@ -33,3 +33,4 @@ Thumbs.db
 .agents/**/secrets*
 .agents/**/auth*
 .codegraph/
+.venv/

@@ -11,8 +11,12 @@ COPY --chown=node:node apps/customer-web/package.json ./apps/customer-web/packag
 COPY --chown=node:node packages/contracts/package.json ./packages/contracts/package.json
 COPY --chown=node:node packages/design-tokens/package.json ./packages/design-tokens/package.json
 COPY --chown=node:node packages/shared-logic/package.json ./packages/shared-logic/package.json
+COPY --chown=node:node packages/test-harness/package.json ./packages/test-harness/package.json
 COPY --chown=node:node packages/ui/package.json ./packages/ui/package.json
+COPY --chown=node:node services/cinema-core/package.json ./services/cinema-core/package.json
+COPY --chown=node:node services/edge-signer/package.json ./services/edge-signer/package.json
 COPY --chown=node:node services/identity-service/package.json ./services/identity-service/package.json
+COPY --chown=node:node services/notification-service/package.json ./services/notification-service/package.json
 RUN npm ci --ignore-scripts
 
 FROM base AS prd-deps
@@ -22,8 +26,12 @@ COPY --chown=node:node apps/customer-web/package.json ./apps/customer-web/packag
 COPY --chown=node:node packages/contracts/package.json ./packages/contracts/package.json
 COPY --chown=node:node packages/design-tokens/package.json ./packages/design-tokens/package.json
 COPY --chown=node:node packages/shared-logic/package.json ./packages/shared-logic/package.json
+COPY --chown=node:node packages/test-harness/package.json ./packages/test-harness/package.json
 COPY --chown=node:node packages/ui/package.json ./packages/ui/package.json
+COPY --chown=node:node services/cinema-core/package.json ./services/cinema-core/package.json
+COPY --chown=node:node services/edge-signer/package.json ./services/edge-signer/package.json
 COPY --chown=node:node services/identity-service/package.json ./services/identity-service/package.json
+COPY --chown=node:node services/notification-service/package.json ./services/notification-service/package.json
 RUN npm ci --omit=dev --workspace=@platform/identity-service --workspace=@platform/contracts --include-workspace-root --ignore-scripts
 
 FROM deps AS dev
@@ -45,6 +53,7 @@ COPY --chown=node:node packages/contracts/src ./packages/contracts/src
 COPY --chown=node:node services/identity-service/package.json ./services/identity-service/package.json
 COPY --chown=node:node services/identity-service/src ./services/identity-service/src
 COPY --chown=node:node services/identity-service/drizzle ./services/identity-service/drizzle
+COPY --chown=node:node services/identity-service/assets ./services/identity-service/assets
 COPY --chown=node:node services/identity-service/test-data ./services/identity-service/test-data
 WORKDIR /app/services/identity-service
 EXPOSE 4010

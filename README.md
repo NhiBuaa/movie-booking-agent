@@ -7,7 +7,7 @@ Hệ sinh thái đặt vé xem phim và quản trị rạp chiếu phim thế h�
 Kiến trúc đích gồm **7 service**: Cinema Core, Agent, Catalog, Identity & Access, Notification,
 Community và Reporting. [Bản thiết kế](docs/05-specs/004-service-decomposition/spec.md) sở hữu ranh giới
 dữ liệu/giao tiếp/xử lý lỗi; [quyết định](docs/05-specs/004-service-decomposition/decisions.md) giữ lý do đã duyệt.
-Trên nhánh `main` hiện có `apps/customer-web` và `services/identity-service` (triển khai phần `A-03` Đăng nhập khách hàng Web + xác thực phiên thật, kèm Dockerfiles và Compose stacks `dev`/`prd`); 6 thư mục service còn lại và 3 app ngoài `customer-web` hiện chỉ có tài liệu định vị trách nhiệm, chưa có code hoặc cấu hình chạy.
+Trên nhánh `chore/sakuga-motion-alignment` (tạo từ `95935c2`), ngoài phần `A-03` (`apps/customer-web` + `services/identity-service` đã hợp nhất từ `main`), đã triển khai **Wave 1 `008-password-recovery` (`A-05`: `T001`–`T017`, `T019`–`T044`)** trên `apps/customer-web`, `services/identity-service`, `services/notification-service`, `services/cinema-core` (projection/guard thu hồi phiên, thiếu 3 handler đặt vé `R5`), `services/edge-signer`, `services/agent-service` (Pydantic v2 schema `008` + `pytest`), `packages/contracts` và `packages/test-harness`; 3 service còn lại (`catalog-service`, `community-service`, `reporting-service`) và 3 app ngoài `customer-web` vẫn chỉ có tài liệu định vị trách nhiệm. (`main` đã có `007` & logo Cinoragent sau `95935c2`, chưa gộp vào nhánh này.)
 
 ## 🏛️ Cấu trúc Nền tảng (Platform Monorepo)
 
@@ -19,17 +19,19 @@ movie-booking-agent/
 │   ├── organizer-web/           # Web quản trị/vận hành (tài liệu mục tiêu)
 │   └── organizer-mobile/        # App quản trị/vận hành, soát vé iOS/Android (tài liệu mục tiêu)
 ├── services/
-│   ├── cinema-core/             # Backend thẩm quyền tồn kho ghế, khóa giữ vé (Hold TTL), vé điện tử (chỉ README)
-│   ├── agent-service/           # Hội thoại, truy vấn và đề xuất (chỉ README)
+│   ├── cinema-core/             # Thẩm quyền ghế/vé; đã có projection/guard thu hồi phiên `008`, còn thiếu 3 handler đặt vé (`R5`)
+│   ├── agent-service/           # Đã có Pydantic v2 schema `008` + `pytest`; chưa có FastAPI/LangGraph runtime
 │   ├── catalog-service/         # Nội dung phim và snapshot phiên bản cho Core (chỉ README)
-│   ├── identity-service/        # Tài khoản, xác thực phiên Better Auth/PostgreSQL/Redis (đã triển khai A-03 + Dockerfile)
-│   ├── notification-service/    # Hộp thông báo và chuyển phát email (chỉ README)
+│   ├── identity-service/        # Better Auth/PostgreSQL/Redis (`A-03` + Wave 1 `A-05`/`008` + Dockerfile)
+│   ├── notification-service/    # Worker Claim Check + Svix webhook + runtime Docker `dev` (`dev-mailbox` cổng `8025`)
+│   ├── edge-signer/             # Reverse proxy ký `X-Caddy-Verified-Client-IP` + HMAC proof (cổng `3000` ở `dev`) & `H6`
 │   ├── community-service/       # Đánh giá, kiểm duyệt và phim yêu thích (chỉ README)
 │   └── reporting-service/       # Mô hình đọc và báo cáo có mốc cập nhật (chỉ README)
 ├── packages/
 │   ├── design-tokens/           # Biến màu, kiểu chữ Dark Cinema (từ DESIGN.md)
 │   ├── ui/                      # Thư viện component UI dùng chung
-│   ├── contracts/               # Hợp đồng dữ liệu, DTOs, Zod 4 auth schemas (A-03) và TypeScript types
+│   ├── contracts/               # Zod 4 (`A-03`, `A-05`/`008`), JSON Schema export và TypeScript types
+│   ├── test-harness/            # Helper Testcontainers Node (`ADR-0021`) cho PostgreSQL/Redis
 │   └── shared-logic/            # Logic thuần dùng chung theo phạm vi; không thay thẩm quyền Core
 ├── docs/                        # Tài liệu kiến trúc, đặc tả nghiệp vụ và quy chuẩn
 │   ├── 02-architecture/         # Kiến trúc và ranh giới dịch vụ
@@ -74,7 +76,15 @@ npm run test:identity:unit
 # Chạy toàn bộ test Identity Service gồm Testcontainers PostgreSQL & Redis (cần Docker)
 npm run test:identity
 
-# Kiểm kiểu contracts, Identity Service và Customer Web; build Customer Web
+# Chạy unit & integration test Wave 1 (008) của Edge Signer, Notification & Cinema Core (Notification/Core cần Docker)
+npm run test:edge-signer
+npm run test:notification
+npm run test:cinema-core
+
+# Chạy unit test schema Pydantic v2 (008) cho Agent Service qua .venv (Windows)
+.venv\Scripts\pytest.exe services/agent-service/tests -v
+
+# Kiểm kiểu toàn bộ 7 workspaces và build Customer Web
 npm run typecheck
 npm run build
 
@@ -89,6 +99,7 @@ npm run test:e2e --workspace=apps/customer-web
 - Job `Identity integration & Docker` kiểm tra hợp lệ `docker-compose.dev.yml` và `docker-compose.prod.yml`, build image `dev` của Identity/Customer Web và chạy `npm run test:identity` (Testcontainers PostgreSQL/Redis).
 - Job `Documentation integrity` dùng checkout sạch riêng và `check-kit.ps1` từ [Agentic Repo Kit](https://github.com/NhiBuaa/agentic-repo-kit) đã pin commit cùng bản vá `.github/patches/check-kit-speckit.patch`.
 - Giữ cảnh báo ngoại lệ Spec Kit theo [hướng dẫn agent](.agents/README.md#spec-kit-integration).
+- Lưu ý: các bộ kiểm thử mới của Wave 1 `008` (`test:edge-signer`, `test:notification`, `test:cinema-core`, `pytest` cho `services/agent-service`) hiện chạy cục bộ và chưa được thêm vào job CI trong [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 PR kiểm merge commit của sự kiện; push kiểm commit được push. Mỗi job xác nhận và ghi SHA thực
 kiểm, PR ghi thêm head SHA để đối chiếu. Kết quả local và Actions thuộc SHA tương ứng trong PR;

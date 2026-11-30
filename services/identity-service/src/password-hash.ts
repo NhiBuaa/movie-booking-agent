@@ -42,6 +42,14 @@ export async function hashRawArgon2id(
   });
 }
 
+export async function hashPasswordPwd2Nfc(
+  normalizedPasswordNfc: string,
+  parallelism: 1 | 4 = ARGON2_POLICY_PARAMS.parallelism
+): Promise<string> {
+  const phc = await hashRawArgon2id(normalizedPasswordNfc.normalize('NFC'), parallelism);
+  return `${PWD2_NFC_PREFIX}${phc}`;
+}
+
 export async function hashNewCustomerPassword(
   rawPassword: string,
   datasetOptions?: DatasetLoadOptions
@@ -50,8 +58,7 @@ export async function hashNewCustomerPassword(
   if (!validation.ok || !validation.normalizedPassword) {
     throw new Error(`Password failed policy validation: ${validation.reason ?? 'UNKNOWN'}`);
   }
-  const phc = await hashRawArgon2id(validation.normalizedPassword);
-  return `${PWD2_NFC_PREFIX}${phc}`;
+  return hashPasswordPwd2Nfc(validation.normalizedPassword);
 }
 
 /**
@@ -149,13 +156,14 @@ export async function verifyCustomerPassword(
 
   if (storedHash.startsWith(PWD2_NFC_PREFIX)) {
     const phc = storedHash.slice(PWD2_NFC_PREFIX.length);
+    let parsedParallelism = 1;
     try {
       const parsed = parseOptions(phc);
       if (
         parsed.algorithm !== ARGON2ID_ALGORITHM ||
         parsed.memoryCost !== ARGON2_POLICY_PARAMS.memoryCost ||
         parsed.timeCost !== ARGON2_POLICY_PARAMS.timeCost ||
-        parsed.parallelism !== ARGON2_POLICY_PARAMS.parallelism ||
+        (parsed.parallelism !== 1 && parsed.parallelism !== 4) ||
         parsed.outputLen !== ARGON2_POLICY_PARAMS.outputLen ||
         parsed.saltLen < ARGON2_POLICY_PARAMS.saltLen
       ) {
@@ -166,6 +174,7 @@ export async function verifyCustomerPassword(
           rejectedReason: 'UNKNOWN_HASH_FORMAT',
         };
       }
+      parsedParallelism = parsed.parallelism;
     } catch {
       return {
         verified: false,
@@ -180,7 +189,7 @@ export async function verifyCustomerPassword(
     if (codePoints === 0 || codePoints > NEW_PASSWORD_MAX_CODEPOINTS) {
       return {
         verified: false,
-        profileId: 'pwd2-nfc-argon2id-v1',
+        profileId: parsedParallelism === 4 ? 'pwd2-nfc-argon2id-p4' : 'pwd2-nfc-argon2id-v1',
         needsRehash: false,
       };
     }
@@ -188,7 +197,7 @@ export async function verifyCustomerPassword(
     const verified = await verify(phc, normalized);
     return {
       verified,
-      profileId: 'pwd2-nfc-argon2id-v1',
+      profileId: parsedParallelism === 4 ? 'pwd2-nfc-argon2id-p4' : 'pwd2-nfc-argon2id-v1',
       needsRehash: false,
     };
   }

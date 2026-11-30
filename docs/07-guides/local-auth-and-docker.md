@@ -1,7 +1,7 @@
 # Hướng dẫn chạy cục bộ Identity, Customer Web và Docker
 
-Hướng dẫn thao tác chạy, migrate/seed dữ liệu thử và kiểm thử luồng đăng nhập khách hàng (`A-03` phần Web + Identity) trên checkout hiện hành.
-Lưu ý: Cinema Core và các dịch vụ nghiệp vụ khác chưa có runtime độc lập; các route hold/đơn/thanh toán/vé trong `apps/customer-web` vẫn chạy trên adapter bộ nhớ tiến trình kết hợp xác thực phiên thật từ `services/identity-service`.
+Hướng dẫn thao tác chạy, migrate/seed dữ liệu thử và kiểm thử các luồng **đăng nhập (`A-03`)** và **khôi phục mật khẩu (`A-05` / `008` trên nhánh `chore/sakuga-motion-alignment`)** trên checkout hiện hành.
+Lưu ý: stack `dev` ([`docker-compose.dev.yml`](../../docker-compose.dev.yml)) khởi chạy trọn luồng kiểm thử cục bộ cho `A-03` & `008` (PostgreSQL, Redis, `identity-migrate`, `identity-service`, `notification-migrate`, `notification-service`, `identity-dev-outbox-relay`, `dev-mailbox` giả lập Resend tại cổng `8025`, `customer-web` và reverse proxy `edge-signer` tại cổng `3000`); stack `prd` ([`docker-compose.prod.yml`](../../docker-compose.prod.yml)) hiện giữ nguyên cấu hình nền `A-03`, chưa nối Resend live hay Kafka/Debezium thật. Cinema Core (mới có bảng/guard thu hồi phiên, thiếu 3 handler đặt vé thật `R5`), Agent Service và Customer Mobile vẫn chưa có runtime; các route hold/đơn/thanh toán/vé ở `apps/customer-web` vẫn dùng adapter bộ nhớ tiến trình.
 
 ## 1. Điều kiện tiên quyết
 
@@ -18,7 +18,7 @@ npm ci
 
 ## 2. Chạy stack phát triển (`docker-compose.dev.yml`)
 
-Stack `dev` khởi chạy PostgreSQL 16, Redis 7, job migrate schema tự động (`identity-migrate`), `identity-service` (cổng `4010`) và `customer-web` Next.js (cổng `3000`).
+Stack `dev` khởi chạy đầy đủ các thành phần phục vụ kiểm thử cục bộ `A-03` và `008-password-recovery`: PostgreSQL 16 (chứa `identity_dev_test` và tự tạo `notification_dev`), Redis 7, `identity-migrate`, `identity-service` (cổng `4010`, bật đủ route `A-03` & `008` OTP/internal VPC), `notification-migrate`, `notification-service` (`ClaimCheckEmailWorker` nội bộ cổng `4020`), `identity-dev-outbox-relay` (chuyển sự kiện `SECURITY_EMAIL_DISPATCH_REQUESTED` từ outbox Identity sang Notification trên môi trường dev), `dev-mailbox` (hộp thư dev hứng Resend HTTP `/emails` tại cổng `8025`), `customer-web` (Next.js nội bộ) và `edge-signer` reverse proxy (lắng nghe cổng `3000`, ký HMAC IP thật trước khi chuyển vào `customer-web`).
 
 Tham số mặc định dành cho phát triển cục bộ đã có sẵn trong [docker-compose.dev.yml](../../docker-compose.dev.yml) và mẫu tuỳ chỉnh nằm tại [.env.dev.example](../../.env.dev.example) (tùy chọn copy sang `.env.dev`).
 
@@ -27,18 +27,31 @@ Tham số mặc định dành cho phát triển cục bộ đã có sẵn trong 
 
 ```powershell
 # Khởi chạy stack dev và tự động seed tài khoản thử vào DB identity_dev_test
-docker compose -f docker-compose.dev.yml --profile seed up --build
+docker compose -f docker-compose.dev.yml --profile seed up -d --build
 
 # Hoặc khởi chạy không seed thêm dữ liệu mẫu
-docker compose -f docker-compose.dev.yml up --build
+docker compose -f docker-compose.dev.yml up -d --build
 ```
 
 Các dịch vụ mặc định:
 
-- **Customer Web**: `http://localhost:3000` (healthcheck `GET /api/movies`)
+- **Customer Web qua Edge Signer Proxy**: `http://localhost:3000` (healthcheck `edge-signer` + Next.js `/api/movies`)
+- **Dev Mailbox (đọc mã OTP 6 chữ số giả lập)**: `http://localhost:8025` (UI HTML tự làm mới + API `GET /api/emails`)
 - **Identity Service**: `http://localhost:4010` (healthcheck `GET /health`)
-- **PostgreSQL (Identity DB)**: `localhost:5433` -> `5432` trong container (`identity_dev_test`)
+- **PostgreSQL (`identity_dev_test` + `notification_dev`)**: `localhost:5433` -> `5432` trong container
 - **Redis (Rate limiter)**: `localhost:6380` -> `6379` trong container
+
+### Chuyển từ `dev-mailbox` sang gửi email thật qua Resend
+
+Mặc định khi `RESEND_API_KEY` để trống, `notification-service` chuyển mail OTP sang `http://dev-mailbox:4025` (`http://localhost:8025`) để test offline. Để gửi email OTP thật ra Internet qua `https://api.resend.com`:
+
+1. Copy [`.env.dev.example`](../../.env.dev.example) thành `.env.dev` (không commit file `.env.dev`).
+2. Điền `RESEND_API_KEY`, địa chỉ gửi đã xác minh trên Resend vào `RESEND_FROM_EMAIL` (hoặc `PASSWORD_RESET_EMAIL_FROM`), và `DEV_SEED_TEST_EMAIL` (email thật của bạn để seed thêm tài khoản nhận thử khi chưa có luồng đăng ký `007`).
+3. Khởi động lại với `--env-file .env.dev`:
+
+```powershell
+docker compose --env-file .env.dev -f docker-compose.dev.yml --profile seed up -d --build
+```
 
 Dừng và giữ volume DB/Redis hoặc xóa luôn volume:
 
@@ -84,10 +97,20 @@ npm run test:identity:unit
 # Toàn bộ suite Identity gồm tích hợp PostgreSQL/Redis qua Testcontainers (cần Docker)
 npm run test:identity
 
-# Kiểm kiểu TypeScript toàn bộ workspaces hiện có và build Next.js
+# Unit & tích hợp Testcontainers cho Edge Signer, Notification Service và Cinema Core (008)
+npm run test:edge-signer
+npm run test:notification
+npm run test:cinema-core
+
+# Schema Pydantic v2 (008) của Agent Service trong môi trường .venv (Windows)
+.venv\Scripts\pytest.exe services/agent-service/tests -v
+
+# Kiểm kiểu TypeScript toàn bộ 7 workspaces (contracts, identity-service, notification-service, cinema-core, edge-signer, test-harness, customer-web) và build Next.js
 npm run typecheck
 npm run build
 ```
+
+Mẫu biến môi trường của luồng khôi phục mật khẩu `008-password-recovery` (`PASSWORD_RECOVERY_OTP_HMAC_KEYS`, `CLAIM_CHECK_ENCRYPTION_KEYS`, `IDENTITY_EMAIL_HMAC_KEY`, `IDENTITY_GRANT_HMAC_KEY`, `EDGE_PROXY_HMAC_SECRET`, `INTERNAL_SERVICE_KEYS`, `CORE_ASSERTION_SIGNING_SECRET`, `NOTIFICATION_PAYLOAD_MAC_KEYS`, `RESEND_WEBHOOK_SECRET`, v.v.) đã được khai báo tại [`.env.dev.example`](../../.env.dev.example) và [`.env.prod.example`](../../.env.prod.example). Lưu ý: gửi email Resend thật (`RESEND_API_KEY`) chưa được kiểm chứng live; các bài test `test:notification` kiểm worker/webhook cục bộ bằng Testcontainers + mock HTTP.
 
 Kiểm thử trình duyệt E2E cho `apps/customer-web` bằng Playwright ([`playwright.config.ts`](../../apps/customer-web/playwright.config.ts)):
 

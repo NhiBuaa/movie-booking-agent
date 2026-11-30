@@ -28,7 +28,7 @@ await seedIdentityFixtures(env.databaseUrl);
 const clock = createTestClock(new Date('2026-11-29T07:00:00.000Z'));
 let failLogoutDelete = false;
 
-// Wrap query only in this isolated E2E test harness to simulate deterministic DB failure on logout
+// Wrap query + connect in this isolated E2E test harness to simulate deterministic DB failure on logout
 const controlledPool = new Proxy(env.pool, {
   get(target, prop, receiver) {
     if (prop === 'query') {
@@ -38,6 +38,26 @@ const controlledPool = new Proxy(env.pool, {
           throw new Error('E2E_SIMULATED_LOGOUT_DB_FAILURE');
         }
         return (target.query as (...a: unknown[]) => unknown)(...args);
+      };
+    }
+    if (prop === 'connect') {
+      return async (...args: unknown[]) => {
+        const client = await (target.connect as (...a: unknown[]) => Promise<object>)(...args);
+        return new Proxy(client as object, {
+          get(cTarget, cProp, cReceiver) {
+            if (cProp === 'query') {
+              return async (...qArgs: unknown[]) => {
+                const sql = typeof qArgs[0] === 'string' ? qArgs[0] : '';
+                if (failLogoutDelete && sql.includes('DELETE FROM "sessions"')) {
+                  throw new Error('E2E_SIMULATED_LOGOUT_DB_FAILURE');
+                }
+                return ((cTarget as { query: (...a: unknown[]) => unknown }).query)(...qArgs);
+              };
+            }
+            const cVal = Reflect.get(cTarget, cProp, cReceiver);
+            return typeof cVal === 'function' ? cVal.bind(cTarget) : cVal;
+          },
+        });
       };
     }
     const val = Reflect.get(target, prop, receiver);

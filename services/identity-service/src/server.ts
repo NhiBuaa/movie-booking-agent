@@ -1,6 +1,6 @@
 import http, { type IncomingMessage, type RequestListener, type ServerResponse } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import { AuthErrorCode } from '@platform/contracts';
+import { AuthErrorCode, InternalRevocationSinceQuerySchema } from '@platform/contracts';
 import { loadIdentityConfig, type IdentityConfig } from './config.ts';
 import {
   applyAuthSecurityHeaders,
@@ -18,6 +18,9 @@ import {
 
 export interface IdentityRouteContext {
   request: Request;
+  rawReq: IncomingMessage;
+  pathname: string;
+  searchParams: URLSearchParams;
   bodyBuffer: Buffer;
   clientIp: string;
   config: IdentityConfig;
@@ -32,6 +35,16 @@ export interface IdentityServerHandlers {
   getSession?: IdentityRouteHandler;
   sessionTouch?: IdentityRouteHandler;
   logoutCurrent?: IdentityRouteHandler;
+  pwdRecoveryRequest?: IdentityRouteHandler;
+  pwdRecoveryResend?: IdentityRouteHandler;
+  pwdRecoveryVerifyOtp?: IdentityRouteHandler;
+  pwdRecoveryConfirm?: IdentityRouteHandler;
+  internalClaimCheckGet?: IdentityRouteHandler;
+  internalIssueCoreAssertion?: IdentityRouteHandler;
+  internalAuthorizeCoreAction?: IdentityRouteHandler;
+  internalRevocationsWatermark?: IdentityRouteHandler;
+  internalRevocationsSince?: IdentityRouteHandler;
+  internalRevocationsAck?: IdentityRouteHandler;
   checkReady?: () => Promise<boolean>;
 }
 
@@ -126,15 +139,38 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
     }
 
     if (Array.from(requestUrl.searchParams.keys()).length > 0) {
-      logger.record({
-        component: 'http-boundary',
-        step: 'query_override_rejected',
-        durationMs: performance.now() - startedAt,
-        code: AuthErrorCode.BAD_REQUEST,
-        outcome: 'rejected',
-      });
-      writeAuthErrorResponse(res, 400, AuthErrorCode.BAD_REQUEST, 'Query parameters are not permitted on A-03 auth endpoints.');
-      return;
+      if (routeId === 'internal_revocations_since') {
+        const queryObj: Record<string, string> = {};
+        const keys = Array.from(requestUrl.searchParams.keys());
+        const hasDuplicate = new Set(keys).size !== keys.length;
+        for (const k of keys) {
+          queryObj[k] = requestUrl.searchParams.get(k) ?? '';
+        }
+        const parsedQuery = hasDuplicate
+          ? { success: false as const }
+          : InternalRevocationSinceQuerySchema.safeParse(queryObj);
+        if (!parsedQuery.success) {
+          logger.record({
+            component: 'http-boundary',
+            step: 'revocation_since_query_rejected',
+            durationMs: performance.now() - startedAt,
+            code: AuthErrorCode.BAD_REQUEST,
+            outcome: 'rejected',
+          });
+          writeAuthErrorResponse(res, 400, AuthErrorCode.BAD_REQUEST, 'Invalid revocation query parameters.');
+          return;
+        }
+      } else {
+        logger.record({
+          component: 'http-boundary',
+          step: 'query_override_rejected',
+          durationMs: performance.now() - startedAt,
+          code: AuthErrorCode.BAD_REQUEST,
+          outcome: 'rejected',
+        });
+        writeAuthErrorResponse(res, 400, AuthErrorCode.BAD_REQUEST, 'Query parameters are not permitted on this endpoint.');
+        return;
+      }
     }
 
     const csrf = checkOriginAndCsrf(req, routeId, config);
@@ -185,6 +221,16 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
       get_session: handlers.getSession,
       session_touch: handlers.sessionTouch,
       logout_current: handlers.logoutCurrent,
+      pwd_recovery_request: handlers.pwdRecoveryRequest,
+      pwd_recovery_resend: handlers.pwdRecoveryResend,
+      pwd_recovery_verify_otp: handlers.pwdRecoveryVerifyOtp,
+      pwd_recovery_confirm: handlers.pwdRecoveryConfirm,
+      internal_claim_check_get: handlers.internalClaimCheckGet,
+      internal_issue_core_assertion: handlers.internalIssueCoreAssertion,
+      internal_authorize_core_action: handlers.internalAuthorizeCoreAction,
+      internal_revocations_watermark: handlers.internalRevocationsWatermark,
+      internal_revocations_since: handlers.internalRevocationsSince,
+      internal_revocations_ack: handlers.internalRevocationsAck,
     };
 
     const targetHandler = handlerMap[routeId];
@@ -209,6 +255,9 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
 
       const response = await targetHandler({
         request: webRequest,
+        rawReq: req,
+        pathname: requestUrl.pathname,
+        searchParams: requestUrl.searchParams,
         bodyBuffer,
         clientIp: extractClientIp(req, config),
         config,

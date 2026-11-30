@@ -13,7 +13,13 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     setupFiles: ['./tests/vitest.setup.ts'],
-    include: ['tests/**/*.test.tsx', 'tests/auth-*.test.ts'],
+    include: [
+      'tests/**/*.test.tsx',
+      'tests/auth-*.test.ts',
+      'tests/session-cache-fence.test.ts',
+      'tests/edge-ingress-ip-trust.test.ts',
+      'tests/recovery-secret-sanitization.test.ts',
+    ],
     exclude: ['tests/auth-flow.test.ts', 'e2e/**'],
   },
 });

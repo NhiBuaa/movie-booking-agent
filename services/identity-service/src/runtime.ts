@@ -1,24 +1,51 @@
 import type http from 'node:http';
 import { pathToFileURL } from 'node:url';
 import Redis from 'ioredis';
+import type pg from 'pg';
+import { ClaimCheckCleanupWorker } from './application/claim-check-cleanup.worker.ts';
+import { ConfirmPasswordRecoveryUseCase } from './application/confirm-password-recovery.usecase.ts';
+import { IdentityIntakeProcessor } from './application/identity-intake.processor.ts';
+import { IdentityOutboxHeartbeatWorker } from './application/identity-outbox-heartbeat.worker.ts';
+import { RecoveryIntakeCleanupWorker } from './application/recovery-intake-cleanup.worker.ts';
+import { RequestPasswordRecoveryUseCase } from './application/request-password-recovery.usecase.ts';
+import { VerifyOtpUseCase } from './application/verify-otp.usecase.ts';
 import { createIdentityAuthService } from './auth.ts';
 import { loadIdentityConfig, type IdentityConfig } from './config.ts';
 import { createIdentityDb } from './db/client.ts';
+import { PasswordRecoveryRedisRateLimiter } from './infrastructure/rate-limiter.ts';
+import { PasswordBlocklistService } from './infrastructure/security/password-blocklist.ts';
 import { createRedisLoginLimiter } from './login-limiter.ts';
+import { createAuthAssertionInternalControllers } from './presentation/http/auth-assertion-internal.controller.ts';
+import { createClaimCheckInternalHandler } from './presentation/http/claim-check-internal.controller.ts';
+import { createPasswordRecoveryControllers } from './presentation/http/password-recovery.controller.ts';
+import { createRevocationInternalControllers } from './presentation/http/revocation-internal.controller.ts';
+import { loadIdentityRecoveryConfig, type IdentityRecoveryConfig } from './recovery-config.ts';
 import { createLogoutCurrentHandler } from './routes/logout-current.ts';
 import { createSessionTouchHandler } from './routes/session-touch.ts';
 import { createIdentityHttpServer } from './server.ts';
 
 export interface StartedIdentityRuntime {
   config: IdentityConfig;
+  recoveryConfig?: IdentityRecoveryConfig;
+  pool: pg.Pool;
+  redis: Redis;
   server: http.Server;
   baseUrl: string;
+  intakeProcessor?: IdentityIntakeProcessor;
+  heartbeatWorker?: IdentityOutboxHeartbeatWorker;
+  claimCheckCleanupWorker?: ClaimCheckCleanupWorker;
+  recoveryIntakeCleanupWorker?: RecoveryIntakeCleanupWorker;
   close(): Promise<void>;
+}
+
+export interface StartIdentityRuntimeOptions {
+  enableBackgroundWorkers?: boolean;
 }
 
 export async function startConfiguredIdentityRuntime(
   env: NodeJS.ProcessEnv = process.env,
-  now?: () => Date
+  now?: () => Date,
+  options: StartIdentityRuntimeOptions = {}
 ): Promise<StartedIdentityRuntime> {
   const config = loadIdentityConfig(env);
   const { pool } = createIdentityDb(config.databaseUrl);
@@ -41,9 +68,89 @@ export async function startConfiguredIdentityRuntime(
     },
   });
 
+  let recoveryConfig: IdentityRecoveryConfig | undefined;
+  let intakeProcessor: IdentityIntakeProcessor | undefined;
+  let heartbeatWorker: IdentityOutboxHeartbeatWorker | undefined;
+  let claimCheckCleanupWorker: ClaimCheckCleanupWorker | undefined;
+  let recoveryIntakeCleanupWorker: RecoveryIntakeCleanupWorker | undefined;
+
+  const extraHandlers: Record<string, any> = {};
+
+  if (env.PASSWORD_RECOVERY_OTP_HMAC_KEYS) {
+    recoveryConfig = loadIdentityRecoveryConfig(env);
+    let blocklistService: PasswordBlocklistService;
+    try {
+      blocklistService = await PasswordBlocklistService.loadAndVerify(recoveryConfig.blocklistDir);
+    } catch (err) {
+      blocklistService = PasswordBlocklistService.createUnavailable(
+        err instanceof Error ? err.message : 'Blocklist load error'
+      );
+    }
+
+    const recoveryLimiter = new PasswordRecoveryRedisRateLimiter(redis, recoveryConfig.emailHmacKey);
+    const requestUseCase = new RequestPasswordRecoveryUseCase(pool, recoveryConfig, recoveryLimiter);
+    const verifyOtpUseCase = new VerifyOtpUseCase(pool, recoveryConfig, recoveryLimiter);
+    const confirmUseCase = new ConfirmPasswordRecoveryUseCase(
+      pool,
+      config,
+      recoveryConfig,
+      recoveryLimiter,
+      blocklistService
+    );
+
+    const pwdControllers = createPasswordRecoveryControllers({
+      recoveryConfig,
+      requestUseCase,
+      verifyOtpUseCase,
+      confirmUseCase,
+    });
+    const claimCheckHandler = createClaimCheckInternalHandler({ pool, recoveryConfig });
+    const revControllers = createRevocationInternalControllers({ pool, recoveryConfig });
+    const assertionControllers = createAuthAssertionInternalControllers({
+      pool,
+      baseConfig: config,
+      recoveryConfig,
+    });
+
+    Object.assign(extraHandlers, {
+      pwdRecoveryRequest: pwdControllers.request,
+      pwdRecoveryResend: pwdControllers.resend,
+      pwdRecoveryVerifyOtp: pwdControllers.verifyOtp,
+      pwdRecoveryConfirm: pwdControllers.confirm,
+      internalClaimCheckGet: claimCheckHandler,
+      internalIssueCoreAssertion: assertionControllers.issueCoreAssertion,
+      internalAuthorizeCoreAction: assertionControllers.authorizeCoreAction,
+      internalRevocationsWatermark: revControllers.watermark,
+      internalRevocationsSince: revControllers.since,
+      internalRevocationsAck: revControllers.ack,
+    });
+
+    intakeProcessor = new IdentityIntakeProcessor({
+      pool,
+      recoveryConfig,
+      senderIdentity: recoveryConfig.senderIdentity,
+    });
+    heartbeatWorker = new IdentityOutboxHeartbeatWorker(pool, 5000);
+    claimCheckCleanupWorker = new ClaimCheckCleanupWorker(
+      pool,
+      recoveryConfig.claimCheckMetadataRetentionAfterExpiryMinutes
+    );
+    recoveryIntakeCleanupWorker = new RecoveryIntakeCleanupWorker(pool);
+
+    if (options.enableBackgroundWorkers) {
+      intakeProcessor.start(250);
+      heartbeatWorker.start();
+      await claimCheckCleanupWorker.startWithCatchUp();
+      await recoveryIntakeCleanupWorker.startWithCatchUp();
+    }
+  }
+
   const server = createIdentityHttpServer({
     config,
-    handlers: authService.handlers,
+    handlers: {
+      ...authService.handlers,
+      ...extraHandlers,
+    },
   });
 
   await new Promise<void>((resolve) => {
@@ -57,9 +164,20 @@ export async function startConfiguredIdentityRuntime(
 
   return {
     config,
+    recoveryConfig,
+    pool,
+    redis,
     server,
     baseUrl: config.bindHost === '0.0.0.0' ? `http://127.0.0.1:${addr.port}` : `http://${config.bindHost}:${addr.port}`,
+    intakeProcessor,
+    heartbeatWorker,
+    claimCheckCleanupWorker,
+    recoveryIntakeCleanupWorker,
     async close() {
+      intakeProcessor?.stop();
+      heartbeatWorker?.stop();
+      claimCheckCleanupWorker?.stop();
+      recoveryIntakeCleanupWorker?.stop();
       await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
       await Promise.allSettled([pool.end(), redis.quit()]);
     },
@@ -70,6 +188,8 @@ const isEntrypoint =
   process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isEntrypoint) {
-  const runtime = await startConfiguredIdentityRuntime();
+  const runtime = await startConfiguredIdentityRuntime(process.env, undefined, {
+    enableBackgroundWorkers: true,
+  });
   console.info(JSON.stringify({ component: 'identity-service', step: 'startup', baseUrl: runtime.baseUrl }));
 }

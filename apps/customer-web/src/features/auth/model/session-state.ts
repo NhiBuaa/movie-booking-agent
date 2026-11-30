@@ -9,6 +9,13 @@ import { AuthClientError, authClient } from '../../../lib/auth-client.ts';
 import type { AuthViewStatus } from './session-context.ts';
 
 export const AUTH_LOCK_NAME = 'cinora.auth.session.v1';
+
+export function hasBrowserNavigatorLocks(): boolean {
+  return (
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.locks && typeof navigator.locks.request === 'function')
+  );
+}
 export const AUTH_BROADCAST_CHANNEL = 'cinora.auth.sync.v1';
 export const PENDING_LOGOUT_STORAGE_KEY = 'cinora.auth.pendingLogout.v1';
 export const CROSS_TAB_SIGNAL_STORAGE_KEY = 'cinora.auth.tabSignal.v1';
@@ -455,6 +462,62 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
     void refreshInternal();
   }
 
+  async function refresh(): Promise<AuthSnapshot | null> {
+    return lockManager.request(AUTH_LOCK_NAME, () => refreshInternal());
+  }
+
+  async function runWithAuthLock<T>(fn: () => Promise<T>): Promise<T> {
+    return lockManager.request(AUTH_LOCK_NAME, fn);
+  }
+
+  function clearSessionIfMatches(expected: {
+    generation: number;
+    subjectId: string | null;
+    sessionId: string | null;
+  }): boolean {
+    const curSubject = state.snapshot?.user.id ?? null;
+    const curSid = state.snapshot?.session.id ?? null;
+    if (
+      state.generation !== expected.generation ||
+      curSubject !== expected.subjectId ||
+      curSid !== expected.sessionId
+    ) {
+      return false;
+    }
+    const nextGen = ++state.generation;
+    setState({
+      status: 'unauthenticated',
+      snapshot: null,
+      error: null,
+      pendingLogout: false,
+      generation: nextGen,
+    });
+    writePendingMarker(false);
+    options.onBroadcast?.({
+      kind: 'LOGGED_OUT',
+      seq: ++seq,
+      originTabId: tabId,
+    });
+    return true;
+  }
+
+  function adoptSessionFromFence(snapshot: AuthSnapshot): void {
+    const nextGen = ++state.generation;
+    setState({
+      status: 'authenticated',
+      snapshot,
+      error: null,
+      pendingLogout: false,
+      generation: nextGen,
+    });
+    writePendingMarker(false);
+    options.onBroadcast?.({
+      kind: 'SESSION_UPDATED',
+      seq: ++seq,
+      originTabId: tabId,
+    });
+  }
+
   return {
     getTabId: () => tabId,
     getState: (): WebSessionStoreState => ({ ...state }),
@@ -465,7 +528,10 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
       };
     },
     initialize,
-    refresh: refreshInternal,
+    refresh,
+    runWithAuthLock,
+    clearSessionIfMatches,
+    adoptSessionFromFence,
     signIn,
     logoutCurrent: performLogout,
     retryLogout: performLogout,

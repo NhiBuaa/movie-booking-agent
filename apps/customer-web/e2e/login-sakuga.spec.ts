@@ -53,9 +53,11 @@ test('remember-me checkbox plays Sakuga VFX on pointer toggle and stays instant 
     name: 'Ghi nhớ đăng nhập trên thiết bị này',
   });
   const rememberLabel = page.locator('label[for="login-remember"]');
+  const rememberBox = page.locator('input#login-remember + span');
   const fxCanvas = page.locator('[data-sakuga-checkbox-canvas]');
 
   await expect(rememberCheckbox).not.toBeChecked();
+  await expect(rememberBox).toHaveCSS('will-change', 'auto');
   await expect(fxCanvas).not.toHaveAttribute('data-playing');
 
   if (isMobile) await rememberLabel.tap();
@@ -65,6 +67,7 @@ test('remember-me checkbox plays Sakuga VFX on pointer toggle and stays instant 
   await expect(fxCanvas).toHaveAttribute('data-playing', '');
   expect(await fxCanvas.evaluate((node) => (node as HTMLCanvasElement).width)).toBeGreaterThan(0);
   await expect(fxCanvas).not.toHaveAttribute('data-playing', { timeout: 2500 });
+  await expect(rememberBox).toHaveCSS('will-change', 'auto');
 
   // Keyboard Space toggles state immediately without canvas FX while keeping focus on input.
   await rememberCheckbox.focus();

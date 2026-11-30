@@ -1,0 +1,281 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
+import pg from 'pg';
+import { runIdentityMigrations } from '../src/db/migrate.ts';
+
+const DRIZZLE_DIR = fileURLToPath(new URL('../drizzle', import.meta.url));
+
+async function createStagedMigrationsDir(upToIdx: 0 | 1 | 2 | 3): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), `ident-mig-${upToIdx}-`));
+  const journalRaw = await fs.readFile(path.join(DRIZZLE_DIR, 'meta', '_journal.json'), 'utf8');
+  const journal = JSON.parse(journalRaw) as {
+    version: string;
+    dialect: string;
+    entries: Array<{ idx: number; version: string; when: number; tag: string; breakpoints: boolean }>;
+  };
+
+  const subsetEntries = journal.entries.filter((e) => e.idx <= upToIdx);
+  await fs.mkdir(path.join(dir, 'meta'), { recursive: true });
+  await fs.writeFile(
+    path.join(dir, 'meta', '_journal.json'),
+    JSON.stringify({ ...journal, entries: subsetEntries }, null, 2),
+    'utf8'
+  );
+
+  for (const entry of subsetEntries) {
+    const filename = `${entry.tag}.sql`;
+    await fs.copyFile(path.join(DRIZZLE_DIR, filename), path.join(dir, filename));
+  }
+  return dir;
+}
+
+describe('T008 — Forward migration 006 (0000/0001/0002) -> 0003 & PostgreSQL invariants', () => {
+  let container: StartedPostgreSqlContainer;
+  let adminPool: pg.Pool;
+
+  beforeAll(async () => {
+    container = await new PostgreSqlContainer('postgres:16-alpine')
+      .withDatabase('identity_mig_test')
+      .withUsername('identity_test')
+      .withPassword('identity_test_pass')
+      .start();
+    adminPool = new pg.Pool({ connectionString: container.getConnectionUri() });
+  }, 60_000);
+
+  afterAll(async () => {
+    await adminPool?.end();
+    await container?.stop();
+  }, 30_000);
+
+  async function withEphemeralDb(dbName: string, fn: (dbUrl: string, pool: pg.Pool) => Promise<void>) {
+    await adminPool.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
+    await adminPool.query(`CREATE DATABASE "${dbName}"`);
+    const baseUrl = new URL(container.getConnectionUri());
+    baseUrl.pathname = `/${dbName}`;
+    const dbUrl = baseUrl.toString();
+    const pool = new pg.Pool({ connectionString: dbUrl });
+    try {
+      await fn(dbUrl, pool);
+    } finally {
+      await pool.end();
+      await adminPool.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
+    }
+  }
+
+  it.each([0, 1, 2] as const)(
+    'migrates cleanly forward from baseline 000%i snapshot to 0003 preserving 006 rows',
+    async (startIdx) => {
+      const stagedStartDir = await createStagedMigrationsDir(startIdx);
+      const stagedFullDir = await createStagedMigrationsDir(3);
+
+      try {
+        await withEphemeralDb(`test_mig_from_${startIdx}`, async (dbUrl, pool) => {
+          await runIdentityMigrations(dbUrl, stagedStartDir);
+
+          // Seed baseline 006 rows (users, accounts, sessions, verifications BETTER_AUTH)
+          const userId = '01937654-0000-7000-8000-000000000101';
+          await pool.query(
+            `INSERT INTO users (id, name, email, email_verified, status)
+             VALUES ($1, 'Khách Hàng 006', 'legacy006@example.com', true, 'ACTIVE')`,
+            [userId]
+          );
+          await pool.query(
+            `INSERT INTO accounts (id, account_id, provider_id, user_id, password_hash)
+             VALUES ('01937654-0000-7000-8000-000000000102', $1::text, 'credential', $1::uuid, '$argon2id$v=19$m=65536,t=3,p=1$c2FsdA$hash')`,
+            [userId]
+          );
+          if (startIdx >= 1) {
+            await pool.query(
+              `INSERT INTO sessions (id, token, expires_at, user_id, mode, absolute_expires_at, last_activity_at, idle_expires_at)
+               VALUES ('01937654-0000-7000-8000-000000000103', 'tok_006_preserved', clock_timestamp() + interval '1 hour', $1, 'STANDARD', clock_timestamp() + interval '12 hours', clock_timestamp(), clock_timestamp() + interval '30 minutes')`,
+              [userId]
+            );
+          }
+          await pool.query(
+            `INSERT INTO verifications (id, identifier, value, expires_at)
+             VALUES ('01937654-0000-7000-8000-000000000104', 'ba:identifier', 'ba_val', clock_timestamp() + interval '1 hour')`
+          );
+
+          // Step forward to 0003
+          await runIdentityMigrations(dbUrl, stagedFullDir);
+
+          const userRow = await pool.query(
+            `SELECT email_version, session_epoch, last_processed_recovery_intake_seq, status
+             FROM users WHERE id = $1`,
+            [userId]
+          );
+          expect(userRow.rows[0]).toEqual({
+            email_version: 1,
+            session_epoch: 1,
+            last_processed_recovery_intake_seq: '0',
+            status: 'ACTIVE',
+          });
+
+          const baVerif = await pool.query(
+            `SELECT purpose, status FROM verifications WHERE id = '01937654-0000-7000-8000-000000000104'`
+          );
+          expect(baVerif.rows[0]).toEqual({ purpose: 'BETTER_AUTH', status: null });
+
+          const idxRes = await pool.query(
+            `SELECT indexname FROM pg_indexes WHERE tablename = 'users' AND indexname IN ('users_phone_number_uidx', 'users_phone_number_canonical_uidx')`
+          );
+          expect(idxRes.rows.map((r) => r.indexname).sort()).toEqual([
+            'users_phone_number_canonical_uidx',
+            'users_phone_number_uidx',
+          ]);
+
+          const watermarkRow = await pool.query(
+            `SELECT last_seq, earliest_retained_seq FROM identity_revocation_watermarks WHERE scope = 'SESSION_REVOCATION'`
+          );
+          expect(watermarkRow.rows[0]).toEqual({ last_seq: '0', earliest_retained_seq: '1' });
+
+          const checkpointRow = await pool.query(
+            `SELECT consumer_id, service_principal, status, last_acked_contiguous_seq FROM identity_revocation_consumer_checkpoints WHERE consumer_id = 'cinema-core-revocation-projection'`
+          );
+          expect(checkpointRow.rows[0]).toEqual({
+            consumer_id: 'cinema-core-revocation-projection',
+            service_principal: 'cinema-core',
+            status: 'ACTIVE',
+            last_acked_contiguous_seq: '0',
+          });
+        });
+      } finally {
+        await fs.rm(stagedStartDir, { recursive: true, force: true });
+        await fs.rm(stagedFullDir, { recursive: true, force: true });
+      }
+    },
+    60_000
+  );
+
+  it('enforces constraints, E1 -> E2 -> E1 email_version trigger, OTP issuance, MFA preservation, and confirm session deletion in real PostgreSQL txs', async () => {
+    await withEphemeralDb('test_mig_invariants', async (dbUrl, pool) => {
+      await runIdentityMigrations(dbUrl);
+
+      const userId = '01937654-0000-7000-8000-000000000201';
+      const verifId = '01937654-0000-7000-8000-000000000202';
+      const claimId = '01937654-0000-7000-8000-000000000203';
+      const grantId = '01937654-0000-7000-8000-000000000204';
+      const hmacHex = crypto.createHmac('sha256', 'secret-key').update('012345').digest('hex');
+
+      await pool.query(
+        `INSERT INTO users (id, name, email, email_verified, status)
+         VALUES ($1, 'Customer Two', 'e1@example.com', true, 'ACTIVE')`,
+        [userId]
+      );
+      await pool.query(
+        `INSERT INTO accounts (id, account_id, provider_id, user_id, password_hash, password_compromised_at)
+         VALUES ('01937654-0000-7000-8000-000000000205', $1::text, 'credential', $1::uuid, 'pwd2-nfc:old', clock_timestamp())`,
+        [userId]
+      );
+      await pool.query(
+        `INSERT INTO sessions (id, token, expires_at, user_id, mode, absolute_expires_at, last_activity_at, idle_expires_at)
+         VALUES ('01937654-0000-7000-8000-000000000206', 'sess_tok_a', clock_timestamp() + interval '1 hour', $1, 'STANDARD', clock_timestamp() + interval '12 hours', clock_timestamp(), clock_timestamp() + interval '30 minutes')`,
+        [userId]
+      );
+      await pool.query(
+        `INSERT INTO two_factors (id, user_id, secret_encrypted, verified)
+         VALUES ('01937654-0000-7000-8000-000000000207', $1, 'enc_secret', true)`,
+        [userId]
+      );
+      await pool.query(
+        `INSERT INTO two_factor_challenges (id, user_id, status, expires_at)
+         VALUES ('01937654-0000-7000-8000-000000000208', $1, 'PENDING', clock_timestamp() + interval '5 minutes')`,
+        [userId]
+      );
+
+      // 1. Reject PASSWORD_RESET row with status = NULL
+      await expect(
+        pool.query(
+          `INSERT INTO verifications (id, identifier, value, purpose, user_id, target_email, target_email_version, otp_hmac_key_id, otp_hmac, attempt_count, max_attempts, status, expires_at)
+           VALUES ($1::uuid, $2::text, $3::text, 'PASSWORD_RESET', $4::uuid, 'e1@example.com', 1, 'otp-k1', $3::char(64), 0, 5, NULL, clock_timestamp() + interval '15 minutes')`,
+          [verifId, `pwd-reset:${userId}`, hmacHex, userId]
+        )
+      ).rejects.toThrow(/verifications_pwd_reset_required_chk/);
+
+      // 2. Test trigger trg_users_bump_email_version: E1 (v1) -> E2 (v2) -> same E2 (stays v2) -> E1 (v3)
+      await pool.query(`UPDATE users SET email = 'e2@example.com' WHERE id = $1`, [userId]);
+      await pool.query(`UPDATE users SET email = '  E2@example.com  ' WHERE id = $1`, [userId]);
+      let evRes = await pool.query(`SELECT email_version FROM users WHERE id = $1`, [userId]);
+      expect(evRes.rows[0].email_version).toBe(2);
+
+      await pool.query(`UPDATE users SET email = 'e1@example.com' WHERE id = $1`, [userId]);
+      evRes = await pool.query(`SELECT email_version FROM users WHERE id = $1`, [userId]);
+      expect(evRes.rows[0].email_version).toBe(3);
+
+      // 3. Transaction issuing OTP + Claim Check + outbox_events
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(
+          `INSERT INTO verifications (id, identifier, value, purpose, user_id, target_email, target_email_version, otp_hmac_key_id, otp_hmac, attempt_count, max_attempts, status, issued_at, expires_at)
+           VALUES ($1::uuid, $2::text, $3::text, 'PASSWORD_RESET', $4::uuid, 'e1@example.com', 3, 'otp-k1', $3::char(64), 0, 5, 'PENDING', clock_timestamp(), clock_timestamp() + interval '15 minutes')`,
+          [verifId, `pwd-reset:${userId}`, hmacHex, userId]
+        );
+        await client.query(
+          `INSERT INTO claim_check_payloads (id, user_id, reference_id, purpose, status, encrypted_payload, key_version, expires_at)
+           VALUES ($1, $2, $3, 'PASSWORD_RESET', 'ACTIVE', 'v1:iv:tag:ct', 'cc-v1', clock_timestamp() + interval '15 minutes')`,
+          [claimId, userId, verifId]
+        );
+        await client.query(
+          `INSERT INTO outbox_events (id, aggregate_type, aggregate_id, aggregate_sequence_number, event_type, payload, topic)
+           VALUES ('01937654-0000-7000-8000-000000000209', 'AUTH', $1, 1, 'SECURITY_EMAIL_DISPATCH_REQUESTED', $2::jsonb, 'security.email')`,
+          [userId, JSON.stringify({ claimId, referenceId: verifId, purpose: 'PASSWORD_RESET' })]
+        );
+        await client.query('COMMIT');
+
+        // 4. Simulate Step 2 consume + grant + Step 3 confirm ACID tx
+        await client.query('BEGIN');
+        await client.query(
+          `UPDATE verifications SET status = 'CONSUMED', consumed_at = clock_timestamp() WHERE id = $1`,
+          [verifId]
+        );
+        await client.query(
+          `UPDATE claim_check_payloads SET status = 'REVOKED', encrypted_payload = NULL, revoked_at = clock_timestamp() WHERE id = $1`,
+          [claimId]
+        );
+        await client.query(
+          `INSERT INTO password_recovery_reset_grants (id, otp_verification_id, user_id, target_email, target_email_version, grant_token_hash, status, expires_at)
+           VALUES ($1, $2, $3, 'e1@example.com', 3, $4, 'ACTIVE', clock_timestamp() + interval '5 minutes')`,
+          [grantId, verifId, userId, 'b'.repeat(64)]
+        );
+        await client.query(
+          `UPDATE accounts SET password_hash = 'pwd2-nfc:new', password_compromised_at = NULL WHERE user_id = $1`,
+          [userId]
+        );
+        const deletedSessions = await client.query(
+          `DELETE FROM sessions WHERE user_id = $1 RETURNING id, token`,
+          [userId]
+        );
+        expect(deletedSessions.rows).toHaveLength(1);
+        expect(deletedSessions.rows[0].token).toBe('sess_tok_a');
+
+        await client.query(
+          `UPDATE two_factor_challenges SET status = 'EXPIRED' WHERE user_id = $1 AND status = 'PENDING'`,
+          [userId]
+        );
+        const wm = await client.query(
+          `UPDATE identity_revocation_watermarks SET last_seq = last_seq + 1, updated_at = clock_timestamp() WHERE scope = 'SESSION_REVOCATION' RETURNING last_seq`
+        );
+        expect(wm.rows[0].last_seq).toBe('1');
+        await client.query(
+          `UPDATE users SET session_epoch = session_epoch + 1 WHERE id = $1`,
+          [userId]
+        );
+        await client.query('COMMIT');
+
+        // Verify two_factors stayed verified while challenge expired
+        const tfaRes = await pool.query(`SELECT verified FROM two_factors WHERE user_id = $1`, [userId]);
+        expect(tfaRes.rows[0].verified).toBe(true);
+        const chRes = await pool.query(`SELECT status FROM two_factor_challenges WHERE user_id = $1`, [userId]);
+        expect(chRes.rows[0].status).toBe('EXPIRED');
+      } finally {
+        client.release();
+      }
+    });
+  }, 60_000);
+});

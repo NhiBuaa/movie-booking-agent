@@ -319,7 +319,7 @@ Tạo component thẻ phim theo chuẩn Ferrari Dark Cinema (Cinematic Kinetic E
 - Khung thẻ: Nền #181818, border-radius 0px, viền hairline 1px solid #303030.
 - Hình ảnh: Poster phim tỷ lệ chuẩn 2:3 sắc cạnh, không bo góc, tràn sát mép trên thẻ.
 - Typography: Tiêu đề phim 16px Inter weight 600 Title Case màu #ffffff. Nhãn thể loại và thời lượng 11px uppercase tracking 0.08em màu #8f8f8f. Điểm CineScore hiển thị kèm icon ngôi sao nhỏ màu #ffffff.
-- Hiệu ứng tương tác: Khi hover, thẻ tăng nhẹ scale(1.025), viền hairline chuyển sang màu đỏ #da291c trong 180ms cubic-bezier(0.2, 0, 0, 1). Active press co nhẹ scale(0.98) trong 80ms.
+- Hiệu ứng tương tác: Khi hover, thẻ tăng nhẹ scale(1.025), viền hairline chuyển sang màu đỏ #da291c trong 180ms cubic-bezier(0.2, 0, 0, 1). Active press co nhẹ scale(0.98) trong 120ms (`--motion-duration-micro`, `--active-press-scale`).
 ```
 
 ### Prompt 02 — Hero Banner Điện Ảnh Tràn Viền (Full-Bleed Hero Panel)

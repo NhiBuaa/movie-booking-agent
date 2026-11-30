@@ -1,20 +1,19 @@
 # Notification Service (`services/notification-service`)
 
-Thư mục định vị service theo thiết kế đã chốt; hiện chỉ có tài liệu, chưa có code hoặc runtime.
+Trên nhánh `chore/sakuga-motion-alignment`, service đã có khung TypeScript (`@platform/notification-service`), schema Drizzle + PostgreSQL migration, [`src/runtime.ts`](src/runtime.ts) (HTTP `/health`, `/api/v1/notifications/webhooks/resend` + vòng lặp `ClaimCheckEmailWorker` / `StaleLeaseReaperWorker`) chạy trong [`docker-compose.dev.yml`](../../docker-compose.dev.yml) cùng hộp thư giả lập `dev-mailbox` (cổng `8025`); chưa chạy qua Kafka/Debezium ở `prd` và **chưa kiểm thử gửi live qua API Resend**.
 [Thiết kế microservices](../../docs/05-specs/004-service-decomposition/spec.md) sở hữu ranh giới;
 [quyết định](../../docs/05-specs/004-service-decomposition/decisions.md) giữ lý do và nguồn duyệt.
 
-## Trách nhiệm và dữ liệu
+## Trách nhiệm, dữ liệu và mã nguồn hiện có
 
-- Sở hữu mẫu/hộp thông báo trong app, yêu cầu chuyển phát, lịch sử/trạng thái gửi và retry có kiểm soát.
-- Phối hợp nhà cung cấp email; không phát hành/xác minh OTP, mã khôi phục hoặc mã nghiệp vụ.
-- Sở hữu database PostgreSQL logic riêng theo thiết kế; không chia sẻ ORM hoặc đọc SQL của service khác.
+- Sở hữu database PostgreSQL logic riêng ([`src/infrastructure/db/schema.ts`](src/infrastructure/db/schema.ts), [`0003_recovery_email_delivery.sql`](src/infrastructure/db/migrations/0003_recovery_email_delivery.sql)) gồm `email_dispatch_intents` (kiểm MAC `payload_mac_version`/`payload_mac_key_id`/`payload_mac`, không lưu `payload_sha256` hay OTP thô), `email_delivery_attempts` và `email_webhook_events`; không chia sẻ ORM hoặc đọc SQL của service khác.
+- Triển khai worker Claim Check + lease reaper ([`src/application/claim-check-email.worker.ts`](src/application/claim-check-email.worker.ts), [`src/application/stale-lease-reaper.worker.ts`](src/application/stale-lease-reaper.worker.ts)), cấu hình [`src/config/env.ts`](src/config/env.ts) và adapter gửi mail [`src/infrastructure/resend-mailer.ts`](src/infrastructure/resend-mailer.ts) + đối soát Svix webhook `email.failed` ([`src/presentation/http/resend-webhook.controller.ts`](src/presentation/http/resend-webhook.controller.ts), [`src/application/webhook-reconciliation.usecase.ts`](src/application/webhook-reconciliation.usecase.ts)).
+- Không phát hành/xác minh OTP, mã khôi phục hoặc mã nghiệp vụ.
 
-## Công nghệ đã chọn
+## Công nghệ và kiểm thử
 
-Resend cho email giao dịch theo [ADR-0018](../../docs/06-decisions/0018-resend-for-transactional-email.md).
-Notification sở hữu tích hợp provider, không chuyển trách nhiệm phát hành/xác minh mã khỏi Identity/Core.
-Chưa chọn framework/ORM, SDK, gói/domain, cấu hình webhook hoặc gửi thư thật.
+- Đã cài Drizzle ORM (`0.45.4`), `pg`, `zod` và adapter HTTP `Resend` theo [ADR-0018](../../docs/06-decisions/0018-resend-for-transactional-email.md); còn mở xác minh gửi Resend thực tế, domain/quota, luồng Kafka/Debezium `prd` và các mẫu thông báo ngoài `A-05` (như `A-02`).
+- Chạy kiểm thử tích hợp Testcontainers & unit (`npm run test:notification`, `npm run typecheck --workspace=@platform/notification-service`).
 
 ## Ranh giới tích hợp
 

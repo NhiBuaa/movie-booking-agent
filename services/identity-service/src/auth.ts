@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   AuthErrorCode,
   parseLoginEmailRequestInput,
@@ -73,6 +74,14 @@ function isNativeClientRequest(req: Request): boolean {
   const webOrigin = req.headers.get('origin');
   return Boolean(nativeHeader && !webOrigin);
 }
+
+interface LoginCredentialSnapshot {
+  userId: string;
+  sessionEpoch: number;
+  passwordHash: string;
+}
+
+const loginSnapshotStore = new AsyncLocalStorage<LoginCredentialSnapshot>();
 
 export function createIdentityAuthService(options: CreateIdentityAuthServiceOptions) {
   const { config, pool, logSink, limiter, customRoutes } = options;
@@ -178,23 +187,62 @@ export function createIdentityAuthService(options: CreateIdentityAuthServiceOpti
           before: async (session, ctx) => {
             const currentNow = now();
             const userId = session.userId;
+            const snap = loginSnapshotStore.getStore();
 
-            const accountResult = await pool.query<{
+            const txClient = await pool.connect();
+            let row: {
               status: string;
+              session_epoch: number;
+              password_hash: string | null;
               password_compromised_at: Date | null;
-            }>(
-              `SELECT u."status", a."password_compromised_at"
-              FROM "users" u
-              INNER JOIN "accounts" a ON a."user_id" = u."id"
-              WHERE u."id" = $1
-                AND a."provider_id" = 'credential'
-                AND a."account_id" = u."id"::text
-              LIMIT 1`,
-              [userId]
-            );
+            } | undefined;
+            try {
+              await txClient.query('BEGIN');
+              const uRes = await txClient.query<{ status: string; session_epoch: number }>(
+                `SELECT "status", "session_epoch" FROM "users" WHERE "id" = $1::uuid FOR SHARE`,
+                [userId]
+              );
+              const u = uRes.rows[0];
+              if (u) {
+                const aRes = await txClient.query<{
+                  password_hash: string | null;
+                  password_compromised_at: Date | null;
+                }>(
+                  `SELECT "password_hash", "password_compromised_at"
+                   FROM "accounts"
+                   WHERE "user_id" = $1::uuid
+                     AND "provider_id" = 'credential'
+                     AND "account_id" = $1::text
+                   LIMIT 1
+                   FOR SHARE`,
+                  [userId]
+                );
+                const a = aRes.rows[0];
+                if (a) {
+                  row = {
+                    status: u.status,
+                    session_epoch: u.session_epoch,
+                    password_hash: a.password_hash,
+                    password_compromised_at: a.password_compromised_at,
+                  };
+                }
+              }
+              await txClient.query('COMMIT');
+            } catch (err) {
+              await txClient.query('ROLLBACK').catch(() => undefined);
+              throw err;
+            } finally {
+              txClient.release();
+            }
 
-            const row = accountResult.rows[0];
-            if (!row || !isUsableAccountStatus(row.status) || row.password_compromised_at !== null) {
+            if (
+              !row ||
+              !isUsableAccountStatus(row.status) ||
+              row.password_compromised_at !== null ||
+              (snap &&
+                snap.userId === userId &&
+                (row.session_epoch !== snap.sessionEpoch || row.password_hash !== snap.passwordHash))
+            ) {
               return false;
             }
 
@@ -263,6 +311,7 @@ export function createIdentityAuthService(options: CreateIdentityAuthServiceOpti
       }
     }
 
+    let snapshot: LoginCredentialSnapshot | undefined;
     const executeVerifyAndLogin = async (): Promise<Response> => {
       // Pre-probe DB availability explicitly so DB outage cleanly maps to 503 rather than swallowed 401
       await pool.query('SELECT 1');
@@ -273,6 +322,30 @@ export function createIdentityAuthService(options: CreateIdentityAuthServiceOpti
         await hashForTimingEqualization(params.password);
         throw new RejectedCredentialError();
       }
+
+      const preSnap = await pool.query<{
+        id: string;
+        session_epoch: number;
+        password_hash: string | null;
+      }>(
+        `SELECT u."id", u."session_epoch", a."password_hash"
+         FROM "users" u
+         INNER JOIN "accounts" a ON a."user_id" = u."id"
+         WHERE u."email" = $1
+           AND a."provider_id" = 'credential'
+           AND a."account_id" = u."id"::text
+         LIMIT 1`,
+        [resolvedEmail]
+      );
+      const snapRow = preSnap.rows[0];
+      snapshot =
+        snapRow && snapRow.password_hash
+          ? {
+              userId: snapRow.id,
+              sessionEpoch: snapRow.session_epoch,
+              passwordHash: snapRow.password_hash,
+            }
+          : undefined;
 
       const forwardedHeaders = new Headers();
       forwardedHeaders.set('content-type', 'application/json');
@@ -291,7 +364,9 @@ export function createIdentityAuthService(options: CreateIdentityAuthServiceOpti
         }),
       });
 
-      return await auth.handler(authReq);
+      return snapshot
+        ? await loginSnapshotStore.run(snapshot, () => auth.handler(authReq))
+        : await auth.handler(authReq);
     };
 
     let authRes: Response;
@@ -375,6 +450,50 @@ export function createIdentityAuthService(options: CreateIdentityAuthServiceOpti
         { code: AuthErrorCode.INVALID_CREDENTIALS, message: INVALID_CREDENTIALS_PUBLIC_MESSAGE },
         401
       );
+    }
+
+    // T024 post-insert FOR SHARE check closing race window between session.create.before and INSERT INTO sessions
+    if (snapshot) {
+      const checkClient = await pool.connect();
+      let postRaceDetected = false;
+      try {
+        await checkClient.query('BEGIN');
+        const postUser = await checkClient.query<{ status: string; session_epoch: number }>(
+          `SELECT "status", "session_epoch" FROM "users" WHERE "id" = $1::uuid FOR SHARE`,
+          [snapshot.userId]
+        );
+        const postAcc = await checkClient.query<{ password_hash: string | null; password_compromised_at: Date | null }>(
+          `SELECT "password_hash", "password_compromised_at" FROM "accounts" WHERE "user_id" = $1::uuid AND "provider_id" = 'credential' FOR SHARE`,
+          [snapshot.userId]
+        );
+        const pu = postUser.rows[0];
+        const pa = postAcc.rows[0];
+        if (
+          !pu ||
+          !pa ||
+          !isUsableAccountStatus(pu.status) ||
+          pu.session_epoch !== snapshot.sessionEpoch ||
+          pa.password_hash !== snapshot.passwordHash ||
+          pa.password_compromised_at !== null
+        ) {
+          postRaceDetected = true;
+          await checkClient.query(`DELETE FROM "sessions" WHERE "token" = $1::text`, [sessionToken]);
+        }
+        await checkClient.query('COMMIT');
+      } catch (err) {
+        await checkClient.query('ROLLBACK').catch(() => undefined);
+        throw err;
+      } finally {
+        checkClient.release();
+      }
+
+      if (postRaceDetected) {
+        ctx.logStep('sign_in_epoch_race_rejected', performance.now() - started, AuthErrorCode.INVALID_CREDENTIALS, 'rejected');
+        return jsonResponse(
+          { code: AuthErrorCode.INVALID_CREDENTIALS, message: INVALID_CREDENTIALS_PUBLIC_MESSAGE },
+          401
+        );
+      }
     }
 
     if (limiter) {

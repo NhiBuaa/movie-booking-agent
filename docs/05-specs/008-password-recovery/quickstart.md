@@ -2,10 +2,10 @@
 
 **Feature**: `008-password-recovery`  
 **Date**: 2026-11-30  
-**Status**: Phase 1 Design (đồng bộ **`spec v0.4.0` + vá `v0.4.1`** `R1–R11` & `Low` — chưa triển khai runtime hoặc chạy kiểm thử tích hợp)  
+**Status**: Phase 1 Design + Wave 1 Verified (đồng bộ **`spec v0.4.0` + vá `v0.4.1`** `R1–R11` & `Low` — **Wave 1 `T001`–`T017`, `T019`–`T044` đã triển khai và chạy test cục bộ trên nhánh `chore/sakuga-motion-alignment`**; còn mở `T018` Figma `S31`, `T045`–`T046` Gate 1 bị chặn bởi `R5`, và `T047`–`T054` Wave 2 Mobile / `k6` CLI / gửi Resend live)  
 **Authority**: Kế thừa [spec.md](spec.md) `v0.4.0`, [plan.md](plan.md), [data-model.md](data-model.md), [contracts/](contracts/endpoints.md) và [research.md](research.md).
 
-> **Minh bạch hiện trạng (`R1`, `R5`, `R11`, `Low`)**: Bộ kiểm dưới đây thiết kế cho giai đoạn kiểm chứng sau khi `tasks.md v0.4.1` và các cổng còn mở (`H1`, `R7` `24h`, `Bảng A v0.4.1`, `Q4`) được chốt và cấp quyền triển khai. **Trong worktree tài liệu hiện tại**: các bước chạy ngay gồm script Kit CI (`.github/workflows/ci.yml`), `.specify/scripts/powershell/setup-plan.ps1`, `tsc --noEmit` kiểm kiểu `contracts/password-recovery.contract.ts`, chạy fixture TypeScript (`Node --experimental-strip-types` + Zod v4) và kiểm xuất Draft-07 JSON Schema / Python; còn benchmark `Argon2id p=4 vs p=1` (`T001` chạy trong `services/identity-service` và ghi kết quả vào báo cáo qualification PR / Gate 1), `npm test`, `node:http` Testcontainers, Core handlers (`R5` dependency), Mobile Gateway (`R11` dependency), Playwright, `k6` và Expo là **kịch bản thiết kế** chờ cấp quyền triển khai.
+> **Minh bạch hiện trạng (`R1`, `R5`, `R11`, `Low`)**: Tính đến sau Wave 1 trên nhánh `chore/sakuga-motion-alignment`: đã triển khai và chạy cục bộ `T001`–`T017`, `T019`–`T044` (Contracts + Python `pytest`, `node:http` Identity Testcontainers, Notification Claim Check/Svix Testcontainers, Cinema Core revocation sync/races, `edge-signer`, Customer Web Vitest/Playwright a11y & security + deadlock chaos). **Còn mở/chưa kiểm chứng thực tế:** `T018` (Figma `S31` tạm miễn Gate 1), **3 handler đặt vé thật của Cinema Core (`R5`) để đóng `T045`–`T046` Gate 1**, **Wave 2 Customer Mobile (`T047`–`T054`, chặn bởi Gate 1 + `Mobile API Gateway` `R11`)**, gửi email **Resend API live**, chạy CLI `k6` cho `scripts/perf/recovery-timing-equivalence.k6.js` và đọc màn hình thủ công Narrator/VoiceOver/TalkBack. (Mục hướng dẫn bên dưới giữ nguyên tham chiếu thiết kế Kịch bản 1–8.)
 
 ---
 

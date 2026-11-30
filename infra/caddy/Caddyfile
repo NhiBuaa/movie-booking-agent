@@ -1,4 +1,18 @@
+{
+	servers {
+		trusted_proxies_strict
+	}
+}
+
 {$SITE_ADDRESS:localhost} {
 	encode gzip
-	reverse_proxy customer-web:3000
+
+	@blockedResetPaths {
+		path /auth/forgot-password/reset* /api/auth/reset-password* /api/auth/forget-password* /api/auth/request-password-reset* /api/auth/sign-up*
+	}
+	respond @blockedResetPaths 404
+
+	reverse_proxy customer-web:3000 {
+		header_up X-Caddy-Verified-Client-IP {remote_host}
+	}
 }
