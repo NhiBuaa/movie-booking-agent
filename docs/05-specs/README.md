@@ -56,6 +56,7 @@ Template spec/checklist của dự án yêu cầu nguồn sở hữu, mã/phiên
 | Data design | [Đặc tả thiết kế dữ liệu 7 service](005-data-design/spec.md), bản đã qua review độc lập và chờ nghiệm thu | [Kế hoạch thiết kế tài liệu](005-data-design/plan.md) |
 | Customer login — Web và Mobile (A-03) | [Spec chung](006-customer-login/spec.md), [nguồn đối chiếu](006-customer-login/sources.md) | [Plan](006-customer-login/plan.md), [phân rã tasks](006-customer-login/tasks.md); không cấp quyền triển khai |
 | Customer registration — Web và Mobile (A-01) | [Spec chung](007-customer-registration/spec.md), [nguồn đối chiếu](007-customer-registration/sources.md) | [Plan](007-customer-registration/plan.md), [phân rã tasks](007-customer-registration/tasks.md); không cấp quyền triển khai |
+| Customer password recovery — Web và Mobile (A-05) | [Spec chung](008-password-recovery/spec.md), [nguồn đối chiếu](008-password-recovery/sources.md) | [Plan](008-password-recovery/plan.md), [phân rã tasks](008-password-recovery/tasks.md); không cấp quyền triển khai |
 
 Before running Spec Kit for a feature, set its directory explicitly from the repository root. For example:
 
