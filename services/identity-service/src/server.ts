@@ -11,6 +11,7 @@ import {
   matchAllowedRoute,
   PayloadTooLargeError,
   readBoundedBody,
+  resolveRegistrationClientIp,
   writeAuthErrorResponse,
   type AllowedRouteId,
   type AuthLogSink,
@@ -29,6 +30,7 @@ export type IdentityRouteHandler = (ctx: IdentityRouteContext) => Promise<Respon
 export interface IdentityServerHandlers {
   signInIdentifier?: IdentityRouteHandler;
   signInEmail?: IdentityRouteHandler;
+  registerV1?: IdentityRouteHandler;
   getSession?: IdentityRouteHandler;
   sessionTouch?: IdentityRouteHandler;
   logoutCurrent?: IdentityRouteHandler;
@@ -182,6 +184,7 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
     const handlerMap: Record<Exclude<AllowedRouteId, 'health'>, IdentityRouteHandler | undefined> = {
       sign_in_identifier: handlers.signInIdentifier,
       sign_in_email: handlers.signInEmail,
+      register_v1: handlers.registerV1,
       get_session: handlers.getSession,
       session_touch: handlers.sessionTouch,
       logout_current: handlers.logoutCurrent,
@@ -200,6 +203,32 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
       return;
     }
 
+    let resolvedClientIp = extractClientIp(req, config);
+    if (routeId === 'register_v1') {
+      const ipResolution = resolveRegistrationClientIp(req, config);
+      if (!ipResolution.ok) {
+        logger.record({
+          component: 'http-boundary',
+          step: 'ip_forwarding',
+          durationMs: performance.now() - startedAt,
+          code: ipResolution.code,
+          outcome: 'rejected',
+        });
+        applyAuthSecurityHeaders(res, csrf.allowedCorsOrigin);
+        res.statusCode = ipResolution.status;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(
+          JSON.stringify({
+            success: false,
+            code: ipResolution.code,
+            message: ipResolution.message,
+          })
+        );
+        return;
+      }
+      resolvedClientIp = ipResolution.clientIp;
+    }
+
     try {
       const webRequest = new Request(requestUrl.toString(), {
         method,
@@ -210,7 +239,7 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
       const response = await targetHandler({
         request: webRequest,
         bodyBuffer,
-        clientIp: extractClientIp(req, config),
+        clientIp: resolvedClientIp,
         config,
         logStep: (step, durationMs, code, outcome) => {
           logger.record({ component: 'identity-service', step, durationMs, code, outcome });

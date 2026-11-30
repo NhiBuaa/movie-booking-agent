@@ -7,8 +7,8 @@
 - Cinema Identity Service Internal Endpoints:
   + `GET /api/v1/internal/users/:id` (dành cho đề xuất On-demand Core Provisioning tại use case B-02)
   + `GET /api/v1/internal/users/reconciliation` (dành cho Cinema Core Reconciliation Audit Job)
-**Consumer**: `apps/customer-web` (BFF & client form) và `apps/customer-mobile` (Expo / React Native)  
-**Provider**: `services/identity-service` (Fastify + Better Auth core engine & Drizzle ORM)
+**Consumer**: `apps/customer-web` ([`register-bff.ts`](../../../../apps/customer-web/src/server/register-bff.ts) & [`RegisterView.tsx`](../../../../apps/customer-web/src/features/auth/components/RegisterView.tsx)) và `apps/customer-mobile` (chưa triển khai)  
+**Provider**: `services/identity-service` (`node:http` [`server.ts`](../../../../services/identity-service/src/server.ts) + [`register-customer.ts`](../../../../services/identity-service/src/routes/register-customer.ts) với Better Auth `1.7.26` & Drizzle ORM; phần internal `/api/v1/internal/users/*` thuộc Giai đoạn 2 chưa triển khai)
 
 ---
 

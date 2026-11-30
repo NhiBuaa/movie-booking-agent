@@ -4,11 +4,39 @@ import {
   ApiLogoutResponseSchema,
   ApiNullableAuthSnapshotResponseSchema,
   AuthErrorCode,
+  CustomerRegistrationErrorCode,
+  RegisterClientErrorResponseSchema,
+  RegisterResponseSchema,
+  RegisterSystemErrorResponseSchema,
   type AuthSnapshot,
+  type CustomerRegisterRequest,
   type LoginEmailRequest,
   type LoginIdentifierRequest,
   type LogoutCurrentResult,
+  type RegisterResponse,
 } from '@platform/contracts';
+
+export class RegistrationClientError extends Error {
+  readonly code: string;
+  readonly status: number;
+  readonly fieldErrors?: Record<string, string>;
+  readonly retryAfterSeconds?: number;
+
+  constructor(
+    code: string,
+    message: string,
+    status: number,
+    fieldErrors?: Record<string, string>,
+    retryAfterSeconds?: number
+  ) {
+    super(message);
+    this.name = 'RegistrationClientError';
+    this.code = code;
+    this.status = status;
+    this.fieldErrors = fieldErrors;
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
 
 export class AuthClientError extends Error {
   code: AuthErrorCode;
@@ -239,5 +267,92 @@ export const authClient = {
       );
     }
     return parsed.data.data;
+  },
+
+  async registerCustomer(
+    input: CustomerRegisterRequest,
+    options: AuthClientRequestOptions = {}
+  ): Promise<RegisterResponse> {
+    const fetchImpl = options.fetchImpl ?? fetch;
+    let res: Response;
+    try {
+      res = await fetchImpl('/api/auth/register', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+        signal: options.signal,
+      });
+    } catch {
+      throw new RegistrationClientError(
+        CustomerRegistrationErrorCode.SERVICE_UNAVAILABLE,
+        'Không thể kết nối tới máy chủ để đăng ký. Vui lòng kiểm tra mạng và thử lại.',
+        503
+      );
+    }
+
+    const retryHeader = res.headers.get('retry-after');
+    const retryAfterSeconds = retryHeader ? Number.parseInt(retryHeader, 10) : undefined;
+    const parsedRetry =
+      retryAfterSeconds !== undefined && Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+        ? retryAfterSeconds
+        : undefined;
+
+    let rawJson: unknown;
+    try {
+      rawJson = await res.json();
+    } catch {
+      throw new RegistrationClientError(
+        CustomerRegistrationErrorCode.SERVICE_UNAVAILABLE,
+        'Phản hồi từ dịch vụ đăng ký không hợp lệ.',
+        res.status || 503,
+        undefined,
+        parsedRetry
+      );
+    }
+
+    if (!res.ok) {
+      const clientParsed = RegisterClientErrorResponseSchema.safeParse(rawJson);
+      if (clientParsed.success) {
+        throw new RegistrationClientError(
+          clientParsed.data.code,
+          clientParsed.data.message,
+          res.status,
+          clientParsed.data.fieldErrors,
+          parsedRetry
+        );
+      }
+
+      const systemParsed = RegisterSystemErrorResponseSchema.safeParse(rawJson);
+      if (systemParsed.success) {
+        throw new RegistrationClientError(
+          systemParsed.data.code,
+          systemParsed.data.message,
+          res.status,
+          undefined,
+          parsedRetry
+        );
+      }
+
+      throw new RegistrationClientError(
+        CustomerRegistrationErrorCode.SERVICE_UNAVAILABLE,
+        'Dịch vụ đăng ký tạm thời không phản hồi.',
+        res.status || 503,
+        undefined,
+        parsedRetry
+      );
+    }
+
+    const parsed = RegisterResponseSchema.safeParse(rawJson);
+    if (!parsed.success) {
+      throw new RegistrationClientError(
+        CustomerRegistrationErrorCode.INTERNAL_ERROR,
+        'Dữ liệu xác nhận đăng ký không hợp lệ.',
+        500
+      );
+    }
+
+    return parsed.data;
   },
 };
