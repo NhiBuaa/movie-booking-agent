@@ -50,6 +50,7 @@ commit `07e1b2f9adfa222ddd2dbc7340ac891f6b479313`.
 | **S01 — Tìm kiếm và đặt vé nhanh** | Nút xóa truy vấn và các nút mở bộ chọn dùng **Button – Secondary**. Trường nhập giữ phản hồi focus. **Tìm phim**, **Đặt ngay**, **Đặt vé ngay** và các liên kết mở trang khác trong nội dung Home dùng hành vi điều hướng trực tiếp vì hiệu ứng tại nút sẽ bị cắt khi rời trang. |
 | **S01 — Lưu voucher** | Dùng **Button – Secondary** khi người dùng nhấn **Lưu voucher**. Trạng thái lưu do luồng xử lý hiện có quyết định. Dấu xác nhận bằng hiệu ứng chỉ được dùng sau khi hệ thống xác nhận lưu thành công. |
 | **S01 — Hero và cuộn trang** | Giữ chuyển động mở màn và hé lộ khi cuộn đã duyệt. **Xem trailer** áp dụng mẫu nút khi có trình phát thật. |
+| **S31 — Đăng nhập (`/auth/login`) và chuyển tab Đăng nhập / Đăng ký** | Thanh chuyển tab **Đăng nhập / Đăng ký tài khoản** dùng **Tabs** trong layout dùng chung giữa `/auth/login` và `/auth/register` để hiệu ứng không bị cắt khi chuyển route; điều hướng diễn ra ngay. Nút **Tiếp tục với Google**, **Tiếp tục với Apple** và nút hiện/ẩn mật khẩu dùng **Button – Secondary**. Hộp kiểm **Ghi nhớ đăng nhập trên thiết bị này** dùng **Checkbox** khi nhấp hoặc chạm. Ô nhập liệu, nút gửi biểu mẫu **Đăng Nhập Vào CinoraAgent** và các liên kết rời trang không gắn hiệu ứng Sakuga. |
 
 Phản hồi Sakuga ở đợt tích hợp này dành cho nhấp và chạm. Điều hướng bằng bàn phím và chế độ giảm
 chuyển động vẫn thực hiện tác vụ tức thì và giữ chỉ báo focus.
@@ -67,8 +68,8 @@ chuyển động vẫn thực hiện tác vụ tức thì và giữ chỉ báo f
   bộ token chung cho màu sắc.
 - Sakuga VFX cung cấp các mẫu phản hồi cho điều khiển Web. Khả năng áp dụng vào các chuyển cảnh như
   hé lộ tiêu đề, hé lộ khi cuộn và đổi nền header cần được đối chiếu theo từng mẫu.
-- Phạm vi tích hợp đầu tiên gồm S01 và header Customer Web. Các bề mặt khác tiếp tục dùng chuyển động
-  đã duyệt cho đến khi có mẫu phù hợp.
+- Phạm vi tích hợp đã triển khai gồm S01, header Customer Web và bề mặt đăng nhập S31 cùng thanh chuyển tab
+  `/auth/login` ↔ `/auth/register`. Các bề mặt khác tiếp tục dùng chuyển động đã duyệt cho đến khi có mẫu phù hợp.
 - Customer Web tích hợp các mẫu đã chọn từ mã nguồn cùng thông báo MIT. Thêm gói hoặc áp dụng mẫu
   cho bề mặt khác tiếp tục theo chuẩn chuyển động và phạm vi đã duyệt.
 

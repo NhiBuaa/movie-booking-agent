@@ -397,6 +397,8 @@
 
 /* Segmented Switcher (44px) */
 .segmentedSwitcher {
+  position: relative;
+  isolation: isolate;
   width: 100%;
   height: 44px;
   background-color: #161616;
@@ -410,6 +412,7 @@
 }
 
 .switcherTab {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -422,6 +425,62 @@
   border-radius: var(--radius-sharp);
   transition: color var(--transition-fast), background-color var(--transition-fast), border-color var(--transition-fast);
   cursor: pointer;
+}
+
+.switcherTab span {
+  position: relative;
+  z-index: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .switcherTab span {
+    transition: transform 180ms cubic-bezier(0.3, 1.6, 0.5, 1);
+  }
+}
+
+.sakugaIndicator,
+.sakugaCanvas {
+  position: absolute;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.sakugaIndicator {
+  inset-block: 3px;
+  inset-inline-start: 0;
+  z-index: 0;
+  background: var(--color-rosso-corsa);
+  border-radius: var(--radius-sharp);
+  transform-origin: left center;
+}
+
+.sakugaCanvas {
+  inset-block-start: -48px;
+  z-index: 2;
+  display: none;
+}
+
+.segmentedSwitcher[data-sakuga-playing] .sakugaCanvas {
+  display: block;
+}
+
+.segmentedSwitcher[data-sakuga-playing] .sakugaIndicator,
+.segmentedSwitcher[data-sakuga-playing] .sakugaCanvas {
+  visibility: visible;
+}
+
+.segmentedSwitcher[data-sakuga-playing] .switcherTab {
+  background: transparent;
+  transition: none;
+}
+
+.segmentedSwitcher[data-sakuga-playing] .switcherTab[aria-current='page'] {
+  border-color: transparent;
+}
+
+.segmentedSwitcher[data-sakuga-playing] .switcherTab[aria-current='page'] span {
+  color: var(--color-bianco-ferrari);
+  transform: translateY(-5px);
 }
 
 .switcherTab:hover {
@@ -470,7 +529,7 @@
   background-color: #242424;
 }
 
-.socialBtn:active {
+.socialBtn:not([data-sakuga-pressing]):active {
   transform: var(--active-press-scale);
 }
 
@@ -571,9 +630,18 @@
   background-color: #0d0d0d;
 }
 
-.eyeBtn {
+.eyeBtnSlot {
   position: absolute;
   right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.eyeBtn {
+  position: relative;
   min-width: 44px;
   min-height: 44px;
   background: none;
@@ -648,16 +716,91 @@
 .checkboxLabel {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+  min-height: 44px;
   cursor: pointer;
   user-select: none;
 }
 
-.checkbox {
-  width: 16px;
-  height: 16px;
-  accent-color: var(--color-rosso-corsa);
+.checkboxControlWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.sakugaCheckboxInput {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
   cursor: pointer;
+  z-index: 1;
+}
+
+.sakugaCheckboxBox {
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid var(--color-piombo);
+  border-radius: var(--radius-sharp);
+  background-color: #161616;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+  will-change: transform;
+}
+
+.sakugaCheckboxBox svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: var(--color-bianco-ferrari);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 30;
+  stroke-dashoffset: 30;
+  transition: stroke-dashoffset 240ms cubic-bezier(0.2, 0.9, 0.3, 1) 80ms;
+}
+
+.sakugaCheckboxInput:checked + .sakugaCheckboxBox {
+  border-color: var(--color-rosso-corsa);
+  background-color: var(--color-rosso-corsa);
+}
+
+.sakugaCheckboxInput:checked + .sakugaCheckboxBox svg {
+  stroke-dashoffset: 0;
+}
+
+.checkboxLabel:hover .sakugaCheckboxInput:not(:checked) + .sakugaCheckboxBox {
+  border-color: var(--color-bianco-ferrari);
+}
+
+.sakugaCheckboxCanvas {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  z-index: 90;
+  display: none;
+}
+
+.sakugaCheckboxCanvas[data-playing] {
+  display: block;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sakugaCheckboxBox,
+  .sakugaCheckboxBox svg {
+    transition: none;
+    will-change: auto;
+  }
 }
 
 .forgotLink {
@@ -1146,7 +1289,7 @@
 .socialBtn:focus-visible,
 .inputField:focus-visible,
 .eyeBtn:focus-visible,
-.checkbox:focus-visible,
+.sakugaCheckboxInput:focus-visible + .sakugaCheckboxBox,
 .submitBtn:focus-visible,
 .guestBtn:focus-visible,
 .forgotLink:focus-visible,
