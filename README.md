@@ -68,45 +68,38 @@ Open `http://localhost:3000`. The development stack publishes database and Redis
 | Password recovery | In development | Specification and draft plan. The current screen indicates that recovery is unavailable. |
 | Email verification, live transactions, and other apps | Planned | Email delivery, independent Cinema Core and Agent runtimes, Customer Mobile, Organizer Web, and Organizer Mobile. |
 
+**In the code today.** Identity writes the customer account, role assignment, and `CUSTOMER_REGISTERED` outbox event in one PostgreSQL transaction. Protected booking routes verify the customer’s session and ownership on the server. [Registration implementation](services/identity-service/src/routes/register-customer.ts) · [BFF specification](docs/05-specs/002-web-bff-routes/spec.md)
+
 See [current context](CONTEXT.md) and the [password recovery specification](docs/05-specs/008-password-recovery/spec.md) for details.
 
 ## System Architecture
 
-### Current Architecture
-
-```mermaid
-flowchart TD
-    Browser["Customer Web"]
-    Browser --> BFF["Next.js Route Handlers"]
-    Browser -.-> Chat["Buaa · Client-side demo"]
-    BFF --> Identity["Identity Service"]
-    BFF -.-> Adapters["Fixtures and in-memory adapters"]
-    Identity --> Postgres[("PostgreSQL")]
-    Identity --> Redis[("Redis")]
-```
-
-The Next.js backend for frontend (BFF) validates sessions server-side before customer-owned booking operations. Identity persists account and session data in PostgreSQL and uses Redis for rate limiting. Booking state is held in Web process memory.
-
 ### Target Architecture
 
+The target connects four apps to seven business services. Cinema Core owns seat availability, pricing, holds, payment confirmation, and ticket issuance. Access to each service depends on the app and the caller’s permissions. [Target service design](docs/05-specs/004-service-decomposition/spec.md)
+
 ```mermaid
 flowchart TD
-    Apps["Customer Web / Mobile · Organizer Web / Mobile"]
-    Apps --> Core["Cinema Core"]
-    Apps --> Agent["Agent"]
-    Apps --> Identity["Identity & Access"]
-    Apps --> Catalog["Catalog"]
-    Apps --> Community["Community"]
-    Apps --> Reporting["Reporting"]
-    Agent -->|"Read / query"| Core
-    Core -.-> Notification["Notification"]
-    Identity -.-> Notification
-    Core -.-> Reporting
+    Apps["Customer and Organizer apps / BFFs"]
+    Apps -->|"Conversation"| Agent["Agent"]
+    Apps -->|"Commands and queries"| Core["Cinema Core"]
+    Apps -->|"Accounts and sessions"| Identity["Identity & Access"]
+    Apps -->|"Film content"| Catalog["Catalog"]
+    Apps -->|"Reviews and favorites"| Community["Community"]
+    Apps -->|"Reports"| Reporting["Reporting"]
+    Agent -->|"Authorized queries"| Core
+    Core -.->|"Booking events"| Notification["Notification"]
+    Identity -->|"Account email requests"| Notification
+    Core -.->|"Operational data"| Reporting
 ```
 
-The target has four apps and seven business services. Cinema Core owns transactions. The Agent queries and proposes actions, and the app or BFF submits customer-confirmed commands under that customer’s identity. The diagram highlights selected links between services. [Target service design](docs/05-specs/004-service-decomposition/spec.md)
+**Booking through Buaa AI (target flow)**
 
-**Engineering focus.** Current code covers atomic registration with a transactional outbox, account rate limiting, and server-verified ownership on protected BFF routes. The target design covers seat-hold TTLs, payment reconciliation, and verifiable ticket issuance. [Registration spec](docs/05-specs/007-customer-registration/spec.md) · [BFF spec](docs/05-specs/002-web-bff-routes/spec.md) · [Transaction boundaries](docs/05-specs/004-service-decomposition/spec.md#5-luồng-kiến-trúc-quan-trọng)
+1. Buaa AI queries Cinema Core within the caller’s permissions and proposes a booking.
+2. The customer confirms the proposal. The app or its backend for frontend (BFF) submits the booking command under the customer’s identity with an operation ID.
+3. Cinema Core checks permissions and booking conditions and returns the authoritative result. The app or BFF verifies the response before showing the outcome or passing it back to Buaa AI.
+
+The target design covers time-limited seat holds, payment reconciliation, and verifiable ticket issuance. [Architecture flows and transaction boundaries](docs/05-specs/004-service-decomposition/spec.md#5-luồng-kiến-trúc-quan-trọng)
 
 ## Technology Stack
 

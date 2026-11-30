@@ -68,45 +68,38 @@ Mở `http://localhost:3000`. Bộ dịch vụ phát triển mở các cổng c�
 | Khôi phục mật khẩu | Đang phát triển | Đã có đặc tả và kế hoạch dự thảo. Màn hình hiện thông báo khôi phục chưa khả dụng. |
 | Xác minh email, giao dịch thật và các ứng dụng khác | Dự kiến | Gửi email, runtime độc lập cho Cinema Core và Agent, Customer Mobile, Organizer Web và Organizer Mobile. |
 
+**Ví dụ trong mã hiện tại.** Identity ghi tài khoản khách hàng, quyền được gán và sự kiện `CUSTOMER_REGISTERED` vào outbox trong cùng một giao dịch PostgreSQL. Các route đặt vé được bảo vệ xác minh phiên và quyền sở hữu của khách hàng phía máy chủ. [Mã đăng ký](services/identity-service/src/routes/register-customer.ts) · [Đặc tả BFF](docs/05-specs/002-web-bff-routes/spec.md)
+
 Xem [hiện trạng dự án](CONTEXT.md) và [đặc tả khôi phục mật khẩu](docs/05-specs/008-password-recovery/spec.md) để biết chi tiết.
 
 ## Kiến trúc hệ thống
 
-### Kiến trúc hiện tại
-
-```mermaid
-flowchart TD
-    Browser["Customer Web"]
-    Browser --> BFF["Next.js Route Handlers"]
-    Browser -.-> Chat["Buaa · Client-side demo"]
-    BFF --> Identity["Identity Service"]
-    BFF -.-> Adapters["Fixtures and in-memory adapters"]
-    Identity --> Postgres[("PostgreSQL")]
-    Identity --> Redis[("Redis")]
-```
-
-Lớp backend phục vụ frontend (BFF) của Next.js xác minh phiên phía máy chủ trước các thao tác đặt vé thuộc quyền khách hàng. Identity lưu dữ liệu tài khoản và phiên trong PostgreSQL, đồng thời dùng Redis để giới hạn tần suất. Trạng thái đặt vé nằm trong bộ nhớ tiến trình Web.
-
 ### Kiến trúc đích
 
+Kiến trúc đích kết nối bốn ứng dụng với bảy dịch vụ nghiệp vụ. Cinema Core sở hữu trạng thái ghế, giá, giữ chỗ, xác nhận thanh toán và phát hành vé. Quyền truy cập từng dịch vụ phụ thuộc vào ứng dụng và quyền của bên gọi. [Thiết kế dịch vụ đích](docs/05-specs/004-service-decomposition/spec.md)
+
 ```mermaid
 flowchart TD
-    Apps["Customer Web / Mobile · Organizer Web / Mobile"]
-    Apps --> Core["Cinema Core"]
-    Apps --> Agent["Agent"]
-    Apps --> Identity["Identity & Access"]
-    Apps --> Catalog["Catalog"]
-    Apps --> Community["Community"]
-    Apps --> Reporting["Reporting"]
-    Agent -->|"Read / query"| Core
-    Core -.-> Notification["Notification"]
-    Identity -.-> Notification
-    Core -.-> Reporting
+    Apps["Customer and Organizer apps / BFFs"]
+    Apps -->|"Conversation"| Agent["Agent"]
+    Apps -->|"Commands and queries"| Core["Cinema Core"]
+    Apps -->|"Accounts and sessions"| Identity["Identity & Access"]
+    Apps -->|"Film content"| Catalog["Catalog"]
+    Apps -->|"Reviews and favorites"| Community["Community"]
+    Apps -->|"Reports"| Reporting["Reporting"]
+    Agent -->|"Authorized queries"| Core
+    Core -.->|"Booking events"| Notification["Notification"]
+    Identity -->|"Account email requests"| Notification
+    Core -.->|"Operational data"| Reporting
 ```
 
-Kiến trúc đích gồm bốn ứng dụng và bảy dịch vụ nghiệp vụ. Cinema Core sở hữu giao dịch. Agent truy vấn và đề xuất thao tác, còn ứng dụng hoặc BFF gửi lệnh đã được khách xác nhận dưới danh tính của khách đó. Sơ đồ thể hiện một số kết nối chính giữa các dịch vụ. [Thiết kế dịch vụ đích](docs/05-specs/004-service-decomposition/spec.md)
+**Đặt vé qua Buaa AI (luồng đích)**
 
-**Trọng tâm kỹ thuật.** Mã hiện tại xử lý đăng ký nguyên tử với transactional outbox, giới hạn tần suất thao tác tài khoản và xác minh quyền sở hữu phía máy chủ trên các route BFF được bảo vệ. Thiết kế đích quy định thời hạn giữ ghế, đối soát thanh toán và phát hành vé có thể xác minh. [Đặc tả đăng ký](docs/05-specs/007-customer-registration/spec.md) · [Đặc tả BFF](docs/05-specs/002-web-bff-routes/spec.md) · [Ranh giới giao dịch](docs/05-specs/004-service-decomposition/spec.md#5-luồng-kiến-trúc-quan-trọng)
+1. Buaa AI truy vấn Cinema Core theo quyền của bên gọi và đề xuất phương án đặt vé.
+2. Khách hàng xác nhận phương án. Ứng dụng hoặc backend phục vụ frontend (BFF) gửi lệnh đặt vé dưới danh tính khách hàng, kèm mã thao tác.
+3. Cinema Core kiểm tra quyền và điều kiện đặt vé rồi trả kết quả có thẩm quyền. Ứng dụng hoặc BFF xác minh phản hồi trước khi hiển thị kết quả hoặc chuyển lại cho Buaa AI.
+
+Thiết kế đích quy định thời hạn giữ ghế, đối soát thanh toán và phát hành vé có thể xác minh. [Luồng kiến trúc và ranh giới giao dịch](docs/05-specs/004-service-decomposition/spec.md#5-luồng-kiến-trúc-quan-trọng)
 
 ## Công nghệ
 
