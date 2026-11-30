@@ -5,7 +5,7 @@
 **Status**: Accepted — v0.3.3 (bổ sung đăng nhập bằng email hoặc số điện thoại duy nhất và đồng bộ bố cục S31 Figma `598:1160` cho phần Web ngoài Header/Footer theo yêu cầu chủ sản phẩm ngày `2026-11-29`; giữ hành vi lõi, PWD-001…005 và SC của v0.3.2).
 **Approval**: “tôi duyệt bản spec này”, hội thoại A-03 ngày 2026-11-20 (bản nền v0.3.0, SHA256 `FE88A03201D8510F98242CBF174D39927BE5ED72AD069F923FB0026415475D87`); phần delta bổ sung email/số điện thoại và đồng bộ Figma S31 được chủ sản phẩm giao trực tiếp ngày 2026-11-29.
 **Input**: Chuẩn bị một spec A-03 cho Customer Web và Customer Mobile iOS/Android; có cả phiên thường và phiên ghi nhớ. Có thể chia triển khai Web trước, Mobile sau trong plan. Chưa viết code/migration, cài dependency, commit/push/merge/deploy.
-**Implementation Sync (`2026-11-29`)**: Đợt **Customer Web + Identity Service + Docker (`dev`/`prd`)** đã được triển khai và merge lên `main` (`208c2ec0cfd5d7e704c414e5bda62b0e62643790`, PR #12); nhánh bổ sung hiện tại đồng bộ S31 Figma và hỗ trợ đăng nhập bằng email hoặc số điện thoại duy nhất. Đợt **Customer Mobile (`US4`, `T003`, `T035`–`T043`)** và **closeout tổng thể (`T046`–`T048`)** vẫn chưa triển khai; trạng thái Web không thay bằng chứng cho iOS/Android.
+**Implementation Sync (`2026-11-29/30`)**: Đợt **Customer Web + Identity Service + Docker (`dev`/`prd`)** đã được triển khai và merge lên `main` (`208c2ec0cfd5d7e704c414e5bda62b0e62643790`, PR #12), tiếp nối bởi PR #15 (`c62949a`) đồng bộ S31 Figma và hỗ trợ đăng nhập bằng email hoặc số điện thoại duy nhất. Đợt **Customer Mobile (`US4`, `T003`, `T035`–`T043`)** và **closeout tổng thể (`T046`–`T048`)** vẫn chưa triển khai; trạng thái Web không thay bằng chứng cho iOS/Android.
 
 ## Phạm vi và nguồn thẩm quyền
 

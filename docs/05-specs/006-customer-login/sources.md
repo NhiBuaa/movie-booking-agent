@@ -49,9 +49,9 @@ Worktree/hash giúp đọc đúng đầu vào, không là runtime hoặc quyền
 
 ## Hiện trạng code nền lúc lập spec (`2a00779`, trước triển khai)
 
-> **Cập nhật sau PR #12 (`main` `208c2ec0cfd5d7e704c414e5bda62b0e62643790`, 2026-11-29) & đợt bổ sung `feat/customer-login-web` (`2026-11-29`):** Các dòng dưới đây về `LoginView`, `x-user-email`, `packages/contracts` và `services/identity-service` đã được thay thế cho phần Web + Identity. Phần `apps/customer-mobile` vẫn giữ hiện trạng chỉ có tài liệu (`US4` chưa triển khai).
+> **Cập nhật sau PR #12 (`main` `208c2ec0cfd5d7e704c414e5bda62b0e62643790`, 2026-11-29) & PR #15 (`c62949a`):** Các dòng dưới đây về `LoginView`, `x-user-email`, `packages/contracts` và `services/identity-service` đã được thay thế cho phần Web + Identity. Phần `apps/customer-mobile` vẫn giữ hiện trạng chỉ có tài liệu (`US4` chưa triển khai).
 
-| Thành phần đã cập nhật (`208c2ec` + `feat/customer-login-web`) | Hiện trạng hiện hành |
+| Thành phần đã cập nhật (`208c2ec` + `c62949a` PR #15) | Hiện trạng hiện hành |
 |---|---|
 | [`services/identity-service`](../../../services/identity-service/README.md) | Đã triển khai Better Auth `1.7.26`, Drizzle/PostgreSQL (`src/db/schema.ts`, `drizzle/` gồm migration `0002_empty_black_tarantula.sql` tạo unique partial/canonical index cho `users.phone_number`), Redis rate limiter (`src/login-limiter.ts` theo `email:`/`phone:`), `POST /api/auth/sign-in/identifier` + `/sign-in/email`, `@node-rs/argon2`, `session/touch` và `logout-current`, kèm `Dockerfile`. |
 | [`packages/contracts/src/auth/schemas.ts`](../../../packages/contracts/src/auth/schemas.ts) | Đã thêm Zod 4 boundary/snapshot/error schemas A-03 (`LoginIdentifierRequestSchema`, `LoginEmailRequestSchema`, helper chuẩn hóa SĐT Việt Nam); bỏ `userEmail` khỏi `CreateHoldRequest`/`ReleaseHoldRequest`/`CreateOrderRequest`; `types.ts` cũ chỉ giữ tạm cho caller chưa migrate. |
