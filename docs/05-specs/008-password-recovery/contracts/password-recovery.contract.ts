@@ -926,7 +926,7 @@ export function evaluateCoreSyncHealthRecovery(input: {
 }
 
 /**
- * R4 — Chính sách query string trên `node:http` (`services/identity-service/src/server.ts:301-311`):
+ * R4 — Chính sách query string trên `node:http` (`services/identity-service/src/server.ts:128-138`):
  * chỉ duy nhất `GET /api/v1/internal/revocations/since` cho phép tham số query (`afterSeq`, `limit`);
  * mọi tuyến OTP & nội bộ khác giữ nguyên từ chối `400 BAD_REQUEST` khi có query string.
  */

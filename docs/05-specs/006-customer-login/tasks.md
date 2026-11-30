@@ -2,7 +2,7 @@
 
 **Version**: v0.2.0 — 2026-11-20 (đã cập nhật trạng thái Web + Identity sau PR #12 / `208c2ec` ngày 2026-11-29).
 **Sync Status (`2026-11-29`)**:
-- **Đã hoàn tất & hợp nhất vào `main` (`208c2ec0cfd5d7e704c414e5bda62b0e62643790`, PR #12):** Các task đánh dấu `[X]` (`T001`–`T002`, `T004`–`T034`) và phần Web của `T044`–`T045`, kèm bổ sung Dockerfiles/Compose `dev` và `prd`. Đợt bổ sung ngày `2026-11-29` trên nhánh `feat/customer-login-web` cập nhật `users.phone_number` `UNIQUE`, cho phép đăng nhập bằng email hoặc số điện thoại (`sign-in/identifier`), và đồng bộ giao diện Web S31 Figma `598:1160` (giữ Header/Footer chung và giữ placeholder mật khẩu trung tính).
+- **Đã hoàn tất & hợp nhất vào `main` (`208c2ec0cfd5d7e704c414e5bda62b0e62643790`, PR #12 & `c62949a`, PR #15):** Các task đánh dấu `[X]` (`T001`–`T002`, `T004`–`T034`) và phần Web của `T044`–`T045`, kèm bổ sung Dockerfiles/Compose `dev` và `prd`. Đợt bổ sung đã hợp nhất ở PR #15 (`c62949a`) cập nhật `users.phone_number` `UNIQUE`, cho phép đăng nhập bằng email hoặc số điện thoại (`sign-in/identifier`), và đồng bộ giao diện Web S31 Figma `598:1160` (giữ Header/Footer chung và giữ placeholder mật khẩu trung tính).
 - **Còn mở (chưa thực thi, giữ `[ ]`):** `T003` (Figma native), toàn bộ `Phase 6 — US4` (`T035`–`T043` cho Customer Mobile iOS/Android), phần Mobile trong `T044`–`T045`, và bước review độc lập / closeout toàn tính năng (`T046`–`T048`).
 **Input**: [spec v0.3.2](spec.md), [plan v0.3.0](plan.md), [research](research.md), [data model](data-model.md), [HTTP contract](contracts/auth-http.md), [quickstart](quickstart.md), [password policy v0.2.0](../../04-standards/password-policy.md).
 **Authority (mốc lập tasks `2026-11-20`)**: Chủ sản phẩm yêu cầu “phân thành task đi” sau khi được trình plan, sau đó yêu cầu hoàn tất review và đồng ý cách tính thử sai ghi tại plan §4. Bản plan gốc dùng chia việc có SHA256 `CDDDE41F7C675F0E4919FAA3BBB1B9E436AB1133DAB9950E37D6C4ABCC9FDC21` trước bổ sung ghi nhận chuyển bước. Nền code tại thời điểm lập plan là `2a007797ac9ce542d9747aad0f44f3e430eec581`; tại thời điểm đó các task chưa được cấp quyền thực thi.
@@ -149,7 +149,7 @@ phải giữ tiêu chí trên; đổi kiến trúc/policy/acceptance/provider/au
 
 ## Ánh xạ yêu cầu – thiết kế – task – hiện trạng nền (mốc 2026-11-20)
 
-Bảng dưới đây ghi lại sai lệch đối chiếu tại **code nền `2a00779` trước triển khai** (đọc ngày `2026-11-20`). Sau PR #12 (`main` `208c2ec`) và đợt cập nhật `feat/customer-login-web` (`2026-11-29`), toàn bộ sai lệch phía **Identity Service (`services/identity-service`)** và **Customer Web (`apps/customer-web` — `FR-001`–`FR-020`)** đã được xử lý; chỉ các dòng liên quan tới **Customer Mobile (`FR-021`–`FR-024`, `T003`, `T035`–`T043`)** và nghiệm thu tổng thể (`T046`–`T048`) là phần còn lại.
+Bảng dưới đây ghi lại sai lệch đối chiếu tại **code nền `2a00779` trước triển khai** (đọc ngày `2026-11-20`). Sau PR #12 (`main` `208c2ec`) và PR #15 (`c62949a`), toàn bộ sai lệch phía **Identity Service (`services/identity-service`)** và **Customer Web (`apps/customer-web` — `FR-001`–`FR-020`)** đã được xử lý; chỉ các dòng liên quan tới **Customer Mobile (`FR-021`–`FR-024`, `T003`, `T035`–`T043`)** và nghiệm thu tổng thể (`T046`–`T048`) là phần còn lại.
 
 | FR | Thiết kế | Tasks | Hiện trạng / sai lệch cần xử lý |
 |---|---|---|---|

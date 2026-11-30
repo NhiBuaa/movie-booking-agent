@@ -1,4 +1,4 @@
-# HTTP contract — A-03 (đã triển khai phần Web + Identity tại PR #12 / `208c2ec`; Mobile `US4` chờ triển khai)
+# HTTP contract — A-03 (đã triển khai phần Web + Identity tại PR #12 / `208c2ec` & PR #15 / `c62949a`; Mobile `US4` chờ triển khai)
 
 Owner Auth là Identity & Access. Public DTO/schema nguồn ở `packages/contracts/src/auth/schemas.ts`;
 ORM/hash nội bộ không xuất qua contracts. Cơ chế/tham số theo [plan v0.3.0](../plan.md), gồm cách tính thử sai đã được đồng ý; [spec](../spec.md)

@@ -1,4 +1,4 @@
-# Data model — A-03 (đã triển khai phần Web + Identity tại PR #12 / `208c2ec`; Mobile `US4` chờ triển khai)
+# Data model — A-03 (đã triển khai phần Web + Identity tại PR #12 / `208c2ec` & PR #15 / `c62949a`; Mobile `US4` chờ triển khai)
 
 Nguồn hành vi: [spec](spec.md), [chuẩn mật khẩu v0.2.0](../../04-standards/password-policy.md).
 Giá trị phiên/rate/hash theo [plan v0.3.0](plan.md), kế thừa bản đã dùng chia tasks và cách tính thử sai được đồng ý bổ sung. Schema và migration thực tế đã tạo tại [`services/identity-service/src/db/schema.ts`](../../../services/identity-service/src/db/schema.ts) và [`services/identity-service/drizzle/`](../../../services/identity-service/drizzle/).
