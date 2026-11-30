@@ -74,7 +74,7 @@ vẫn là mặc định và dữ liệu/đường lệnh giao dịch thuộc Cor
 
 ## Brand Commitments
 
-Tên nền tảng là Movie Booking Platform; metadata Web hiện dùng CinoraAgent và tên trợ lý Buaa AI.
+Tên thương hiệu của nền tảng là Cinoragent. Trợ lý có tên Buaa AI.
 Kế thừa bản sắc Ferrari Dark Cinema — Cinematic Kinetic Editorial tại [DESIGN.md](../../DESIGN.md) và token dùng chung;
 không tạo bộ nhận diện riêng trong tài liệu này. Tên bản sắc không chứng minh quan hệ với thương hiệu
 bên ngoài hoặc quyền sử dụng tài sản của họ.
@@ -85,9 +85,10 @@ bên ngoài hoặc quyền sử dụng tài sản của họ.
   [cinemas](public/images/cinemas/) và [icons](public/icons/).
 - [CONTEXT.md](../../CONTEXT.md), [đặc tả BFF](../../docs/05-specs/002-web-bff-routes/spec.md),
   [đặc tả A-03](../../docs/05-specs/006-customer-login/spec.md) và
+  [đặc tả A-01](../../docs/05-specs/007-customer-registration/spec.md) và
   [đặc tả A-05 (`008-password-recovery`)](../../docs/05-specs/008-password-recovery/spec.md) phân biệt phần đã xác thực thật với phần còn mô phỏng:
-  đăng nhập, phiên khách hàng Web và (trên nhánh `chore/sakuga-motion-alignment`) khôi phục mật khẩu 3 bước Email OTP (`/auth/forgot-password`, 4 route `/api/auth/forgot-password/*`, `session-cache-fence`, Sakuga `Button – Secondary` cho 2 nút hiện/ẩn mật khẩu Bước 3 theo [ADR-0037](../../docs/06-decisions/0037-sakuga-vfx-for-interface-motion.md)) đã nối tới `services/identity-service` cùng `AuthContext` kiểm tra phía máy chủ,
-  trong khi adapter hold/đơn/thanh toán vẫn dùng bộ nhớ tiến trình và chưa tích hợp 3 handler ghi Core (`R5`), LLM hoặc gửi email Resend live/thanh toán thật. (`main` còn có `007` chưa gộp vào nhánh này.)
+  đăng nhập (`/auth/login`), đăng ký (`/auth/register`, `POST /api/auth/register`), phiên khách hàng Web và khôi phục mật khẩu 3 bước Email OTP (`/auth/forgot-password`, 4 route `/api/auth/forgot-password/*`, `session-cache-fence`, Sakuga `Button – Secondary` cho 2 nút hiện/ẩn mật khẩu Bước 3 theo [ADR-0037](../../docs/06-decisions/0037-sakuga-vfx-for-interface-motion.md)) đã nối tới `services/identity-service` cùng `AuthContext` kiểm tra phía máy chủ,
+  trong khi gửi lại email xác minh (`A-02`), `loyalty_members` phía Core và adapter hold/đơn/thanh toán vẫn chưa kích hoạt runtime hoặc dùng bộ nhớ tiến trình.
 - Màn hình, dữ liệu/ảnh mẫu và hợp đồng không chứng minh đối tác rạp, quyền nội dung,
   lời chứng thực của khách hàng, hiệu năng hay giao dịch thật. Init không tái kiểm chứng runtime.
 

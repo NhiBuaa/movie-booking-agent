@@ -4,7 +4,7 @@ import { getTicketById } from '@/features/tickets/model/ticket-fixtures';
 import { TicketCancelView } from '@/features/tickets/components/TicketCancelView';
 
 export const metadata: Metadata = {
-  title: 'Hủy vé & Hoàn tiền tự động | CinoraAgent',
+  title: 'Hủy vé & Hoàn tiền tự động | CINORAGENT',
   description: 'Yêu cầu hủy vé xem phim và hoàn tiền 100% tự động trước giờ chiếu.',
 };
 

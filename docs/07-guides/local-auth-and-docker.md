@@ -1,14 +1,14 @@
 # Hướng dẫn chạy cục bộ Identity, Customer Web và Docker
 
-Hướng dẫn thao tác chạy, migrate/seed dữ liệu thử và kiểm thử các luồng **đăng nhập (`A-03`)** và **khôi phục mật khẩu (`A-05` / `008` trên nhánh `chore/sakuga-motion-alignment`)** trên checkout hiện hành.
-Lưu ý: stack `dev` ([`docker-compose.dev.yml`](../../docker-compose.dev.yml)) khởi chạy trọn luồng kiểm thử cục bộ cho `A-03` & `008` (PostgreSQL, Redis, `identity-migrate`, `identity-service`, `notification-migrate`, `notification-service`, `identity-dev-outbox-relay`, `dev-mailbox` giả lập Resend tại cổng `8025`, `customer-web` và reverse proxy `edge-signer` tại cổng `3000`); stack `prd` ([`docker-compose.prod.yml`](../../docker-compose.prod.yml)) hiện giữ nguyên cấu hình nền `A-03`, chưa nối Resend live hay Kafka/Debezium thật. Cinema Core (mới có bảng/guard thu hồi phiên, thiếu 3 handler đặt vé thật `R5`), Agent Service và Customer Mobile vẫn chưa có runtime; các route hold/đơn/thanh toán/vé ở `apps/customer-web` vẫn dùng adapter bộ nhớ tiến trình.
+Hướng dẫn thao tác chạy, migrate/seed dữ liệu thử và kiểm thử các luồng **đăng ký (`A-01` / `007`)**, **đăng nhập (`A-03`)** và **khôi phục mật khẩu (`A-05` / `008`)** trên checkout hiện hành.
+Lưu ý: stack `dev` ([`docker-compose.dev.yml`](../../docker-compose.dev.yml)) khởi chạy trọn luồng kiểm thử cục bộ cho `A-01`, `A-03` & `008` (PostgreSQL, Redis, `identity-migrate`, `identity-service`, `notification-migrate`, `notification-service`, `identity-dev-outbox-relay`, `dev-mailbox` giả lập Resend tại cổng `8025` hoặc gửi live khi cấu hình `RESEND_API_KEY`, `customer-web` và reverse proxy `edge-signer` tại cổng `3000`); stack `prd` ([`docker-compose.prod.yml`](../../docker-compose.prod.yml)) hiện giữ nguyên cấu hình nền `A-01`/`A-03`, chưa nối Resend live hay Kafka/Debezium thật. Cinema Core (mới có bảng/guard thu hồi phiên, thiếu 3 handler đặt vé thật `R5`), Agent Service và Customer Mobile vẫn chưa có runtime; các route hold/đơn/thanh toán/vé ở `apps/customer-web` vẫn dùng adapter bộ nhớ tiến trình.
 
 ## 1. Điều kiện tiên quyết
 
 - **Node.js**: `>= 24.19.0 <25` (theo `apps/customer-web/package.json` và `services/identity-service/package.json`).
 - **npm**: `>= 11.0.0`.
 - **Docker Engine / Docker Desktop** với Docker Compose v2 (cần cho PostgreSQL, Redis, stack Docker `dev`/`prd` và bộ integration test dùng Testcontainers).
-- **Line endings trên Windows**: [`.gitattributes`](../../.gitattributes) cố định `LF` cho `services/identity-service/test-data/passwords/*.txt` vì dataset được kiểm SHA-256 theo byte gốc (`FBDA106F...`). Nếu một worktree cũ trên Windows từng checkout trước khi có `.gitattributes`, chạy `git checkout -- services/identity-service/test-data/passwords/common-credentials-fixture.txt`.
+- **Line endings trên Windows**: [`.gitattributes`](../../.gitattributes) cố định `LF` cho cả `services/identity-service/test-data/passwords/*.txt` (`FBDA106F...`) và `services/identity-service/data/blocklist/*.txt` (`E30E15FA...` / `3A6569B7...`) vì các dataset mật khẩu được kiểm SHA-256 theo byte gốc. Nếu một worktree cũ trên Windows từng checkout trước khi có `.gitattributes`, chạy `git checkout -- services/identity-service/test-data/passwords/common-credentials-fixture.txt services/identity-service/data/blocklist/`.
 
 Từ thư mục gốc repository:
 
@@ -18,7 +18,7 @@ npm ci
 
 ## 2. Chạy stack phát triển (`docker-compose.dev.yml`)
 
-Stack `dev` khởi chạy đầy đủ các thành phần phục vụ kiểm thử cục bộ `A-03` và `008-password-recovery`: PostgreSQL 16 (chứa `identity_dev_test` và tự tạo `notification_dev`), Redis 7, `identity-migrate`, `identity-service` (cổng `4010`, bật đủ route `A-03` & `008` OTP/internal VPC), `notification-migrate`, `notification-service` (`ClaimCheckEmailWorker` nội bộ cổng `4020`), `identity-dev-outbox-relay` (chuyển sự kiện `SECURITY_EMAIL_DISPATCH_REQUESTED` từ outbox Identity sang Notification trên môi trường dev), `dev-mailbox` (hộp thư dev hứng Resend HTTP `/emails` tại cổng `8025`), `customer-web` (Next.js nội bộ) và `edge-signer` reverse proxy (lắng nghe cổng `3000`, ký HMAC IP thật trước khi chuyển vào `customer-web`).
+Stack `dev` khởi chạy đầy đủ các thành phần phục vụ kiểm thử cục bộ `A-01` (`007`), `A-03` và `008-password-recovery`: PostgreSQL 16 (chứa `identity_dev_test` và tự tạo `notification_dev`), Redis 7, `identity-migrate`, `identity-service` (cổng `4010`, mount `./services/identity-service/data` + `assets` và bật đủ route `/api/v1/identity/register`, `A-03` & `008` OTP/internal VPC), `notification-migrate`, `notification-service` (`ClaimCheckEmailWorker` nội bộ cổng `4020`), `identity-dev-outbox-relay` (chuyển sự kiện `SECURITY_EMAIL_DISPATCH_REQUESTED` từ outbox Identity sang Notification trên môi trường dev), `dev-mailbox` (hộp thư dev hứng Resend HTTP `/emails` tại cổng `8025`), `customer-web` (Next.js nội bộ hỗ trợ `/auth/register`, `/auth/login`, `/auth/forgot-password`) và `edge-signer` reverse proxy (lắng nghe cổng `3000`, ký HMAC IP thật trước khi chuyển vào `customer-web`).
 
 Tham số mặc định dành cho phát triển cục bộ đã có sẵn trong [docker-compose.dev.yml](../../docker-compose.dev.yml) và mẫu tuỳ chỉnh nằm tại [.env.dev.example](../../.env.dev.example) (tùy chọn copy sang `.env.dev`).
 
@@ -46,7 +46,7 @@ Các dịch vụ mặc định:
 Mặc định khi `RESEND_API_KEY` để trống, `notification-service` chuyển mail OTP sang `http://dev-mailbox:4025` (`http://localhost:8025`) để test offline. Để gửi email OTP thật ra Internet qua `https://api.resend.com`:
 
 1. Copy [`.env.dev.example`](../../.env.dev.example) thành `.env.dev` (không commit file `.env.dev`).
-2. Điền `RESEND_API_KEY`, địa chỉ gửi đã xác minh trên Resend vào `RESEND_FROM_EMAIL` (hoặc `PASSWORD_RESET_EMAIL_FROM`), và `DEV_SEED_TEST_EMAIL` (email thật của bạn để seed thêm tài khoản nhận thử khi chưa có luồng đăng ký `007`).
+2. Điền `RESEND_API_KEY`, địa chỉ gửi đã xác minh trên Resend vào `RESEND_FROM_EMAIL` (hoặc `PASSWORD_RESET_EMAIL_FROM`), và tùy chọn `DEV_SEED_TEST_EMAIL` (email thật của bạn để seed thêm tài khoản nhận thử nếu không tự đăng ký qua `/auth/register`).
 3. Khởi động lại với `--env-file .env.dev`:
 
 ```powershell

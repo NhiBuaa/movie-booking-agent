@@ -10,7 +10,7 @@ import { runIdentityMigrations } from '../src/db/migrate.ts';
 
 const DRIZZLE_DIR = fileURLToPath(new URL('../drizzle', import.meta.url));
 
-async function createStagedMigrationsDir(upToIdx: 0 | 1 | 2 | 3): Promise<string> {
+async function createStagedMigrationsDir(upToIdx: 0 | 1 | 2 | 3 | 4): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), `ident-mig-${upToIdx}-`));
   const journalRaw = await fs.readFile(path.join(DRIZZLE_DIR, 'meta', '_journal.json'), 'utf8');
   const journal = JSON.parse(journalRaw) as {
@@ -34,7 +34,7 @@ async function createStagedMigrationsDir(upToIdx: 0 | 1 | 2 | 3): Promise<string
   return dir;
 }
 
-describe('T008 — Forward migration 006 (0000/0001/0002) -> 0003 & PostgreSQL invariants', () => {
+describe('T008 — Forward migration 006/007 (0000..0003) -> 0004 & PostgreSQL invariants', () => {
   let container: StartedPostgreSqlContainer;
   let adminPool: pg.Pool;
 
@@ -67,11 +67,11 @@ describe('T008 — Forward migration 006 (0000/0001/0002) -> 0003 & PostgreSQL i
     }
   }
 
-  it.each([0, 1, 2] as const)(
-    'migrates cleanly forward from baseline 000%i snapshot to 0003 preserving 006 rows',
+  it.each([0, 1, 2, 3] as const)(
+    'migrates cleanly forward from baseline 000%i snapshot to 0004 preserving 006/007 rows',
     async (startIdx) => {
       const stagedStartDir = await createStagedMigrationsDir(startIdx);
-      const stagedFullDir = await createStagedMigrationsDir(3);
+      const stagedFullDir = await createStagedMigrationsDir(4);
 
       try {
         await withEphemeralDb(`test_mig_from_${startIdx}`, async (dbUrl, pool) => {
@@ -100,8 +100,15 @@ describe('T008 — Forward migration 006 (0000/0001/0002) -> 0003 & PostgreSQL i
             `INSERT INTO verifications (id, identifier, value, expires_at)
              VALUES ('01937654-0000-7000-8000-000000000104', 'ba:identifier', 'ba_val', clock_timestamp() + interval '1 hour')`
           );
+          if (startIdx >= 3) {
+            await pool.query(
+              `INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload, status, retry_count)
+               VALUES ('01937654-0000-7000-8000-000000000105', 'USER', $1, 'CUSTOMER_REGISTERED', '{"eventId":"1"}'::jsonb, 'PENDING', 0)`,
+              [userId]
+            );
+          }
 
-          // Step forward to 0003
+          // Step forward to 0004
           await runIdentityMigrations(dbUrl, stagedFullDir);
 
           const userRow = await pool.query(
@@ -143,6 +150,19 @@ describe('T008 — Forward migration 006 (0000/0001/0002) -> 0003 & PostgreSQL i
             status: 'ACTIVE',
             last_acked_contiguous_seq: '0',
           });
+
+          if (startIdx >= 3) {
+            const regOutbox = await pool.query(
+              `SELECT aggregate_type, event_type, status, aggregate_sequence_number::text
+               FROM outbox_events WHERE id = '01937654-0000-7000-8000-000000000105'`
+            );
+            expect(regOutbox.rows[0]).toEqual({
+              aggregate_type: 'USER',
+              event_type: 'CUSTOMER_REGISTERED',
+              status: 'PENDING',
+              aggregate_sequence_number: '1',
+            });
+          }
         });
       } finally {
         await fs.rm(stagedStartDir, { recursive: true, force: true });

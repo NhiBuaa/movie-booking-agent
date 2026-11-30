@@ -16,12 +16,12 @@ export async function generateMetadata({ params }: CinemaDetailPageProps): Promi
 
   if (!cinema) {
     return {
-      title: 'Không tìm thấy rạp chiếu | CinoraAgent',
+      title: 'Không tìm thấy rạp chiếu | CINORAGENT',
     };
   }
 
   return {
-    title: `${cinema.name} — Chi tiết rạp & Lịch chiếu | CinoraAgent`,
+    title: `${cinema.name} — Chi tiết rạp & Lịch chiếu | CINORAGENT`,
     description: `Lịch chiếu phim hôm nay và tuần này tại ${cinema.name}. Trải nghiệm phòng chiếu IMAX, Dolby Atmos đỉnh cao.`,
   };
 }

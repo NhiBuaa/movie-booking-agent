@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import net from 'node:net';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { AuthErrorCode } from '@platform/contracts';
 import type { IdentityConfig } from './config.ts';
@@ -78,6 +80,7 @@ export function createRedactedLogger(sink: AuthLogSink = (entry) => console.info
 export type AllowedRouteId =
   | 'sign_in_identifier'
   | 'sign_in_email'
+  | 'register_v1'
   | 'get_session'
   | 'session_touch'
   | 'logout_current'
@@ -96,6 +99,7 @@ export type AllowedRouteId =
 const ROUTE_ALLOWLIST: ReadonlyArray<{ method: string; path: string; id: AllowedRouteId }> = [
   { method: 'POST', path: '/api/auth/sign-in/identifier', id: 'sign_in_identifier' },
   { method: 'POST', path: '/api/auth/sign-in/email', id: 'sign_in_email' },
+  { method: 'POST', path: '/api/v1/identity/register', id: 'register_v1' },
   { method: 'GET', path: '/api/auth/get-session', id: 'get_session' },
   { method: 'POST', path: '/api/auth/session/touch', id: 'session_touch' },
   { method: 'POST', path: '/api/auth/logout-current', id: 'logout_current' },
@@ -247,6 +251,14 @@ export function checkOriginAndCsrf(
     return { allowed: true };
   }
 
+  if (
+    routeId === 'register_v1' &&
+    req.headers['x-internal-service-key'] !== undefined &&
+    hasSafeJsonContentType(req)
+  ) {
+    return { allowed: true };
+  }
+
   return { allowed: false, reason: 'CSRF_ORIGIN_REQUIRED' };
 }
 
@@ -318,6 +330,104 @@ export function extractClientIp(req: IncomingMessage, config: IdentityConfig): s
     }
   }
   return req.socket.remoteAddress ?? 'unknown';
+}
+
+const TRUSTED_FORWARDING_CIDRS = (() => {
+  const list = new net.BlockList();
+  list.addSubnet('127.0.0.1', 32, 'ipv4');
+  list.addSubnet('::1', 128, 'ipv6');
+  list.addSubnet('10.0.0.0', 8, 'ipv4');
+  list.addSubnet('172.16.0.0', 12, 'ipv4');
+  list.addSubnet('192.168.0.0', 16, 'ipv4');
+  return list;
+})();
+
+function normalizeSocketIp(rawAddress: string | undefined): string {
+  if (!rawAddress) return '';
+  const trimmed = rawAddress.trim();
+  if (trimmed.toLowerCase().startsWith('::ffff:')) {
+    const v4Candidate = trimmed.slice(7);
+    if (net.isIPv4(v4Candidate)) return v4Candidate;
+  }
+  return trimmed;
+}
+
+export function isPeerInTrustedCidr(rawPeerIp: string | undefined): boolean {
+  const normalized = normalizeSocketIp(rawPeerIp);
+  const family = net.isIP(normalized);
+  if (family === 4) return TRUSTED_FORWARDING_CIDRS.check(normalized, 'ipv4');
+  if (family === 6) return TRUSTED_FORWARDING_CIDRS.check(normalized, 'ipv6');
+  return false;
+}
+
+function constantTimeSecretEqual(candidate: string, expected: string): boolean {
+  const digestA = crypto.createHash('sha256').update(candidate, 'utf8').digest();
+  const digestB = crypto.createHash('sha256').update(expected, 'utf8').digest();
+  return candidate.length === expected.length && crypto.timingSafeEqual(digestA, digestB);
+}
+
+export type RegistrationIpResolution =
+  | { ok: true; clientIp: string }
+  | { ok: false; status: 400 | 401; code: 'UNAUTHORIZED_INTERNAL_CALL' | 'MALFORMED_FORWARDED_IP'; message: string };
+
+export function resolveRegistrationClientIp(
+  req: IncomingMessage,
+  config: IdentityConfig,
+  env: NodeJS.ProcessEnv = process.env
+): RegistrationIpResolution {
+  if (config.nodeEnv === 'test' && env.ENABLE_TEST_IP_OVERRIDE === 'true') {
+    const rawTestIp = req.headers['x-test-client-ip'];
+    if (typeof rawTestIp === 'string' && rawTestIp.trim().length > 0 && !rawTestIp.includes(',')) {
+      const candidate = rawTestIp.trim();
+      if (net.isIP(candidate) !== 0) {
+        return { ok: true, clientIp: candidate };
+      }
+    }
+  }
+
+  const rawForwardedIp = req.headers['x-original-client-ip'];
+  const rawInternalKey = req.headers['x-internal-service-key'];
+  const hasForwardingAttempt = rawForwardedIp !== undefined || rawInternalKey !== undefined;
+
+  if (hasForwardingAttempt && isPeerInTrustedCidr(req.socket.remoteAddress)) {
+    const expectedSecret = config.internalServiceKey;
+    if (
+      !expectedSecret ||
+      typeof rawInternalKey !== 'string' ||
+      rawInternalKey.trim().length === 0 ||
+      !constantTimeSecretEqual(rawInternalKey, expectedSecret)
+    ) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'UNAUTHORIZED_INTERNAL_CALL',
+        message: 'Khóa dịch vụ nội bộ không hợp lệ hoặc bị thiếu.',
+      };
+    }
+
+    if (rawForwardedIp !== undefined) {
+      if (Array.isArray(rawForwardedIp) || typeof rawForwardedIp !== 'string' || rawForwardedIp.includes(',')) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'MALFORMED_FORWARDED_IP',
+          message: 'Địa chỉ IP chuyển tiếp không đúng định dạng đơn trị IPv4 hoặc IPv6.',
+        };
+      }
+      const trimmedIp = rawForwardedIp.trim();
+      if (trimmedIp.length === 0 || net.isIP(trimmedIp) === 0) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'MALFORMED_FORWARDED_IP',
+          message: 'Địa chỉ IP chuyển tiếp không đúng định dạng đơn trị IPv4 hoặc IPv6.',
+        };
+      }
+      return { ok: true, clientIp: trimmedIp };
+    }
+  }
+
+  return { ok: true, clientIp: extractClientIp(req, config) };
 }
 
 export function mapCsrfRejectionToStatus(reason: string | undefined): {

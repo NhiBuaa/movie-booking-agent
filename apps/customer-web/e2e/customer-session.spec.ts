@@ -37,7 +37,7 @@ test.describe('T026 Customer Web Session Lifecycle, Cross-Tab Sync, Logout Fault
     await tab1.getByLabel(/Email hoặc Số điện thoại/i).fill('verified.customer@test.cinora.local');
     await tab1.getByLabel(/^Mật khẩu$/i).fill('correct horse battery staple');
     await tab1.getByRole('checkbox', { name: /Ghi nhớ đăng nhập trên thiết bị này/i }).check();
-    await tab1.getByRole('button', { name: /Đăng Nhập Vào CinoraAgent/i }).click();
+    await tab1.getByRole('button', { name: /Đăng Nhập Vào Cinoragent/i }).click();
     await tab1.waitForURL(`${stack.webBaseUrl}/profile`);
     await expect(tab1.getByText('Ghi nhớ (REMEMBERED)')).toBeVisible();
 
@@ -109,7 +109,7 @@ test.describe('T026 Customer Web Session Lifecycle, Cross-Tab Sync, Logout Fault
     await tab1.goto(`${stack.webBaseUrl}/auth/login?next=%2Fprofile`);
     await tab1.getByLabel(/Email hoặc Số điện thoại/i).fill('registered.007@test.cinora.local');
     await tab1.getByLabel(/^Mật khẩu$/i).fill('m\u1EADt kh\u1EA9u r\u1EA5t d\u00E0i v\u00E0 an to\u00E0n');
-    await tab1.getByRole('button', { name: /Đăng Nhập Vào CinoraAgent/i }).click();
+    await tab1.getByRole('button', { name: /Đăng Nhập Vào Cinoragent/i }).click();
     await tab1.waitForURL(`${stack.webBaseUrl}/profile`);
 
     await expect(tab1.getByRole('heading', { name: 'Khách Đăng Ký 007' })).toBeVisible();
@@ -137,7 +137,7 @@ test.describe('T026 Customer Web Session Lifecycle, Cross-Tab Sync, Logout Fault
     await page.getByLabel(/Email hoặc Số điện thoại/i).fill('legacy.customer@test.cinora.local');
     await page.getByLabel(/^Mật khẩu$/i).fill('Cinema99A');
     // rememberMe remains unchecked (STANDARD: 30m idle / 12h max)
-    await page.getByRole('button', { name: /Đăng Nhập Vào CinoraAgent/i }).click();
+    await page.getByRole('button', { name: /Đăng Nhập Vào Cinoragent/i }).click();
     await page.waitForURL(`${stack.webBaseUrl}/profile`);
     await expect(page.getByText('Tiêu chuẩn (STANDARD)')).toBeVisible();
 

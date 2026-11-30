@@ -10,6 +10,7 @@ export interface IdentityConfig {
   trustedWebOrigins: string[];
   trustedNativeSchemes: string[];
   trustProxy: boolean;
+  internalServiceKey?: string;
   isTestMode: boolean;
   bodyLimitBytes: number;
   argon2MaxConcurrency: number;
@@ -131,6 +132,11 @@ export function loadIdentityConfig(env: NodeJS.ProcessEnv = process.env): Identi
   const rateLimitHmacSecret = requireSecret(env.IDENTITY_RATE_LIMIT_HMAC_SECRET, 'IDENTITY_RATE_LIMIT_HMAC_SECRET');
   const trustedWebOrigins = parseExactOrigins(env.IDENTITY_TRUSTED_WEB_ORIGINS, 'IDENTITY_TRUSTED_WEB_ORIGINS');
   const trustedNativeSchemes = parseNativeSchemes(env.IDENTITY_TRUSTED_NATIVE_SCHEMES);
+  const rawInternalKey = env.IDENTITY_INTERNAL_SERVICE_KEY ?? env.INTERNAL_SERVICE_KEY;
+  const internalServiceKey =
+    rawInternalKey !== undefined && rawInternalKey.trim().length > 0
+      ? requireSecret(rawInternalKey, 'INTERNAL_SERVICE_KEY')
+      : undefined;
 
   const bindHost = parseBindHost(env.IDENTITY_BIND_HOST);
   const port = Number.parseInt(env.IDENTITY_PORT ?? (parsedBase.port || '4010'), 10);
@@ -156,6 +162,7 @@ export function loadIdentityConfig(env: NodeJS.ProcessEnv = process.env): Identi
     trustedWebOrigins,
     trustedNativeSchemes,
     trustProxy: env.IDENTITY_TRUST_PROXY === 'true',
+    internalServiceKey,
     isTestMode,
     bodyLimitBytes: FIXED_BODY_LIMIT_BYTES,
     argon2MaxConcurrency: FIXED_ARGON2_MAX_CONCURRENCY,

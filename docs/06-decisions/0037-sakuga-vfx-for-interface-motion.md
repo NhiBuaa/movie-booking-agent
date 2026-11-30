@@ -54,8 +54,8 @@ Web Animations API (WAAPI) theo quyết định trước đây. Các hành vi d�
 | **S01 — Tìm kiếm và đặt vé nhanh** | Nút xóa truy vấn và các nút mở bộ chọn dùng **Button – Secondary**. Trường nhập giữ phản hồi focus. **Tìm phim**, **Đặt ngay**, **Đặt vé ngay** và các liên kết mở trang khác trong nội dung Home dùng hành vi điều hướng trực tiếp vì hiệu ứng tại nút sẽ bị cắt khi rời trang. |
 | **S01 — Lưu voucher** | Dùng **Button – Secondary** khi người dùng nhấn **Lưu voucher**. Trạng thái lưu do luồng xử lý hiện có quyết định. Dấu xác nhận bằng hiệu ứng chỉ được dùng sau khi hệ thống xác nhận lưu thành công. |
 | **S01 — Hero và cuộn trang** | Giữ chuyển động mở màn và hé lộ khi cuộn đã duyệt. **Xem trailer** áp dụng mẫu nút khi có trình phát thật. |
-| **S31 — Đăng nhập (`/auth/login`) và chuyển tab Đăng nhập / Đăng ký** | Thanh chuyển tab **Đăng nhập / Đăng ký tài khoản** dùng **Tabs** trong layout dùng chung giữa `/auth/login` và `/auth/register` để hiệu ứng không bị cắt khi chuyển route; điều hướng diễn ra ngay. Nút **Tiếp tục với Google**, **Tiếp tục với Apple** và nút hiện/ẩn mật khẩu dùng **Button – Secondary**. Hộp kiểm **Ghi nhớ đăng nhập trên thiết bị này** dùng **Checkbox** (giữ có chủ đích hiệu ứng chữ chấm `ZUZA_WORD` trên `main`; `will-change: transform` chỉ bật động khi đang chạy hiệu ứng) khi nhấp hoặc chạm. Ô nhập liệu, nút gửi biểu mẫu **Đăng Nhập Vào CinoraAgent** và các liên kết rời trang không gắn hiệu ứng Sakuga. |
-| **S31 — Khôi phục mật khẩu (`/auth/forgot-password`, thiết kế 008 / A-05)** | *(Đã chốt hướng hiệu ứng, áp dụng khi mở triển khai Web theo Spec Kit `008`)* Hai nút hiện/ẩn mật khẩu cho ô *Mật khẩu mới* và *Xác nhận mật khẩu mới* ở Bước 3 dùng **Button – Secondary** đồng bộ với `/auth/login`. Ô nhập email, 6 ô nhập OTP, nút CTA chính (*Gửi mã*, *Xác thực*, *Lưu mật khẩu mới*), nút gửi lại và các liên kết rời trang không gắn Sakuga. |
+| **S31 — Đăng nhập (`/auth/login`), Đăng ký (`/auth/register`) và chuyển tab** | Thanh chuyển tab **Đăng nhập / Đăng ký tài khoản** dùng **Tabs** trong layout dùng chung giữa `/auth/login` và `/auth/register` để hiệu ứng không bị cắt khi chuyển route; điều hướng diễn ra ngay. Trên cả hai màn hình, nút **Tiếp tục với Google**, **Tiếp tục với Apple** và các nút hiện/ẩn mật khẩu (1 nút ở đăng nhập; cả 2 nút **Mật khẩu khởi tạo** và **Xác nhận mật khẩu** ở đăng ký) dùng **Button – Secondary**. Hộp kiểm **Ghi nhớ đăng nhập trên thiết bị này** (giữ có chủ đích hiệu ứng chữ chấm `ZUZA_WORD` trên `main`; `will-change: transform` chỉ bật động khi đang chạy hiệu ứng) và hộp kiểm **Đồng ý Điều khoản dịch vụ & Chính sách bảo mật** dùng **Checkbox** khi nhấp hoặc chạm (bỏ qua VFX với bàn phím `Space` và `prefers-reduced-motion: reduce`, đồng thời tách liên kết điều khoản ra ngoài `<label>` để giữ truy cập). Nút **Gửi lại email xác minh** trên màn tiếp nhận đăng ký dùng **Button – Secondary** khi ở trạng thái khả dụng (`không` gọi `done()`), còn khi dịch vụ email (A-02) chưa sẵn sàng thì vô hiệu hóa trung thực không gắn Sakuga. Tất cả ô nhập liệu, chỉ báo hướng dẫn mật khẩu, CTA gửi biểu mẫu (**Đăng Nhập Vào Cinoragent** / **TẠO TÀI KHOẢN CINEMEMBER NGAY**), màn tiếp nhận trung tính và các liên kết rời trang không gắn hiệu ứng Sakuga. |
+| **S31 — Khôi phục mật khẩu (`/auth/forgot-password`, 008 / A-05)** | Hai nút hiện/ẩn mật khẩu cho ô *Mật khẩu mới* và *Xác nhận mật khẩu mới* ở Bước 3 dùng **Button – Secondary** đồng bộ với `/auth/login` và `/auth/register`. Ô nhập email, 6 ô nhập OTP, nút CTA chính (*Gửi mã*, *Xác thực*, *Lưu mật khẩu mới*), nút gửi lại và các liên kết rời trang không gắn Sakuga. |
 
 Phản hồi Sakuga ở đợt tích hợp này là lớp trang trí SVG/canvas không chặn thao tác dành cho nhấp và
 chạm (nhịp biến thể đến ~700ms), còn trạng thái biểu mẫu, điều hướng, thao tác bàn phím và chế độ
@@ -75,11 +75,8 @@ focus.
   bộ token chung cho màu sắc.
 - Sakuga VFX cung cấp các mẫu phản hồi cho điều khiển Web. Khả năng áp dụng vào các chuyển cảnh như
   hé lộ tiêu đề, hé lộ khi cuộn và đổi nền header cần được đối chiếu theo từng mẫu.
-- Phạm vi tích hợp đã triển khai trên `main` gồm S01, header Customer Web và bề mặt đăng nhập S31
-  cùng thanh chuyển tab `/auth/login` ↔ `/auth/register`; quy tắc dùng `Button – Secondary` cho hai
-  nút hiện/ẩn mật khẩu Bước 3 của `/auth/forgot-password` (`008`) đã chốt trong quyết định này để áp
-  dụng khi mở triển khai Web `008`. Các bề mặt khác tiếp tục dùng chuyển động đã duyệt cho đến khi có
-  mẫu phù hợp.
+- Phạm vi tích hợp đã triển khai gồm S01, header Customer Web, bề mặt đăng nhập và đăng ký S31 cùng thanh chuyển tab
+  `/auth/login` ↔ `/auth/register`, và hai nút hiện/ẩn mật khẩu Bước 3 của `/auth/forgot-password` (`008`). Các bề mặt khác tiếp tục dùng chuyển động đã duyệt cho đến khi có mẫu phù hợp.
 - Customer Web tích hợp các mẫu đã chọn từ mã nguồn cùng thông báo MIT. Thêm gói hoặc áp dụng mẫu
   cho bề mặt khác tiếp tục theo chuẩn chuyển động và phạm vi đã duyệt.
 

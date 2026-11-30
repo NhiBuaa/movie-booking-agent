@@ -58,6 +58,33 @@ Dữ liệu sáng tạo được đúc kết từ 5 video tham khảo tuyển ch
 - ❌ **CẤM** chữ quá nhỏ (<11px) trên các màn hình thanh toán, chọn ghế hoặc thông tin vé.
 - ❌ **CẤM** hy sinh khả năng tiếp cận (Accessibility WCAG AA) và độ tương phản chữ chỉ để lấy hiệu ứng thị giác.
 
+### 1.5 Logo Cinoragent
+
+Hướng A — **Khung chiếu chữ C** là logo chính thức của Cinoragent, được chủ sản phẩm duyệt từ bản phác trong hội thoại thiết kế logo.
+Khung chiếu góc vát mở bên phải tạo thành chữ C. Một lát cắt đỏ Rosso Corsa `#DA291C` tạo điểm nhấn.
+Bản ngang ghép biểu tượng với chữ trắng **CINORAGENT**.
+
+Bộ tệp đã duyệt gồm [logo ngang PNG nền trong suốt](apps/customer-web/public/brand/cinoragent-logo.png),
+[biểu tượng SVG đỏ–trắng](apps/customer-web/public/brand/cinoragent-mark.svg),
+[SVG trắng](docs/04-standards/assets/cinoragent/cinoragent-mark-white.svg) và [SVG đen](docs/04-standards/assets/cinoragent/cinoragent-mark-black.svg).
+
+- Dùng bản đỏ–trắng trên nền tối, bản trắng khi cần đơn sắc trên nền tối và bản đen trên nền sáng.
+- Giữ tỷ lệ và khoảng hở của khung chữ C. Khi chỉ có chỗ cho biểu tượng, dùng bản SVG riêng. Bản phác đã được xem ở 16, 20 và 24 px.
+
+#### Vị trí sử dụng
+
+| Bề mặt | Cách dùng |
+|---|---|
+| Header chung Customer Web | Đặt biểu tượng 20 px cùng chữ **CINORAGENT** ở góc trái trong khung hiện có. Cụm logo là liên kết về Trang chủ. |
+| Footer đầy đủ Customer Web | Đặt logo ngang ở đầu cột thương hiệu. Footer tối giản dành cho thông tin pháp lý và hỗ trợ. |
+| Tab trình duyệt Customer Web | Viết tên thương hiệu **CINORAGENT** trong tiêu đề tab. Dùng riêng biểu tượng chữ C nền trong suốt làm favicon. Giữ lát cắt Rosso Corsa và dùng nét đen cho giao diện sáng, nét trắng cho giao diện tối. |
+| Đăng nhập và đăng ký | Đặt logo cạnh form khi màn hình dùng bố cục riêng không có header chung. |
+
+Ưu tiên triển khai ở header chung, footer đầy đủ và favicon.
+Khi mở rộng sang vé điện tử hoặc email xác nhận, đặt logo nhỏ ở đầu nội dung và giữ vùng mã QR của vé riêng biệt.
+Khi áp dụng cho biểu tượng ứng dụng Customer Mobile, dùng chữ C đỏ–trắng trên nền đen với khoảng lề theo nền tảng.
+Buaa AI dùng biểu tượng riêng của trợ lý.
+
 ---
 
 ## 2. Bảng Tokens — Màu Sắc & Bề Mặt (Colors & Surfaces)

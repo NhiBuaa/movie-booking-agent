@@ -21,8 +21,8 @@ Tài liệu này cung cấp các kịch bản kiểm chứng độc lập có th
   # 2. Chạy regression suite kiểm tra hợp đồng TypeScript và logic Web hiện có
   npm test
   ```
-- **Hướng dẫn Bootstrap Môi trường Test Cô lập (Dự kiến thực hiện trong giai đoạn Triển khai mã nguồn)**:
-  *Lưu ý minh bạch*: Các hướng dẫn dưới đây là đặc tả kỹ thuật chuẩn bị cho giai đoạn implementation, **chưa được thực thi trong runtime ở đợt cập nhật tài liệu này** (tuân thủ nghiêm ngặt quy tắc không viết mã ứng dụng, không tạo file cấu hình vận hành trước khi Plan được phê duyệt).
+- **Hướng dẫn Bootstrap Môi trường Test Cô lập và Thực trạng Triển khai:**
+  *Lưu ý minh bạch (`2026-11-30`)*: Phần kiểm thử tự động Giai đoạn 1 đã có và chạy thực tế cho **Contracts**, **Identity Service** (`npm run test:identity:unit` + `npm run test:identity` dùng Testcontainers PostgreSQL/Redis thật qua [`register.integration.test.ts`](../../../services/identity-service/tests/register.integration.test.ts)), **Web BFF & UI** ([`auth-register-bff.test.ts`](../../../apps/customer-web/tests/auth-register-bff.test.ts), [`register-view.test.tsx`](../../../apps/customer-web/tests/register-view.test.tsx)) và **Playwright E2E + Axe** ([`register-sakuga.spec.ts`](../../../apps/customer-web/e2e/register-sakuga.spec.ts)), kèm stack `docker-compose.dev.yml` (Postgres `:5433`, Redis `:6380`, Identity `:4010`, Web `:3000`). Các kịch bản liên quan tới `Cinema Core` (`loyalty_members`, DB `:5434`), `Kafka KRaft` (`:9093`), `Debezium` (`:8084`), dịch vụ `A-02` và `k6` trong tài liệu này thuộc Giai đoạn 2 chưa được triển khai/thực thi runtime.
   
   Khi triển khai mã nguồn, bộ kiểm thử tích hợp sẽ sử dụng một stack dịch vụ cô lập để không ảnh hưởng đến cơ sở dữ liệu hay container của các phiên làm việc khác:
   1. *Khởi tạo cơ sở dữ liệu*:

@@ -480,20 +480,26 @@ export const outboxEvents = pgTable(
   'outbox_events',
   {
     id: uuid('id').defaultRandom().primaryKey(),
-    aggregateType: varchar('aggregate_type', { length: 64 }).notNull(),
+    aggregateType: text('aggregate_type').notNull().default('USER'),
     aggregateId: uuid('aggregate_id').notNull(),
     aggregateSequenceNumber: bigint('aggregate_sequence_number', { mode: 'number' })
       .notNull()
       .default(1),
-    eventType: varchar('event_type', { length: 64 }).notNull(),
+    eventType: text('event_type').notNull().default('CUSTOMER_REGISTERED'),
     payload: jsonb('payload').notNull(),
     revocationSeq: bigint('revocation_seq', { mode: 'number' }),
     topic: varchar('topic', { length: 64 }),
+    status: text('status').notNull().default('PENDING'),
+    retryCount: integer('retry_count').notNull().default(0),
+    lastError: text('last_error'),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' })
       .notNull()
       .default(sql`clock_timestamp()`),
+    publishedAt: timestamp('published_at', { withTimezone: true, mode: 'date' }),
   },
   (table) => [
+    check('outbox_events_status_check', sql`${table.status} IN ('PENDING', 'PUBLISHED', 'FAILED')`),
+    index('outbox_events_status_created_idx').on(table.status, table.createdAt),
     index('outbox_revocation_seq_idx')
       .on(table.revocationSeq)
       .where(sql`${table.revocationSeq} IS NOT NULL`),

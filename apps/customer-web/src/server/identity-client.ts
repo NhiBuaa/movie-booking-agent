@@ -12,8 +12,8 @@ import {
   type LogoutCurrentResult,
 } from '@platform/contracts';
 
-const AUTH_BODY_CAP_BYTES = 16 * 1024;
-const DEFAULT_IDENTITY_TIMEOUT_MS = 8_000;
+export const AUTH_BODY_CAP_BYTES = 16 * 1024;
+export const DEFAULT_IDENTITY_TIMEOUT_MS = 8_000;
 
 type FacadeEndpointKey = 'sign-in/identifier' | 'sign-in/email' | 'get-session' | 'session/touch' | 'logout-current';
 
@@ -64,7 +64,7 @@ export function resolveIdentityBaseUrl(explicit?: string): string | null {
   }
 }
 
-function resolveTrustedOrigins(request: Request, explicit?: string[]): string[] {
+export function resolveTrustedOrigins(request: Request, explicit?: string[]): string[] {
   if (explicit && explicit.length > 0) {
     return explicit;
   }
@@ -81,7 +81,7 @@ function resolveTrustedOrigins(request: Request, explicit?: string[]): string[] 
   return Array.from(new Set(combined.filter(Boolean)));
 }
 
-function buildSecurityHeaders(extra?: HeadersInit): Headers {
+export function buildSecurityHeaders(extra?: HeadersInit): Headers {
   const headers = new Headers(extra);
   headers.set('Cache-Control', 'no-store, private');
   headers.set('Pragma', 'no-cache');
@@ -140,7 +140,7 @@ function normalizeRouteSegments(segments: string[]): FacadeEndpointKey | null {
   return null;
 }
 
-function checkWebCsrf(request: Request, trustedOrigins: string[]): { ok: true; verifiedOrigin: string } | { ok: false } {
+export function checkWebCsrf(request: Request, trustedOrigins: string[]): { ok: true; verifiedOrigin: string } | { ok: false } {
   const secFetchSite = (request.headers.get('sec-fetch-site') ?? '').trim().toLowerCase();
   if (secFetchSite === 'cross-site') {
     return { ok: false };

@@ -23,13 +23,16 @@
  */
 
 import { z } from 'zod';
+import {
+  CANONICAL_EMAIL_REGEX,
+  InternalForwardingErrorResponseSchema,
+} from './registration.ts';
 
 // ============================================================================
 // 1. Canonical Email Rule & OTP Parameters (Đồng bộ A-01 / A-03 / spec v0.4.0)
 // ============================================================================
 
-export const CANONICAL_EMAIL_REGEX =
-  /^(?!\.)(?!.*\.\.)([A-Za-z0-9_'+\-.]*)[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}$/i;
+export { CANONICAL_EMAIL_REGEX, InternalForwardingErrorResponseSchema };
 
 export const OTP_CODE_LENGTH = 6 as const;
 export const OTP_TTL_MINUTES = 15 as const;
@@ -439,12 +442,6 @@ export const PasswordRecoverySystemErrorResponseSchema = z.object({
     'AUDIT_PERSISTENCE_UNAVAILABLE',
     'AUTH_VERIFICATION_DEGRADED',
   ]),
-  message: z.string(),
-});
-
-export const InternalForwardingErrorResponseSchema = z.object({
-  success: z.literal(false),
-  code: z.enum(['UNAUTHORIZED_INTERNAL_CALL', 'MALFORMED_FORWARDED_IP']),
   message: z.string(),
 });
 

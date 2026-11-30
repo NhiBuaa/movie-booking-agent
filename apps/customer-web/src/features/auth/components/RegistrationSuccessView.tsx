@@ -1,0 +1,97 @@
+'use client';
+
+import React, { useEffect } from 'react';
+import Link from 'next/link';
+import { MailCheck } from 'lucide-react';
+import { UNIFIED_REGISTRATION_SUCCESS_MESSAGE } from '@platform/contracts';
+import styles from '../styles/auth.module.css';
+
+export interface RegistrationSuccessViewProps {
+  message?: string;
+  /**
+   * Aligns with 007 spec Sec. 166 Case 1/2/3 when integrated with A-02 verification email service.
+   * Defaults to 'unavailable' while A-02 is outside Stage 1 scope.
+   */
+  resendCapability?: 'unavailable' | 'available' | 'cooldown';
+  cooldownSeconds?: number;
+  onResendClick?: () => void;
+}
+
+export const RegistrationSuccessView: React.FC<RegistrationSuccessViewProps> = ({
+  message,
+  resendCapability = 'unavailable',
+  cooldownSeconds = 0,
+  onResendClick,
+}) => {
+  useEffect(() => {
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      try {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      } catch {
+        // JSDOM may define unimplemented scrollTo stub
+      }
+    }
+  }, []);
+  const displayMessage =
+    message && message.trim().length > 0 ? message : UNIFIED_REGISTRATION_SUCCESS_MESSAGE;
+
+  return (
+    <section
+      className={styles.successPanel}
+      data-testid="registration-success-view"
+      aria-labelledby="registration-success-heading"
+      aria-live="polite"
+    >
+      <div className={styles.successIconWrap} aria-hidden="true">
+        <MailCheck size={28} />
+      </div>
+
+      <h1 id="registration-success-heading" className={styles.successTitle}>
+        Yêu cầu đăng ký đã được tiếp nhận
+      </h1>
+
+      <p className={styles.successBody} data-testid="registration-success-message">
+        {displayMessage}
+      </p>
+
+      <div className={styles.successActions}>
+        <Link href="/auth/login" className={styles.submitBtn}>
+          Quay về đăng nhập
+        </Link>
+
+        <Link href="/auth/forgot-password" className={styles.secondaryActionLink}>
+          Khôi phục mật khẩu
+        </Link>
+
+        {resendCapability === 'available' ? (
+          <button
+            type="button"
+            data-sakuga-button
+            data-testid="resend-verification-btn"
+            className={styles.secondaryActionBtn}
+            onClick={onResendClick}
+          >
+            Gửi lại email xác minh
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled
+            data-testid="resend-verification-btn"
+            className={styles.secondaryActionBtn}
+          >
+            {resendCapability === 'cooldown' && cooldownSeconds > 0
+              ? `Gửi lại email xác minh (chờ ${cooldownSeconds}s)`
+              : 'Gửi lại email xác minh'}
+          </button>
+        )}
+      </div>
+
+      {resendCapability === 'unavailable' && (
+        <p className={styles.resendNote} data-testid="resend-unavailable-notice" role="status">
+          Tính năng gửi lại đang chuẩn bị và sẽ mở khi dịch vụ gửi email xác minh (A-02) hoàn tất tích hợp.
+        </p>
+      )}
+    </section>
+  );
+};

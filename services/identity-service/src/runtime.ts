@@ -10,6 +10,7 @@ import { RecoveryIntakeCleanupWorker } from './application/recovery-intake-clean
 import { RequestPasswordRecoveryUseCase } from './application/request-password-recovery.usecase.ts';
 import { VerifyOtpUseCase } from './application/verify-otp.usecase.ts';
 import { createIdentityAuthService } from './auth.ts';
+import { loadRegistrationBlocklist } from './blocklist.ts';
 import { loadIdentityConfig, type IdentityConfig } from './config.ts';
 import { createIdentityDb } from './db/client.ts';
 import { PasswordRecoveryRedisRateLimiter } from './infrastructure/rate-limiter.ts';
@@ -20,7 +21,9 @@ import { createClaimCheckInternalHandler } from './presentation/http/claim-check
 import { createPasswordRecoveryControllers } from './presentation/http/password-recovery.controller.ts';
 import { createRevocationInternalControllers } from './presentation/http/revocation-internal.controller.ts';
 import { loadIdentityRecoveryConfig, type IdentityRecoveryConfig } from './recovery-config.ts';
+import { createRegisterRateLimiter } from './register-limiter.ts';
 import { createLogoutCurrentHandler } from './routes/logout-current.ts';
+import { createRegisterCustomerHandler } from './routes/register-customer.ts';
 import { createSessionTouchHandler } from './routes/session-touch.ts';
 import { createIdentityHttpServer } from './server.ts';
 
@@ -48,6 +51,8 @@ export async function startConfiguredIdentityRuntime(
   options: StartIdentityRuntimeOptions = {}
 ): Promise<StartedIdentityRuntime> {
   const config = loadIdentityConfig(env);
+  // Fail-secure startup check for PWD-004 registration password blocklist dataset
+  await loadRegistrationBlocklist();
   const { pool } = createIdentityDb(config.databaseUrl);
   const redis = new Redis(config.redisUrl, { maxRetriesPerRequest: 2 });
 
@@ -55,6 +60,10 @@ export async function startConfiguredIdentityRuntime(
     redis,
     hmacSecret: config.rateLimitHmacSecret,
     maxConcurrency: config.argon2MaxConcurrency,
+  });
+  const registerRateLimiter = createRegisterRateLimiter({
+    redis,
+    hmacSecret: config.rateLimitHmacSecret,
   });
 
   const authService = createIdentityAuthService({
@@ -145,11 +154,20 @@ export async function startConfiguredIdentityRuntime(
     }
   }
 
+  const registerV1 = createRegisterCustomerHandler({
+    config,
+    pool,
+    now,
+    rateLimiter: registerRateLimiter,
+    withHashConcurrencySlot: limiter.withHashConcurrencySlot,
+  });
+
   const server = createIdentityHttpServer({
     config,
     handlers: {
       ...authService.handlers,
       ...extraHandlers,
+      registerV1,
     },
   });
 
@@ -188,8 +206,20 @@ const isEntrypoint =
   process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isEntrypoint) {
-  const runtime = await startConfiguredIdentityRuntime(process.env, undefined, {
-    enableBackgroundWorkers: true,
-  });
-  console.info(JSON.stringify({ component: 'identity-service', step: 'startup', baseUrl: runtime.baseUrl }));
+  try {
+    const runtime = await startConfiguredIdentityRuntime(process.env, undefined, {
+      enableBackgroundWorkers: true,
+    });
+    console.info(JSON.stringify({ component: 'identity-service', step: 'startup', baseUrl: runtime.baseUrl }));
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        component: 'identity-service',
+        step: 'startup',
+        outcome: 'error',
+        code: err instanceof Error ? err.name : 'STARTUP_FAILED',
+      })
+    );
+    process.exit(1);
+  }
 }

@@ -305,15 +305,32 @@ ON CONFLICT ("consumer_id") DO NOTHING;
 --> statement-breakpoint
 CREATE TABLE IF NOT EXISTS "outbox_events" (
   "id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  "aggregate_type" varchar(64) NOT NULL,
+  "aggregate_type" text NOT NULL DEFAULT 'USER',
   "aggregate_id" uuid NOT NULL,
   "aggregate_sequence_number" bigint NOT NULL DEFAULT 1,
-  "event_type" varchar(64) NOT NULL,
+  "event_type" text NOT NULL DEFAULT 'CUSTOMER_REGISTERED',
   "payload" jsonb NOT NULL,
   "revocation_seq" bigint,
   "topic" varchar(64),
-  "created_at" timestamptz NOT NULL DEFAULT clock_timestamp()
+  "status" text NOT NULL DEFAULT 'PENDING',
+  "retry_count" integer NOT NULL DEFAULT 0,
+  "last_error" text,
+  "created_at" timestamptz NOT NULL DEFAULT clock_timestamp(),
+  "published_at" timestamp with time zone,
+  CONSTRAINT "outbox_events_status_check" CHECK ("outbox_events"."status" IN ('PENDING', 'PUBLISHED', 'FAILED'))
 );
+--> statement-breakpoint
+ALTER TABLE "outbox_events"
+  ADD COLUMN IF NOT EXISTS "aggregate_sequence_number" bigint NOT NULL DEFAULT 1,
+  ADD COLUMN IF NOT EXISTS "revocation_seq" bigint,
+  ADD COLUMN IF NOT EXISTS "topic" varchar(64),
+  ADD COLUMN IF NOT EXISTS "status" text NOT NULL DEFAULT 'PENDING',
+  ADD COLUMN IF NOT EXISTS "retry_count" integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "last_error" text,
+  ADD COLUMN IF NOT EXISTS "published_at" timestamp with time zone;
+--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "outbox_events_status_created_idx"
+  ON "outbox_events" USING btree ("status", "created_at");
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "outbox_revocation_seq_idx"
   ON "outbox_events" USING btree ("revocation_seq")
