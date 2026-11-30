@@ -1,8 +1,8 @@
 # Implementation Plan: A-01 — Đăng ký tài khoản khách hàng (Customer Registration)
 
-**Branch**: `docs/customer-registration` | **Date**: 2026-11-21 (cập nhật hoàn thiện toàn diện theo review vòng 5 ngày 2026-11-22) | **Spec**: [spec.md](spec.md) (v0.3.2 Draft đã pass review, SHA-256: `162F68FB4017802FFF9B77042AE70F67D2696609D1D69A6C0CBB8F9C47829642`)
+**Branch**: `docs/customer-registration` | **Date**: 2026-11-21 (cập nhật hoàn thiện toàn diện theo review vòng 5 ngày 2026-11-22; đồng bộ Figma S31-ST02 ngày 2026-11-30) | **Spec**: [spec.md](spec.md) (v0.3.3 đồng bộ Figma `S31-ST02` trên nền v0.3.2 đã pass review, SHA-256 v0.3.2: `162F68FB4017802FFF9B77042AE70F67D2696609D1D69A6C0CBB8F9C47829642`)
 
-**Input**: Feature specification from `docs/05-specs/007-customer-registration/spec.md`, [sources.md](sources.md) v0.3.2, và hai quyết định đã được Chủ sản phẩm phê duyệt ngày 2026-11-21:
+**Input**: Feature specification from `docs/05-specs/007-customer-registration/spec.md` (v0.3.3), [sources.md](sources.md), và các quyết định đã được Chủ sản phẩm phê duyệt ngày 2026-11-21 & 2026-11-30:
 - **Quyết định 1 (FR-007)**: Phương án B — Phản hồi trung tính chống Account Enumeration theo khuyến nghị OWASP.
 - **Quyết định 2 (FR-012)**: Phương án A — Không cấp phiên đăng nhập tự động, hiển thị màn hình tiếp nhận hướng dẫn A-02 và bộ nút điều hướng đồng nhất.
 
@@ -86,7 +86,7 @@ Triển khai tính năng Đăng ký tài khoản khách hàng bằng Email và M
 
 ```text
 docs/05-specs/007-customer-registration/
-├── spec.md                  # Feature Specification v0.3.2 (Draft đã pass review - BẢO TOÀN)
+├── spec.md                  # Feature Specification v0.3.3 (đồng bộ Figma S31-ST02 từ nền v0.3.2)
 ├── sources.md               # Nguồn thẩm quyền, dấu kiểm SHA-256 và delta đối chiếu
 ├── plan.md                  # This file (Implementation Plan - Đã cập nhật hoàn thiện theo review vòng 5)
 ├── research.md              # Phase 0 output: Nghiên cứu Better Auth, Outbox CDC, PWD-007, timing attack, DLQ, SecLists
@@ -175,8 +175,8 @@ apps/customer-web/
 │   │       ├── components/
 │   │       │   ├── RegisterView.tsx             # Form đăng ký thật (thay thế mock cũ)
 │   │       │   ├── RegisterView.module.css      # CSS Modules (bản sắc Ferrari Dark Cinema)
-│   │       │   ├── UnifiedRegistrationSuccess.tsx # Màn hình tiếp nhận trung tính duy nhất (3 nút)
-│   │       │   └── PasswordGuideIndicator.tsx    # Chỉ báo hướng dẫn mật khẩu chuẩn PWD
+│   │       │   ├── RegistrationSuccessView.tsx   # Màn hình tiếp nhận trung tính duy nhất (3 nút: Quay về đăng nhập, Gửi lại email xác minh, Khôi phục mật khẩu; thay OTP 6 số)
+│   │       │   └── PasswordGuideIndicator.tsx    # Chỉ báo hướng dẫn mật khẩu chuẩn PWD (thay thanh đo 3 vạch cũ)
 │   │       └── model/
 │   │           └── register-form.schema.ts      # Client validation bằng Zod (CustomerRegisterRequestSchema)
 │   └── styles/
@@ -201,7 +201,7 @@ apps/customer-mobile/
 **Structure Decision**:
 Kiến trúc Monorepo phân tách rạch ròi: Shared Contracts tại `packages/contracts`, Backend Identity logic tại `services/identity-service`, Cinema Core consumer tại `services/cinema-core`, Web client tại `apps/customer-web`, và Mobile client tại `apps/customer-mobile`. Phân kỳ triển khai: Hoàn thành và nghiệm thu backend Identity, event pipeline Core và `apps/customer-web` trước, sau đó phát triển `apps/customer-mobile`.
 
-> **Đồng bộ liên feature sau `006-customer-login` (`2026-11-29`):** Hiện trạng nền không còn ở commit `2a00779`. `services/identity-service` đã có runtime Better Auth `1.7.26` + Drizzle schema/migrations (`0000`–`0002`, trong đó `users` đã có `status` và hai chỉ mục duy nhất `users_phone_number_uidx` / `users_phone_number_canonical_uidx` cho `+84...`), `packages/contracts/src/auth/schemas.ts` đã có Zod 4 + chuẩn hóa SĐT Việt Nam (`normalizePhoneNumber`), và `apps/customer-web/src/features/auth/components/RegisterView.tsx` hiện là shell Figma S31 hiển thị thông báo trung thực chưa khả dụng ở A-03. Khi triển khai A-01 (`007`), cần: (1) kế thừa bảng `users`/`accounts` hiện hành thay vì tạo mới từ đầu; (2) chuẩn hóa `phone` tùy chọn về `+84...` và bổ sung quy tắc xử lý xung đột `23505` khi trùng `phone_number` (không làm lệch thông điệp anti-enumeration); (3) mở rộng form A-01 ngay trên `RegisterView.tsx` & `auth.module.css` hiện hữu (chưa triển khai `POST /api/auth/register` hoặc `loyalty_members`).
+> **Đồng bộ liên feature sau `006-customer-login` (`2026-11-29`) & Figma `S31-ST02` (`2026-11-30`):** Hiện trạng nền không còn ở commit `2a00779`. `services/identity-service` đã có runtime Better Auth `1.7.26` + Drizzle schema/migrations (`0000`–`0002`, trong đó `users` đã có `status` và hai chỉ mục duy nhất `users_phone_number_uidx` / `users_phone_number_canonical_uidx` cho `+84...`), `packages/contracts/src/auth/schemas.ts` đã có Zod 4 + chuẩn hóa SĐT Việt Nam (`normalizePhoneNumber`), và `apps/customer-web/src/features/auth/components/RegisterView.tsx` hiện là shell Figma S31 hiển thị thông báo trung thực chưa khả dụng ở A-03. Khi triển khai A-01 (`007`), cần: (1) kế thừa bảng `users`/`accounts` hiện hành thay vì tạo mới từ đầu; (2) chuẩn hóa `phone` tùy chọn về `+84...` và bổ sung quy tắc xử lý xung đột `23505` khi trùng `phone_number` (không làm lệch thông điệp anti-enumeration); (3) mở rộng form A-01 ngay trên `RegisterView.tsx` & `auth.module.css` theo đúng thiết kế Figma `S31-ST02` đã đồng bộ (`604:1246`, `964:3774..973:5086`, `968:4078`, `968:4239`, `970:4204`): giữ 2 nút `Tiếp tục với Google/Apple` chưa khả dụng + CTA Khách `/`, bố cục 2 cột `Số điện thoại (tùy chọn)` | `Địa chỉ Email`, form khởi tạo rỗng với checkbox chưa chọn, bỏ thanh đo độ mạnh 3 vạch, và thay luồng OTP 6 số sau đăng ký bằng màn hình thông báo tiếp nhận trung tính có nút chính `Quay về đăng nhập` (chưa triển khai `POST /api/auth/register` hoặc `loyalty_members`).
 
 ---
 

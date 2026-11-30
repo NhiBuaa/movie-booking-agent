@@ -3,7 +3,7 @@
 **Feature**: `007-customer-registration`  
 **Date**: 2026-11-21 (cập nhật xử lý toàn diện findings PL1, PL2, PL4, PL5 ngày 2026-11-22)  
 **Status**: Completed  
-**Authority**: Kế thừa [spec.md](spec.md) v0.3.2, [Constitution v2.0.1](../../../.specify/memory/constitution.md) (Ranh giới chủ dữ liệu danh tính Identity Service vs Cinema Core), [ADR-0007](../../06-decisions/0007-transactional-outbox-debezium-kafka.md), [ADR-0008](../../06-decisions/0008-better-auth-with-direct-login.md), và [research.md](research.md).
+**Authority**: Kế thừa [spec.md](spec.md) v0.3.3 (nền v0.3.2 + đồng bộ `S31-ST02`), [Constitution v2.0.1](../../../.specify/memory/constitution.md) (Ranh giới chủ dữ liệu danh tính Identity Service vs Cinema Core), [ADR-0007](../../06-decisions/0007-transactional-outbox-debezium-kafka.md), [ADR-0008](../../06-decisions/0008-better-auth-with-direct-login.md), và [research.md](research.md).
 
 > **Lưu ý về nguồn tài liệu**: Các tài liệu thiết kế cơ sở dữ liệu sơ bộ (`docs/05-specs/005-data-design/databases/*.md`) là tài liệu tham chiếu cấu trúc logic, không phải quyết định schema vật lý đã được phê duyệt toàn bộ. Mô hình dữ liệu dưới đây là thiết kế chuẩn hóa phục vụ trực tiếp cho tính năng A-01.
 

@@ -3,7 +3,7 @@
 **Feature**: `007-customer-registration`  
 **Date**: 2026-11-21 (cập nhật hoàn thiện toàn diện theo review vòng 5 ngày 2026-11-22)  
 **Status**: Completed  
-**Authority**: Kế thừa [spec.md](spec.md) v0.3.2 (bảo toàn), [sources.md](sources.md) v0.3.2, [Constitution v2.0.1](../../../.specify/memory/constitution.md), [Chính sách mật khẩu v0.2.0](../../04-standards/password-policy.md), [ADR-0007](../../06-decisions/0007-transactional-outbox-debezium-kafka.md), [ADR-0008](../../06-decisions/0008-better-auth-with-direct-login.md), [ADR-0014](../../06-decisions/0014-zod-json-schema-and-pydantic-contracts.md), [ADR-0021](../../06-decisions/0021-layered-testing-stack-for-platform.md), và hai quyết định đã duyệt của Chủ sản phẩm (FR-007 Phương án B, FR-012 Phương án A).
+**Authority**: Kế thừa [spec.md](spec.md) v0.3.3 (nền v0.3.2 + đồng bộ Figma `S31-ST02`), [sources.md](sources.md), [Constitution v2.0.1](../../../.specify/memory/constitution.md), [Chính sách mật khẩu v0.2.0](../../04-standards/password-policy.md), [ADR-0007](../../06-decisions/0007-transactional-outbox-debezium-kafka.md), [ADR-0008](../../06-decisions/0008-better-auth-with-direct-login.md), [ADR-0014](../../06-decisions/0014-zod-json-schema-and-pydantic-contracts.md), [ADR-0021](../../06-decisions/0021-layered-testing-stack-for-platform.md), và các quyết định đã duyệt của Chủ sản phẩm (FR-007 Phương án B, FR-012 Phương án A, đồng bộ `S31-ST02` ngày 2026-11-30).
 
 ---
 
