@@ -1,0 +1,78 @@
+{
+  "schemaVersion": "1.0.0",
+  "profiles": [
+    {
+      "id": "pwd2-nfc-argon2id-v1",
+      "description": "A-03 current customer hash profile with pwd2-nfc prefix and Argon2id",
+      "prefix": "pwd2-nfc:",
+      "algorithm": "argon2id",
+      "normalization": "NFC",
+      "inputLimitType": "codepoints",
+      "minLength": 15,
+      "maxLength": 128,
+      "params": {
+        "memoryCostKiB": 65536,
+        "timeCost": 3,
+        "parallelism": 1,
+        "outputLen": 32,
+        "saltLen": 16
+      },
+      "vectorSource": "006-customer-login plan v0.3.0 & password-policy v0.2.0"
+    },
+    {
+      "id": "reg-007-argon2id-phc-v1",
+      "description": "007-customer-registration canonical bare PHC Argon2id with NFC (compatibility option 3A)",
+      "prefix": "",
+      "phcPrefix": "$argon2id$v=19$m=65536,t=3,p=1$",
+      "algorithm": "argon2id",
+      "normalization": "NFC",
+      "inputLimitType": "codepoints",
+      "minLength": 15,
+      "maxLength": 128,
+      "params": {
+        "memoryCostKiB": 65536,
+        "timeCost": 3,
+        "parallelism": 1,
+        "outputLen": 32,
+        "saltLen": 16
+      },
+      "vectorSource": "007-customer-registration quickstart/research"
+    },
+    {
+      "id": "foundation-005-argon2id-p4",
+      "description": "005 TECH-PROP-09 baseline Argon2id PHC with p=4 (compatibility option 4A)",
+      "prefix": "",
+      "phcPrefix": "$argon2id$v=19$m=65536,t=3,p=4$",
+      "algorithm": "argon2id",
+      "normalization": "NFC",
+      "inputLimitType": "codepoints",
+      "minLength": 8,
+      "maxLength": 128,
+      "params": {
+        "memoryCostKiB": 65536,
+        "timeCost": 3,
+        "parallelism": 4,
+        "outputLen": 32,
+        "saltLen": 16
+      },
+      "vectorSource": "005-data-design databases/identity.md & TECH-PROP-09"
+    },
+    {
+      "id": "legacy-v1-scrypt-nfkc",
+      "description": "Synthetic A-03 legacy v1 scrypt profile honoring NFKC normalization and historical 6-72 UTF-8 byte bounds",
+      "prefix": "legacy-v1-scrypt-nfkc:",
+      "algorithm": "legacy-scrypt-v1",
+      "normalization": "NFKC",
+      "inputLimitType": "utf8-bytes",
+      "minLength": 6,
+      "maxLength": 72,
+      "params": {
+        "N": 16384,
+        "r": 8,
+        "p": 1,
+        "keylen": 32
+      },
+      "vectorSource": "A-03 T009/T011 synthetic legacy verification vectors"
+    }
+  ]
+}

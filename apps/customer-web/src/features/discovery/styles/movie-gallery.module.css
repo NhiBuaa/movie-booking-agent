@@ -14,6 +14,8 @@
 }
 
 .tabsGroup {
+  position: relative;
+  isolation: isolate;
   display: flex;
   align-items: center;
   gap: 16px;
@@ -29,7 +31,60 @@
   font-weight: 500;
   letter-spacing: 0.04em;
   border-radius: var(--radius-sharp);
-  transition: all var(--transition-fast);
+  transition: border-color var(--transition-fast), color var(--transition-fast), transform var(--transition-fast);
+}
+
+.sakugaIndicator,
+.sakugaCanvas {
+  position: absolute;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.sakugaIndicator {
+  inset-block: 0;
+  inset-inline-start: 0;
+  background: var(--color-bianco-ferrari);
+  transform-origin: left center;
+}
+
+.sakugaCanvas {
+  inset-block-start: -48px;
+  display: none;
+}
+
+.tabsGroup[data-sakuga-playing] .sakugaCanvas {
+  display: block;
+}
+
+.tabsGroup[data-sakuga-playing] .sakugaIndicator,
+.tabsGroup[data-sakuga-playing] .sakugaCanvas {
+  visibility: visible;
+}
+
+.tabsGroup[data-sakuga-playing] .tabBtn {
+  background: transparent;
+  transition: none;
+}
+
+.tabsGroup[data-sakuga-playing] .tabBtn[aria-selected='true'] {
+  border-color: transparent;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tabBtn span {
+    transition: transform 180ms cubic-bezier(.3, 1.6, .5, 1);
+  }
+}
+
+.tabsGroup[data-sakuga-playing] .tabBtn span {
+  position: relative;
+  color: var(--color-bianco-ferrari);
+  mix-blend-mode: difference;
+}
+
+.tabsGroup[data-sakuga-playing] .tabBtn[aria-selected='true'] span {
+  transform: translateY(-5px);
 }
 
 .tabActive {

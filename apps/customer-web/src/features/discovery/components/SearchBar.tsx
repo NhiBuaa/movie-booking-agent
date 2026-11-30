@@ -20,7 +20,7 @@ export const SearchBar: React.FC = () => {
   };
 
   return (
-    <section className={styles.searchSection} aria-label="Quick Search">
+    <section className={styles.searchSection} aria-label="Quick Search" data-discovery-reveal>
       <h2 className={styles.searchLabel}>Tìm kiếm phim</h2>
       <form className={styles.searchBarForm} onSubmit={handleSubmit}>
         <div className={`${styles.inputWrapper} ${isFocused ? styles.inputWrapperFocus : ''}`}>
@@ -37,6 +37,7 @@ export const SearchBar: React.FC = () => {
           {query && (
             <button
               type="button"
+              data-sakuga-button
               className={styles.clearBtn}
               onClick={() => setQuery('')}
               aria-label="Xóa tìm kiếm"

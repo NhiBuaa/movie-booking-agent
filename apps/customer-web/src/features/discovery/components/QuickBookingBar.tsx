@@ -41,7 +41,7 @@ export const QuickBookingBar: React.FC = () => {
   };
 
   return (
-    <section className={styles.quickBookingSection} aria-label="Quick Booking" ref={containerRef}>
+    <section className={styles.quickBookingSection} aria-label="Quick Booking" ref={containerRef} data-discovery-reveal>
       <div className={styles.band}>
         <div className={styles.labelGroup}>
           <Zap size={14} color="#da291c" fill="#da291c" className={styles.boltIcon} aria-hidden="true" />
@@ -53,6 +53,7 @@ export const QuickBookingBar: React.FC = () => {
           <div className={styles.selectWrapper}>
             <button
               type="button"
+              data-sakuga-button
               className={`${styles.selectTrigger} ${openDropdown === 'cinema' ? styles.selectTriggerOpen : ''}`}
               onClick={() => setOpenDropdown(openDropdown === 'cinema' ? null : 'cinema')}
               aria-expanded={openDropdown === 'cinema'}
@@ -95,6 +96,7 @@ export const QuickBookingBar: React.FC = () => {
           <div className={styles.selectWrapper}>
             <button
               type="button"
+              data-sakuga-button
               disabled={!isMovieEnabled}
               className={`${styles.selectTrigger} ${!isMovieEnabled ? styles.disabled : ''} ${openDropdown === 'movie' ? styles.selectTriggerOpen : ''}`}
               onClick={() => isMovieEnabled && setOpenDropdown(openDropdown === 'movie' ? null : 'movie')}
@@ -139,6 +141,7 @@ export const QuickBookingBar: React.FC = () => {
           <div className={styles.selectWrapper}>
             <button
               type="button"
+              data-sakuga-button
               disabled={!isDateEnabled}
               className={`${styles.selectTrigger} ${!isDateEnabled ? styles.disabled : ''} ${openDropdown === 'date' ? styles.selectTriggerOpen : ''}`}
               onClick={() => isDateEnabled && setOpenDropdown(openDropdown === 'date' ? null : 'date')}
@@ -183,6 +186,7 @@ export const QuickBookingBar: React.FC = () => {
           <div className={styles.selectWrapper}>
             <button
               type="button"
+              data-sakuga-button
               disabled={!isShowtimeEnabled}
               className={`${styles.selectTrigger} ${!isShowtimeEnabled ? styles.disabled : ''} ${openDropdown === 'showtime' ? styles.selectTriggerOpen : ''}`}
               onClick={() => isShowtimeEnabled && setOpenDropdown(openDropdown === 'showtime' ? null : 'showtime')}

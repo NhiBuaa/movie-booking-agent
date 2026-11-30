@@ -88,7 +88,6 @@ describe('@platform/contracts — Domain Integrity & Type Invariants', () => {
     const holdReq: CreateHoldRequest = {
       showtimeId: 'st-1930',
       seatIds: ['F5', 'F6'],
-      userEmail: 'nhibuaa@cinora.vn',
     };
 
     const holdResp: CreateHoldResponse = {

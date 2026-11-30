@@ -2,9 +2,10 @@
 
 **Feature Branch**: Worktree Codex quản lý, detached HEAD; chưa tạo nhánh phát hành.
 **Created**: 2026-11-20
-**Status**: Accepted — v0.3.2, làm rõ trạng thái/nguồn sau rà checklist; giữ hành vi và SC của v0.3.1. Bản nền v0.3.0 được duyệt trong hội thoại ngày 2026-11-20; ba nhóm quyết định mật khẩu sau đó được chủ sản phẩm chọn A. Chủ sản phẩm đã cho chuyển sang tasks, yêu cầu hoàn tất review tài liệu và đồng ý cách tính giới hạn thử sai ghi tại plan v0.3.0. Chưa cấp quyền code/cài đặt/runtime.
-**Approval**: “tôi duyệt bản spec này”, hội thoại A-03 ngày 2026-11-20. SHA256 nội dung được trình duyệt trước khi bổ sung ghi nhận phê duyệt: `FE88A03201D8510F98242CBF174D39927BE5ED72AD069F923FB0026415475D87`; code nền `2a007797ac9ce542d9747aad0f44f3e430eec581`. Chưa có commit hoặc URL phê duyệt riêng; thay đổi trạng thái này không tự chọn giá trị PWD còn mở.
+**Status**: Accepted — v0.3.3 (bổ sung đăng nhập bằng email hoặc số điện thoại duy nhất và đồng bộ bố cục S31 Figma `598:1160` cho phần Web ngoài Header/Footer theo yêu cầu chủ sản phẩm ngày `2026-11-29`; giữ hành vi lõi, PWD-001…005 và SC của v0.3.2).
+**Approval**: “tôi duyệt bản spec này”, hội thoại A-03 ngày 2026-11-20 (bản nền v0.3.0, SHA256 `FE88A03201D8510F98242CBF174D39927BE5ED72AD069F923FB0026415475D87`); phần delta bổ sung email/số điện thoại và đồng bộ Figma S31 được chủ sản phẩm giao trực tiếp ngày 2026-11-29.
 **Input**: Chuẩn bị một spec A-03 cho Customer Web và Customer Mobile iOS/Android; có cả phiên thường và phiên ghi nhớ. Có thể chia triển khai Web trước, Mobile sau trong plan. Chưa viết code/migration, cài dependency, commit/push/merge/deploy.
+**Implementation Sync (`2026-11-29`)**: Đợt **Customer Web + Identity Service + Docker (`dev`/`prd`)** đã được triển khai và merge lên `main` (`208c2ec0cfd5d7e704c414e5bda62b0e62643790`, PR #12); nhánh bổ sung hiện tại đồng bộ S31 Figma và hỗ trợ đăng nhập bằng email hoặc số điện thoại duy nhất. Đợt **Customer Mobile (`US4`, `T003`, `T035`–`T043`)** và **closeout tổng thể (`T046`–`T048`)** vẫn chưa triển khai; trạng thái Web không thay bằng chứng cho iOS/Android.
 
 ## Phạm vi và nguồn thẩm quyền
 
@@ -14,9 +15,9 @@ Kế thừa [A-03 và BR-01/02/36/38/41](../../03-product/use-cases.md), [mô t�
 
 UI giữ [DESIGN](../../../DESIGN.md), [PRODUCT Customer Web](../../../apps/customer-web/PRODUCT.md), [PRODUCT Customer Mobile](../../../apps/customer-mobile/PRODUCT.md) và [chuẩn UI](../../04-standards/ui-quality.md). Web và native có tương tác/điều hướng phù hợp nền tảng theo [ADR-0002](../../06-decisions/0002-customer-organizer-app-boundaries.md). [sources.md](sources.md) ghi nguồn NFR/DB chưa hợp nhất, dấu kiểm phiên bản và code đối chiếu; không tạo bộ chuẩn NFR/DB thứ hai.
 
-**Trong phạm vi đã duyệt:** đăng nhập email/mật khẩu, phiên thường/ghi nhớ, khôi phục trạng thái sau tải lại hoặc mở lại app, đăng xuất phiên hiện tại, danh tính thật tại ranh giới app/API của hai kênh, trạng thái lỗi/hết phiên/thiếu quyền, vòng đời native và kiểm chứng ranh giới hai tài khoản. Một bộ spec–plan–tasks tại thư mục này; yêu cầu chung áp dụng cả hai app, phần riêng và bằng chứng nghiệm thu tách theo nền tảng.
+**Trong phạm vi đã duyệt:** đăng nhập bằng email hoặc số điện thoại duy nhất (khi tài khoản có gắn số điện thoại chuẩn hóa) và mật khẩu, phiên thường/ghi nhớ, khôi phục trạng thái sau tải lại hoặc mở lại app, đăng xuất phiên hiện tại, danh tính thật tại ranh giới app/API của hai kênh, trạng thái lỗi/hết phiên/thiếu quyền, vòng đời native và kiểm chứng ranh giới hai tài khoản. UI trang đăng nhập Customer Web đồng bộ phần nội dung chính với Figma S31 (`598:1160`, giữ nguyên Header/Footer chung của app Web, giữ hai nút Google/Apple ở trạng thái giao diện chờ với thông báo trung thực chưa kích hoạt OAuth thật). Một bộ spec–plan–tasks tại thư mục này; yêu cầu chung áp dụng cả hai app, phần riêng và bằng chứng nghiệm thu tách theo nền tảng.
 
-**Ngoài phạm vi:** triển khai A-01/A-02/A-04/A-05, xóa tài khoản, Organizer Web/Mobile, đăng nhập/cấp quyền vận hành và quản lý MFA, Google/Apple/điện thoại/OTP/SMS/SSO/sinh trắc học, quản lý hoặc đăng xuất mọi phiên, cá nhân hóa, toàn bộ Core runtime và thanh toán thật. Không triển khai đầy đủ kho vé offline B-07; chỉ kiểm ranh giới phiên/cache riêng tư nếu có dữ liệu thử liên quan. Các luồng tài khoản liên quan chỉ có liên kết khi khả năng thực tế hỗ trợ; không giả thành công hoặc xây thêm chúng để hoàn tất A-03.
+**Ngoài phạm vi:** triển khai A-01/A-02/A-04/A-05, xóa tài khoản, Organizer Web/Mobile, đăng nhập/cấp quyền vận hành và quản lý MFA, xác thực Google/Apple OAuth thật, đăng nhập OTP/SMS không mật khẩu hoặc sinh trắc học, đặt vé tư cách khách không có tài khoản, quản lý hoặc đăng xuất mọi phiên, cá nhân hóa, toàn bộ Core runtime và thanh toán thật. Không triển khai đầy đủ kho vé offline B-07; chỉ kiểm ranh giới phiên/cache riêng tư nếu có dữ liệu thử liên quan. Các luồng tài khoản liên quan chỉ có liên kết khi khả năng thực tế hỗ trợ; không giả thành công hoặc xây thêm chúng để hoàn tất A-03.
 
 ### Phạm vi nền tảng và nghiệm thu
 
@@ -32,6 +33,10 @@ không chứng minh hệ còn lại. Plan có thể chia đợt Web trước, Mo
 kết luận phần có bằng chứng, không coi cả A-03 đã hoàn tất khi còn nền tảng chưa kiểm.
 
 ## Clarifications
+
+### Session 2026-11-29 (Đồng bộ Figma S31 & Đăng nhập Email / Số điện thoại)
+
+- Q: Phạm vi đồng bộ thiết kế Figma S31 (`598:1160`) và định danh đăng nhập của A-03 trên Customer Web? → A: Chủ sản phẩm yêu cầu: (1) Đồng bộ phần nội dung chính của trang `/auth/login` (SubNav, khối trái quyền lợi, thẻ phải form đăng nhập, dải cam kết bảo mật TLS 1.3) theo Figma S31, giữ nguyên Header và Footer chung hiện có của Web và giữ hai nút Google/Apple ở giao diện (chưa nối OAuth thật, phản hồi trung thực khi bấm); (2) Đặt `users.phone_number` là `UNIQUE` trong PostgreSQL Identity và cho phép khách đăng nhập bằng email hoặc số điện thoại + mật khẩu; (3) Placeholder ô mật khẩu giữ trung tính (`Nhập mật khẩu của bạn`) đúng chính sách mật khẩu hiện hành, không hiển thị ràng buộc “tối thiểu 8 ký tự” như Figma mẫu.
 
 ### Session 2026-11-20
 
@@ -58,17 +63,17 @@ nguồn Identity và service nghiệp vụ quyết định, không tạo chính 
 
 ### User Story 1 — Đăng nhập đúng tài khoản (Priority: P1)
 
-Khách nhập email/mật khẩu, chọn ghi nhớ hoặc không, và nhận kết quả xác thực đúng tài khoản.
+Khách nhập email hoặc số điện thoại duy nhất của tài khoản cùng mật khẩu, chọn ghi nhớ hoặc không, và nhận kết quả xác thực đúng tài khoản.
 
 **Why this priority**: Danh tính đúng là điều kiện truy cập dữ liệu riêng tư và tiếp tục mua vé.
-**Independent Test**: Hai tài khoản thử có sẵn, một đã xác minh email và một chưa, dùng trên Web/iOS/Android; đối chiếu nguồn danh tính và UI từng kênh, không chỉ URL hoặc màn hình chuyển hướng.
+**Independent Test**: Hai tài khoản thử có sẵn, một đã xác minh email và một chưa (cùng kiểm tra cả đăng nhập bằng email và số điện thoại duy nhất hợp lệ), dùng trên Web/iOS/Android; đối chiếu nguồn danh tính và UI từng kênh, không chỉ URL hoặc màn hình chuyển hướng.
 
 **Acceptance Scenarios**:
 
-1. **Given** tài khoản hợp lệ, **When** nhập đúng email/mật khẩu, **Then** có phiên đúng tài khoản và danh tính tối thiểu đúng người; không tự cấp quyền vận hành hoặc xác minh email.
-2. **Given** email chưa xác minh, **When** đăng nhập đúng, **Then** vẫn đăng nhập được; yêu cầu giữ ghế/mua vé bị từ chối với hướng dẫn xác minh và không tạo hold/đơn.
-3. **Given** email không tồn tại hoặc mật khẩu sai, **When** gửi form, **Then** không tạo phiên; phản hồi không phân biệt hai trường hợp, cho sửa đầu vào hoặc mở đường khôi phục được hỗ trợ.
-4. **Given** email/mật khẩu trống, email sai định dạng hoặc số điện thoại, **When** gửi form, **Then** có lỗi đầu vào dễ hiểu và không có phiên thành công.
+1. **Given** tài khoản hợp lệ, **When** nhập đúng email (hoặc số điện thoại đã gắn với tài khoản) và mật khẩu, **Then** có phiên đúng tài khoản và danh tính tối thiểu đúng người; không tự cấp quyền vận hành hoặc xác minh email.
+2. **Given** email chưa xác minh, **When** đăng nhập đúng bằng email hoặc số điện thoại, **Then** vẫn đăng nhập được; yêu cầu giữ ghế/mua vé bị từ chối với hướng dẫn xác minh và không tạo hold/đơn.
+3. **Given** email/số điện thoại không tồn tại hoặc mật khẩu sai, **When** gửi form, **Then** không tạo phiên; phản hồi không phân biệt hai trường hợp, cho sửa đầu vào hoặc mở đường khôi phục được hỗ trợ.
+4. **Given** định danh/mật khẩu trống hoặc email/số điện thoại không đúng định dạng chuẩn hóa, **When** gửi form, **Then** có lỗi đầu vào dễ hiểu và không có phiên thành công.
 5. **Given** có điểm đến nội bộ cần đăng nhập, **When** đăng nhập thành công, **Then** quay lại đích hợp lệ sau kiểm quyền/điều kiện; không tự phát lại giữ ghế/đơn/thanh toán. Không có đích phù hợp thì về Khám phá.
 6. **Given** tài khoản có mật khẩu cũ chỉ chưa đạt chính sách tạo mới và không có bằng chứng bị lộ, **When** nhập đúng theo cơ chế đã lưu, **Then** được xác minh theo PWD-005, không tự trim/cắt/đổi chuẩn hóa hoặc chặn chỉ vì tiêu chí mới.
 7. **Given** có bằng chứng mật khẩu bị lộ, **When** đăng nhập, **Then** không cấp phiên mới; hướng đổi/reset khi luồng đó được hỗ trợ, không quảng cáo luồng chưa triển khai như đã hoạt động.
@@ -139,8 +144,8 @@ mất mạng, lỗi dữ liệu phiên và đổi tài khoản. Dữ liệu riê
 
 ### Functional Requirements
 
-- **FR-001**: Chỉ email/mật khẩu cho đăng nhập khách; bỏ hành động/nhãn Google/Apple, điện thoại/OTP và đặt vé khách giả chức năng khỏi luồng này.
-- **FR-002**: Form rỗng ban đầu, có nhãn, hỗ trợ trình quản lý mật khẩu, ẩn/hiện mật khẩu có tên truy cập; không điền sẵn dữ liệu cá nhân/mật khẩu mẫu.
+- **FR-001**: Cho phép khách đăng nhập bằng email hoặc số điện thoại duy nhất (chuẩn Việt Nam `0...` hoặc `+84...`) kết hợp mật khẩu; không hỗ trợ đăng nhập OTP/SMS không mật khẩu hoặc đặt vé khách giả chức năng. Trên giao diện Web S31, giữ hai nút Google/Apple ở dạng placeholder trực quan chưa kích hoạt OAuth thật và thông báo trung thực khi người dùng bấm.
+- **FR-002**: Form rỗng ban đầu, có nhãn rõ ràng (`Email hoặc Số điện thoại`, `Mật khẩu`), hỗ trợ trình quản lý mật khẩu, placeholder mật khẩu giữ trung tính (`Nhập mật khẩu của bạn` — không hiển thị rule “tối thiểu 8 ký tự”), ẩn/hiện mật khẩu có tên truy cập; không điền sẵn dữ liệu cá nhân/mật khẩu mẫu.
 - **FR-003**: Chỉ công bố thành công sau xác thực; không tự tạo tài khoản/quyền/xác minh email/số dư hội viên khi login.
 - **FR-004**: Cả Web và Mobile có phiên thường và ghi nhớ; mặc định ghi nhớ tắt theo spec nền đã duyệt. Cả hai hữu hạn, có thể vô hiệu; không lưu mật khẩu. Idle/max, hành vi đóng/mở trình duyệt hoặc app, ra nền/quay lại và gia hạn từng nền tảng theo plan đúng phiên bản được dùng chia tasks, không lấy mặc định thư viện làm quyết định.
 - **FR-005**: Khôi phục trạng thái từ phiên đã kiểm chứng; hiển thị danh tính tối thiểu đúng chủ, không dùng đơn/vé/điểm/hạng mẫu như dữ liệu thật của người vừa đăng nhập.
@@ -150,7 +155,7 @@ mất mạng, lỗi dữ liệu phiên và đổi tài khoản. Dữ liệu riê
 - **FR-009**: Từ chối phiên thiếu/sai/hết hạn/vô hiệu và tài khoản không còn được phép; không phục hồi từ cache hoặc gia hạn trái phép khi nguồn danh tính không đáp ứng.
 - **FR-010**: Logout thông thường vô hiệu phiên hiện tại phía máy chủ, gồm các tab/định danh xoay vòng cùng phiên logic; giữ phiên độc lập khác. Không thêm logout mọi phiên.
 - **FR-011**: Logout/đổi tài khoản khóa/xóa dữ liệu riêng tư phía app, kể cả cache vé/QR nếu có, chặn Back/refresh/mở lại app/liên kết/phản hồi muộn làm lộ người trước. Khi hết phiên, khóa dữ liệu online gắn phiên và yêu cầu xác thực lại; quyền xem snapshot vé offline khi hết phiên không được tự quyết ngoài chính sách B-07. Không xóa dữ liệu nghiệp vụ, hủy hold/đơn hay đảo giao dịch. Mất kết nối không tự là hết phiên hoặc lý do xóa vé đã lưu.
-- **FR-012**: Sai mật khẩu/email không tồn tại dùng phản hồi không phân biệt; lỗi đầu vào/chờ/dịch vụ/giới hạn thử sai có đường khôi phục trung thực, không lộ hồ sơ/chi tiết nội bộ.
+- **FR-012**: Sai mật khẩu hoặc email/số điện thoại không tồn tại dùng phản hồi không phân biệt; lỗi đầu vào/chờ/dịch vụ/giới hạn thử sai có đường khôi phục trung thực, không lộ hồ sơ/chi tiết nội bộ.
 - **FR-013**: Có chống thử mật khẩu tại máy chủ và giới hạn chờ. Ngưỡng, cách tính và phạm vi khóa tạm phải được duyệt trong plan trước code; không tự thêm khóa vĩnh viễn, CAPTCHA hay MFA khách.
 - **FR-014**: Không để mật khẩu/bằng chứng phiên/bí mật vào URL, chẩn đoán, AI hoặc phản hồi không cần thiết; kế thừa giới hạn NFR-PRIV-01 cho log/trace được bật trong phạm vi.
 - **FR-015**: Điểm đến sau login thuộc app Customer đang dùng, đúng quyền; Web kiểm đích nội bộ, Mobile kiểm liên kết/đích native khi mở mới hoặc quay lại app. Mặc định Khám phá; không tự phát lại giao dịch hoặc đặt lại TTL, không truyền credential trong liên kết.
@@ -166,7 +171,7 @@ mất mạng, lỗi dữ liệu phiên và đổi tài khoản. Dữ liệu riê
 
 ### Key Entities *(include if feature involves data)*
 
-- **Tài khoản khách**: định danh ổn định, email, bằng chứng mật khẩu, trạng thái xác minh/khả năng sử dụng; Identity sở hữu. Điện thoại tùy chọn không là định danh login đợt này.
+- **Tài khoản khách**: định danh ổn định, email (duy nhất), số điện thoại tùy chọn nhưng duy nhất ở cấp DB khi khác `NULL` (chuẩn hóa `+84...`/`0...`), bằng chứng mật khẩu, trạng thái xác minh/khả năng sử dụng; Identity sở hữu. Cả email và số điện thoại đều dùng làm định danh khởi tạo tra cứu đăng nhập kèm mật khẩu.
 - **Phiên đăng nhập**: một tài khoản, một phiên logic, lựa chọn thường/ghi nhớ, hạn và vô hiệu; tab chung phiên khác phiên độc lập/thiết bị vật lý.
 - **Trạng thái phía app**: phản ánh danh tính đã kiểm; cache/draft riêng tư giới hạn theo tài khoản và vòng đời phiên.
 - **Bằng chứng quyền API**: khác phiên, không tự cấp mọi quyền; hợp đồng cấp/hạn/thu hồi phải thiết kế. Không áp 90/15 phút của vận hành cho khách.

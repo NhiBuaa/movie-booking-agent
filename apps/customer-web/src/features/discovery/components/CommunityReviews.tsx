@@ -11,7 +11,7 @@ interface CommunityReviewsProps {
 export const CommunityReviews: React.FC<CommunityReviewsProps> = ({ reviews }) => {
   return (
     <section className={styles.reviewsSection} aria-label="Community Reviews">
-      <div className={styles.sectionHeader}>
+      <div className={styles.sectionHeader} data-discovery-reveal>
         <div>
           <h2 className={styles.heading}>ĐÁNH GIÁ TỪ CỘNG ĐỒNG</h2>
           <p className={styles.scoreSubtitle}>
@@ -26,7 +26,7 @@ export const CommunityReviews: React.FC<CommunityReviewsProps> = ({ reviews }) =
 
       <div className={styles.reviewsGrid}>
         {reviews.map((rev) => (
-          <div key={rev.id} className={styles.reviewCard}>
+          <div key={rev.id} className={styles.reviewCard} data-discovery-reveal="card">
             <div className={styles.authorLine}>
               {rev.author} · [{rev.badge}]
             </div>
@@ -38,7 +38,7 @@ export const CommunityReviews: React.FC<CommunityReviewsProps> = ({ reviews }) =
         ))}
       </div>
 
-      <div className={styles.allReviewsCenter}>
+      <div className={styles.allReviewsCenter} data-discovery-reveal>
         <Link href="/reviews" className={styles.allReviewsBtn}>
           <span>XEM TOÀN BỘ 1.250 ĐÁNH GIÁ</span>
           <ArrowRight size={14} className={styles.arrowIcon} aria-hidden="true" />

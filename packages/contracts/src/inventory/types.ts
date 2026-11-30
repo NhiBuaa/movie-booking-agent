@@ -33,12 +33,11 @@ export interface SeatMapDto {
 /**
  * Atomic All-or-Nothing Hold Request.
  * Enforces F12 constraint: 1 to 6 seats max.
+ * Customer ownership is derived server-side exclusively from verified AuthContext.
  */
 export interface CreateHoldRequest {
   showtimeId: string;
   seatIds: string[]; // 1 to 6 seats
-  userId?: string;
-  userEmail?: string;
 }
 
 export interface HeldSeatItemDto {
@@ -64,7 +63,6 @@ export interface CreateHoldResponse {
 export interface ReleaseHoldRequest {
   holdId: string;
   reason?: 'USER_CANCELLED' | 'SESSION_TIMEOUT' | 'PAYMENT_EXPIRED';
-  userEmail?: string;
 }
 
 export interface HoldDetailsDto {

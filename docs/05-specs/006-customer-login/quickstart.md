@@ -1,7 +1,7 @@
-# Hướng dẫn kiểm chứng — A-03 (đề xuất, chưa chạy)
+# Hướng dẫn kiểm chứng — A-03 (Đã hợp nhất Web + Identity tại PR #12 / `208c2ec`; cập nhật S31 & SĐT trên `feat/customer-login-web`; Mobile `US4` chưa triển khai)
 
-Áp dụng theo [plan v0.3.0](plan.md) và [tasks v0.2.0](tasks.md) sau khi có quyền triển khai riêng. Chủ sản phẩm đã yêu cầu chuyển sang chia tasks và hoàn tất review tài liệu; hiện chỉ có tài liệu;
-Identity/native runtime, scripts mới, DB fixture và cấu hình dưới đây chưa được tạo hoặc thực thi.
+Áp dụng theo [plan v0.3.0](plan.md) và [tasks v0.2.0](tasks.md).
+**Trạng thái hiện tại (`2026-11-29`, `main` `208c2ec` + nhánh bổ sung `feat/customer-login-web` chưa merge):** Phần **Identity Service + Customer Web + Docker Compose (`dev`/`prd`)** đã được triển khai và merge tại PR #12; đợt bổ sung ngày `2026-11-29` thêm ràng buộc `UNIQUE` trên `users.phone_number`, endpoint `POST /api/auth/sign-in/identifier` (email hoặc SĐT duy nhất) và đồng bộ giao diện `/auth/login` Web theo Figma S31 (`598:1160`, giữ Header/Footer chung, nút Google/Apple ở giao diện chờ thông báo trung thực và placeholder mật khẩu trung tính). Phần **Customer Mobile (`US4`)** và closeout toàn tính năng (`T046`–`T048`) vẫn chưa triển khai. Xem hướng dẫn thao tác chạy Docker Compose tại [hướng dẫn chạy cục bộ Auth và Docker](../../07-guides/local-auth-and-docker.md).
 
 ## 1. Điều kiện và ranh giới môi trường
 
@@ -24,19 +24,28 @@ Identity/native runtime, scripts mới, DB fixture và cấu hình dưới đây
 
 ## 3. Commands kiểm kỹ thuật
 
-Các lệnh đã có ở root, chỉ chạy sau implementation/authority phù hợp:
+Các lệnh đã tồn tại và hoạt động ở root trên `main` (`208c2ec`):
 
 ```powershell
 npm test
 npm run test:all
+npm run test:identity:unit
+npm run test:identity
 npm run typecheck
 npm run build
+npm run test:e2e --workspace=apps/customer-web
 ```
 
-Scripts dự kiến thuộc workspaces mới, **chưa tồn tại hiện tại**, phải được tasks tạo trước khi dùng:
+Scripts khởi chạy stack Docker kiểm thử cục bộ (`dev` và đánh giá `prd` qua Caddy TLS):
 
 ```powershell
-npm test --workspace=@platform/identity-service
+docker compose -f docker-compose.dev.yml --profile seed up --build
+docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
+```
+
+Script dự kiến cho native Mobile hiện **chưa tồn tại** (chờ triển khai `US4`):
+
+```powershell
 npm test --workspace=@platform/customer-mobile
 ```
 
@@ -48,14 +57,14 @@ khi được cấp quyền và có prerequisite; không mời hệ thống trả
 
 | Nhóm / reference | Ca và kết quả mong đợi |
 |---|---|
-| US1 / SC-001,007 | Verified/unverified đúng email/password login được, cùng subject các kênh; sai/trống/phone không tạo phiên. Legacy đúng nhưng yếu theo policy mới vẫn xác minh theo version cũ; known-compromised không có phiên mới. |
+| US1 / SC-001,007 | Verified/unverified đúng email hoặc số điện thoại duy nhất (`0...`/`+84...`) + password login được, cùng subject các kênh; sai định dạng/trống/tài khoản không tồn tại/SĐT chưa gắn tài khoản không tạo phiên. Legacy đúng nhưng yếu theo policy mới vẫn xác minh theo version cũ; known-compromised không có phiên mới. |
 | US1 / SC-006 | Unverified không hold/mua, không side effect. PENDING_CLOSURE login/đọc đơn cũ nhưng không mua mới. LOCKED/DELETED không login; không lộ trạng thái qua lỗi public. |
 | US2 / SC-003 | Mỗi mode tại trước/đúng/sau idle và absolute; activity có điều kiện, polling/background không kéo hạn; expired không được touch làm sống lại. Phiên độc lập còn đúng quyền sau logout nơi khác. |
 | US2 / SC-002,008 | Hai tab chung phiên, Web và Mobile riêng, logout/retry/đổi A→B; Back/refresh/reopen/deep link và response muộn không hiện người cũ. Gây race login/logout/touch, cả Set-Cookie cũ, không chỉ React state. |
 | US2 / SC-003,005 | DB outage lúc read/delete/postcondition: 503 LOGOUT_UNCONFIRMED, UI khóa và credential retry an toàn; ENDED chỉ khi nguồn xác nhận. Không log cookie/password. |
 | US3 / SC-002,006 | Gọi thẳng hold/release/orders/payment intent/tickets, thay body/header email/userId và ID tài nguyên khác; 0 dữ liệu/side effect trái quyền. Missing owner không bypass. |
-| US3 / SC-005 | Brute-force nhiều replica theo email/IP, Redis down, hash busy, body quá lớn; codes/Retry-After đúng, không làm lỗi tài khoản tồn tại khác tài khoản không tồn tại. |
-| US3 / FR-013 | Cách tính đã duyệt: trước/đúng/sau biên 15 phút, lần sai thứ 5, success trước ngưỡng, request trong lúc chờ và hết chờ; reset email không reset trần IP. Đối chiếu clock/counter, không giả lỗi nguồn thành sai mật khẩu. |
+| US3 / SC-005 | Brute-force nhiều replica theo định danh canonical (email hoặc SĐT)/IP, Redis down, hash busy, body quá lớn; codes/Retry-After đúng, không làm lỗi tài khoản tồn tại khác tài khoản không tồn tại. |
+| US3 / FR-013 | Cách tính đã duyệt: trước/đúng/sau biên 15 phút, lần sai thứ 5, success trước ngưỡng, request trong lúc chờ và hết chờ; reset bộ đếm theo định danh không reset trần IP. Đối chiếu clock/counter, không giả lỗi nguồn thành sai mật khẩu. |
 | US3 / SC-006 | Public catalog và webhook có HMAC đúng vẫn hoạt động khi Identity lỗi/không cookie; HMAC sai vẫn bị từ chối, login không thay xác minh tiền/vé. Không gộp hành vi khách vào account. |
 | US4 / SC-004,008 | iOS/Android cold open/resume/OS kill, remembered/standard, storage mất/hỏng, offline login, unsafe link, account switch; không fake success, không dùng QR/cache làm credential. |
 | UI / SC-004 | Web keyboard/focus/errors/reflow; native VoiceOver/TalkBack, chữ hệ thống, keyboard/Back/vùng chạm; cả chờ/lỗi/hết phiên, không chỉ màn hình mặc định. |
@@ -99,7 +108,7 @@ Giá trị tương phản/vùng chạm lấy từ [chuẩn UI](../../04-standard
 
 | Nhóm | Phạm vi yêu cầu đã có | Kết quả phải phân biệt khi kiểm |
 |---|---|---|
-| Nhãn và ngữ nghĩa | Email/password, ẩn/hiện, ghi nhớ, submit/logout/retry, đường về công khai | Tên/vai trò/trạng thái truy cập được; autofill/paste không bị vô hiệu trái FR-002 |
+| Nhãn và ngữ nghĩa | Email hoặc Số điện thoại/password (placeholder trung tính), ẩn/hiện, ghi nhớ, Google/Apple trạng thái chờ thông báo trung thực, submit/logout/retry, đường về công khai | Tên/vai trò/trạng thái truy cập được; autofill/paste không bị vô hiệu trái FR-002 |
 | Bàn phím và focus | Web theo chuẩn UI; native theo tương tác hệ và công nghệ trợ năng | Thứ tự hợp lý, focus thấy được/không bị che hoặc kẹt; vị trí sau lỗi/đổi màn hình rõ |
 | Lỗi và chờ | Đúng/sai đầu vào, dịch vụ lỗi, giới hạn thử sai, hết phiên và logout chưa xác nhận | Lỗi gắn trường, thông báo trạng thái nhận biết được; không chỉ đổi màu hoặc chỉ có biểu tượng |
 | Cỡ chữ và bố cục | Web zoom/reflow; native chữ theo hệ, safe area và bàn phím mở | Nội dung/hành động chính không mất; control đạt vùng chạm và tương phản theo chuẩn UI |
@@ -132,7 +141,7 @@ merge hoặc deploy. Tasks/analyze được mở theo yêu cầu “phân thành
 
 Đọc [spec](spec.md) → [plan](plan.md) và thiết kế liên quan → [tasks](tasks.md), cùng kết quả
 [review toàn diện](checklists/feature-quality.md) và [review mật khẩu](checklists/password-policy.md).
-Phiên bản bàn giao: spec v0.3.2, plan v0.3.0, tasks v0.2.0; chuẩn mật khẩu chung giữ v0.2.0.
+Phiên bản bàn giao: spec nền v0.3.2 (bổ sung SĐT + Figma S31 v0.3.3), plan v0.3.0, tasks v0.2.0; chuẩn mật khẩu chung giữ v0.2.0.
 Phê duyệt gắn hội thoại/hash bản gốc tại plan, không có commit/URL phê duyệt mới được bịa ra.
 
 - Đợt Web: nền Identity/contracts và US1–US3, T044/T045 phần Web; US1 riêng chỉ là mốc thử cô lập.

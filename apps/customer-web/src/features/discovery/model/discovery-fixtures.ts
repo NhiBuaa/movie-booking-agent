@@ -10,7 +10,7 @@ export const MOVIES_FIXTURE: MovieItem[] = [
     durationMinutes: 115,
     genres: ['Tâm lý', 'Tình cảm'],
     posterUrl: '/images/artworks/train-chuyen-tau-cuoi-he.png',
-    backdropUrl: '/images/artworks/train-chuyen-tau-cuoi-he.png',
+    backdropUrl: '/images/artworks/backdrop_chuyen_tau_cuoi_he.png',
     isHero: true,
     status: 'showing',
   },

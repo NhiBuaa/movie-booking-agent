@@ -7,19 +7,19 @@ import { MovieGallery } from './MovieGallery';
 import { FeaturedCinemas } from './FeaturedCinemas';
 import { ExclusiveVouchers } from './ExclusiveVouchers';
 import { CommunityReviews } from './CommunityReviews';
+import { DiscoveryMotion } from './DiscoveryMotion';
 import {
   MOVIES_FIXTURE,
   CINEMAS_FIXTURE,
   VOUCHERS_FIXTURE,
   REVIEWS_FIXTURE,
 } from '../model/discovery-fixtures';
-import styles from '../styles/discovery-view.module.css';
 
 export const DiscoveryView: React.FC = () => {
   const heroMovie = MOVIES_FIXTURE.find((m) => m.isHero) || MOVIES_FIXTURE[0];
 
   return (
-    <main className={styles.discoveryView} id="main-content">
+    <DiscoveryMotion>
       {/* 1. Hero Spotlight */}
       <HeroBanner movie={heroMovie} />
 
@@ -43,6 +43,6 @@ export const DiscoveryView: React.FC = () => {
 
       {/* 8. Community Reviews */}
       <CommunityReviews reviews={REVIEWS_FIXTURE} />
-    </main>
+    </DiscoveryMotion>
   );
 };

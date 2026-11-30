@@ -1,7 +1,6 @@
 'use client';
 
 import React from 'react';
-import { Bot, Star, Ticket } from 'lucide-react';
 import styles from '../styles/auth.module.css';
 
 interface AuthStageLeftProps {
@@ -11,7 +10,7 @@ interface AuthStageLeftProps {
 export const AuthStageLeft: React.FC<AuthStageLeftProps> = ({ customSubtitle }) => {
   return (
     <div className={styles.stageLeft}>
-      {/* 01 / Landscape Backdrop Banner (Giống Figma S31) */}
+      {/* 01 / Landscape Backdrop Banner (Figma S31) */}
       <div className={styles.landscapeBanner}>
         <img
           src="/images/artworks/backdrop_chuyen_tau_cuoi_he.png"
@@ -19,9 +18,9 @@ export const AuthStageLeft: React.FC<AuthStageLeftProps> = ({ customSubtitle }) 
           className={styles.bannerImg}
         />
         <div className={styles.bannerOverlay}>
-          <h4 className={styles.bannerTitle}>
+          <p className={styles.bannerTitle}>
             Chuyến Tàu Cuối Hè — Định dạng IMAX Laser tại CGV Vincom Đồng Khởi
-          </h4>
+          </p>
           <p className={styles.bannerMeta}>
             Tác phẩm điện ảnh được yêu thích nhất tuần · Đã xác thực 12.450 lượt vé
           </p>
@@ -37,14 +36,14 @@ export const AuthStageLeft: React.FC<AuthStageLeftProps> = ({ customSubtitle }) 
         </p>
       </div>
 
-      {/* 03 / 3 CineMember Perks (Icon + Text màu trắng, không border vuông bọc icon) */}
+      {/* 03 / 3 CineMember Perks (Figma S31: Rosso Corsa #DA291C 24x24 icons + #141414 surface) */}
       <div className={styles.perksList}>
         <div className={styles.perkItem}>
           <span className={styles.perkIconRaw} aria-hidden="true">
-            <Bot size={20} color="#ffffff" strokeWidth={2} />
+            <img src="/icons/auth-bot-red.svg" alt="" width={24} height={24} />
           </span>
           <div className={styles.perkTextCol}>
-            <h5 className={styles.perkTitle}>Trợ Lý Buaa AI Cá Nhân Hóa</h5>
+            <h3 className={styles.perkTitle}>Trợ Lý Buaa AI Cá Nhân Hóa</h3>
             <p className={styles.perkDesc}>
               Ghi nhớ rạp gần nhà, thể loại phim ưa thích và tự động gợi ý vị trí ghế tối ưu.
             </p>
@@ -53,10 +52,10 @@ export const AuthStageLeft: React.FC<AuthStageLeftProps> = ({ customSubtitle }) 
 
         <div className={styles.perkItem}>
           <span className={styles.perkIconRaw} aria-hidden="true">
-            <Star size={20} color="#ffffff" fill="#ffffff" strokeWidth={1.5} />
+            <img src="/icons/auth-star-red.svg" alt="" width={24} height={24} />
           </span>
           <div className={styles.perkTextCol}>
-            <h5 className={styles.perkTitle}>Tích Điểm Thưởng C-Points</h5>
+            <h3 className={styles.perkTitle}>Tích Điểm Thưởng C-Points</h3>
             <p className={styles.perkDesc}>
               Tích lũy 5% - 10% giá trị mỗi đơn vé và bắp nước để đổi vé xem phim miễn phí.
             </p>
@@ -65,10 +64,10 @@ export const AuthStageLeft: React.FC<AuthStageLeftProps> = ({ customSubtitle }) 
 
         <div className={styles.perkItem}>
           <span className={styles.perkIconRaw} aria-hidden="true">
-            <Ticket size={20} color="#ffffff" strokeWidth={2} />
+            <img src="/icons/auth-ticket-red.svg" alt="" width={24} height={24} />
           </span>
           <div className={styles.perkTextCol}>
-            <h5 className={styles.perkTitle}>Ví Voucher & Giữ Chỗ Linh Hoạt</h5>
+            <h3 className={styles.perkTitle}>Ví Voucher &amp; Giữ Chỗ Linh Hoạt</h3>
             <p className={styles.perkDesc}>
               Tự động áp dụng mã giảm giá tốt nhất và quản lý vé điện tử QR không cần in ấn.
             </p>
@@ -76,7 +75,7 @@ export const AuthStageLeft: React.FC<AuthStageLeftProps> = ({ customSubtitle }) 
         </div>
       </div>
 
-      {/* 04 / Quote triết lý điện ảnh ở đáy (Loại bỏ khung viền đỏ & border vuông) */}
+      {/* 04 / Quote triết lý điện ảnh ở đáy */}
       <p className={styles.bottomQuote}>
         “Điện ảnh không chỉ là giải trí, đó là những khoảnh khắc cảm xúc kết nối tâm hồn.”
       </p>

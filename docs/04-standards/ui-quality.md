@@ -40,7 +40,7 @@ Mọi màn hình hoặc thành phần UI mới phải trải qua 4 giai đoạn 
 - Bố cục responsive liền mạch qua các mốc breakpoint chính: Mobile (375px), Tablet (768px), Desktop (1280px), Wide Cinema Canvas (1760px).
 
 ### Giai đoạn 2 — Công thái học & Trạng thái (Interactions & States)
-- Mọi control tương tác phải có đầy đủ trạng thái: `Default`, `Hover` (con trỏ chuột), `Active/Pressed` (phản hồi co giãn nhẹ `scale(0.98)`), `Focus Visible` (viền đỏ 2px), và `Disabled`.
+- Điều khiển tương tác phải thể hiện rõ các trạng thái `Default`, `Hover` khi có con trỏ, `Active/Pressed`, `Focus Visible` với viền đỏ 2px và `Disabled` khi áp dụng. Chọn phản hồi nhấn theo [chuẩn chuyển động](motion-design.md) và [phạm vi Sakuga đã duyệt](../06-decisions/0037-sakuga-vfx-for-interface-motion.md).
 - App cảm ứng không bao giờ phụ thuộc vào hover để hoàn thành tác vụ.
 - Phản hồi tức thời (<50ms) đối với các thao tác chọn ghế, cập nhật số lượng combo và mở tab.
 - Thao tác chạm tối thiểu: Web 44×44 CSS px; iOS 44×44 pt; Android 48×48 dp.
@@ -52,7 +52,7 @@ Mọi màn hình hoặc thành phần UI mới phải trải qua 4 giai đoạn 
 
 ### Giai đoạn 4 — Hiệu năng khung hình & Chuyển động (Animation & Performance)
 - Tuân thủ chuẩn thiết kế chuyển động tại [`docs/04-standards/motion-design.md`](motion-design.md).
-- Web chỉ dùng `transform` và `opacity` cho chuyển động, tránh tính lại bố cục mỗi khung hình (layout thrashing/reflow).
+- Chuyển động phần tử Web dùng `transform` và `opacity` để tránh tính lại bố cục mỗi khung hình. Lớp vẽ Sakuga phải đáp ứng các ràng buộc hiệu năng và tương tác trong chuẩn chuyển động.
 - Ngân sách khung hình đạt chuẩn 60fps (16.6ms per frame).
 - Tôn trọng cài đặt giảm chuyển động `prefers-reduced-motion: reduce`.
 - Bắt buộc có bằng chứng đo lường thực tế từ trình duyệt (Web) hoặc simulator/thiết bị thật (Mobile) trước khi công bố hoàn tất; không suy ra độ mượt chỉ bằng việc đọc mã nguồn.
@@ -80,7 +80,7 @@ Giao diện không bao giờ để người dùng rơi vào trạng thái bế t
 
 ### 4.2 Tính liên tục bàn phím & cảm ứng (Keyboard & Touch Continuity)
 - **Bảo tồn vòng viền tiêu điểm (Focus Indicator):** Khi chuyển cảnh hoặc hiển thị nội dung mới, vòng viền focus (`outline: 2px solid #da291c; outline-offset: 2px`) phải luôn nhìn thấy rõ, không bị che khuất bởi mặt nạ animation.
-- **Phản hồi chạm (Touch Ergonomics):** Nút bấm và thẻ chạm phải cung cấp phản hồi cơ học tức thì (`active-press-scale: scale(0.98)` trong 80ms) trước khi chuyển trạng thái hoặc kích hoạt chuyển trang.
+- **Phản hồi chạm (Touch Ergonomics):** Phản hồi bắt đầu ngay khi thao tác. Trạng thái đích hoặc điều hướng cập nhật ngay, cùng lúc với hiệu ứng phù hợp. Giữ vùng chạm và tiêu điểm ổn định trong lúc hiệu ứng chạy.
 
 ### 4.3 Khả năng ngắt quãng và hủy bỏ chuyển động (Motion Interruption)
 - Khi người dùng nhấp đúp nhanh, đổi tab liên tục hoặc quay lại trang trước, mọi animation đang diễn ra phải lập tức dừng lại hoặc nhảy thẳng đến trạng thái kết thúc (instant settlement).

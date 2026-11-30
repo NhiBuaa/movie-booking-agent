@@ -1,0 +1,43 @@
+.heading {
+  position: relative;
+}
+
+.layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+}
+
+.titleLineMask {
+  position: absolute;
+  inset-inline: -3px;
+  overflow: hidden;
+}
+
+.titleLineMover {
+  display: block;
+  height: 100%;
+}
+
+.titleLineCopy {
+  position: absolute;
+  inset-inline-start: 3px;
+  width: calc(100% - 6px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .heading[data-title-reveal-active] {
+    color: transparent;
+  }
+
+  .heading[data-title-reveal-active]::selection {
+    color: var(--color-bianco-ferrari, #fff);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .layer {
+    display: none;
+  }
+}

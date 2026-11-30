@@ -1,47 +1,59 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
-  User,
+  AlertTriangle,
+  ArrowRight,
+  Bell,
+  Bot,
+  CheckCircle2,
+  ChevronRight,
   Crown,
   Gift,
-  Bell,
   HelpCircle,
-  CheckCircle2,
   Key,
-  ShieldCheck,
-  RefreshCw,
-  Bot,
-  ArrowRight,
-  X,
-  ChevronRight,
   LogOut,
+  RefreshCw,
+  ShieldAlert,
+  User,
 } from 'lucide-react';
+import { AccountStatus, SessionMode } from '@platform/contracts';
+import { useSessionSnapshot } from '../../auth/model/session-context.ts';
 import {
-  DEFAULT_PERSONAL_INFO,
-  DEFAULT_CINE_PREFERENCES,
   CINEMA_OPTIONS,
-  GENRE_OPTIONS,
-  SHOWTIME_SLOT_OPTIONS,
+  DEFAULT_CINE_PREFERENCES,
   FORMAT_OPTIONS,
+  GENRE_OPTIONS,
   SEAT_POSITION_OPTIONS,
-  type PersonalInfoState,
+  SHOWTIME_SLOT_OPTIONS,
   type CinePreferencesState,
 } from '../model/profile-types.ts';
 import styles from '../styles/profile.module.css';
 
-export const ProfileView: React.FC = () => {
-  // Form states
-  const [personalInfo, setPersonalInfo] = useState<PersonalInfoState>(DEFAULT_PERSONAL_INFO);
-  const [cinePrefs, setCinePrefs] = useState<CinePreferencesState>(DEFAULT_CINE_PREFERENCES);
+function formatIsoTimestamp(iso: string): string {
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return iso;
+  return new Date(parsed).toLocaleString('vi-VN', {
+    dateStyle: 'short',
+    timeStyle: 'short',
+  });
+}
 
-  // UI interaction states
+export const ProfileView: React.FC = () => {
+  const { status, snapshot, error, pendingLogout, lastErrorMessage, refresh, logoutCurrent, retryLogout } =
+    useSessionSnapshot();
+
+  const [cinePrefs, setCinePrefs] = useState<CinePreferencesState>(DEFAULT_CINE_PREFERENCES);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
-  const [oldPassword, setOldPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [isSyncing, setIsSyncing] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
+
+  // Isolate local preference state whenever the authenticated user changes or signs out
+  const currentUserId = snapshot?.user.id ?? null;
+  useEffect(() => {
+    setCinePrefs(DEFAULT_CINE_PREFERENCES);
+    setToastMessage(null);
+  }, [currentUserId]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -50,13 +62,6 @@ export const ProfileView: React.FC = () => {
     }, 3000);
   };
 
-  // Handle Personal Info Update
-  const handleSavePersonalInfo = (e: React.FormEvent) => {
-    e.preventDefault();
-    showToast('Đã lưu thông tin cá nhân & bảo mật thành công!');
-  };
-
-  // Toggle Genre
   const toggleGenre = (genreId: string) => {
     setCinePrefs((prev) => {
       const exists = prev.preferredGenres.includes(genreId);
@@ -67,7 +72,6 @@ export const ProfileView: React.FC = () => {
     });
   };
 
-  // Toggle Showtime Slot
   const toggleShowtimeSlot = (slotId: string) => {
     setCinePrefs((prev) => {
       const exists = prev.preferredShowtimeSlots.includes(slotId);
@@ -78,7 +82,6 @@ export const ProfileView: React.FC = () => {
     });
   };
 
-  // Toggle Format
   const toggleFormat = (formatId: string) => {
     setCinePrefs((prev) => {
       const exists = prev.preferredFormats.includes(formatId);
@@ -89,593 +92,473 @@ export const ProfileView: React.FC = () => {
     });
   };
 
-  // Save CinePreferences
   const handleSaveCinePreferences = () => {
-    setIsSyncing(true);
-    setTimeout(() => {
-      setIsSyncing(false);
-      showToast('Đã lưu CinePreferences & đồng bộ thành công với Buaa AI!');
-    }, 400);
+    showToast('Đã lưu thiết lập gợi ý cục bộ cho phiên trình duyệt này.');
   };
 
-  // Restore Default CinePreferences
   const handleRestoreDefault = () => {
     setCinePrefs(DEFAULT_CINE_PREFERENCES);
-    showToast('Đã khôi phục CinePreferences về thiết lập mặc định!');
+    showToast('Đã khôi phục thiết lập gợi ý về mặc định!');
   };
 
-  // Password Modal Submit
-  const handlePasswordSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    setIsPasswordModalOpen(false);
-    setOldPassword('');
-    setNewPassword('');
-    showToast('Đã cập nhật mật khẩu mới thành công!');
+  const handleLogoutClick = async () => {
+    if (isLoggingOut) return;
+    setIsLoggingOut(true);
+    try {
+      await logoutCurrent();
+    } catch {
+      // Pending logout state and error banner are driven cleanly from session state
+    } finally {
+      setIsLoggingOut(false);
+    }
+  };
+
+  const handleRetryLogoutClick = async () => {
+    if (isLoggingOut) return;
+    setIsLoggingOut(true);
+    try {
+      await retryLogout();
+    } catch {
+      // Keep pending logout banner locked on continued failure
+    } finally {
+      setIsLoggingOut(false);
+    }
   };
 
   return (
     <div className={styles.pageWrapper} data-testid="s27-profile-view">
       <div className={styles.container}>
-        {/* ================= 02 / Title & Breadcrumb ================= */}
         <section className={styles.titleSection} aria-label="Page Header">
           <div className={styles.titleRow}>
-            <h1 className={styles.pageTitle}>HỒ SƠ CÁ NHÂN &amp; CINEPREFERENCES</h1>
+            <h1 className={styles.pageTitle}>HỒ SƠ CÁ NHÂN &amp; TÀI KHOẢN</h1>
             <nav className={styles.breadcrumb} aria-label="Breadcrumb">
-              <Link href="/" className={styles.breadcrumbLink}>Trang chủ</Link>
+              <Link href="/" className={styles.breadcrumbLink}>
+                Trang chủ
+              </Link>
               <span>›</span>
-              <span className={styles.breadcrumbLink}>Tài khoản</span>
-              <span>›</span>
-              <span className={styles.breadcrumbActive}>Hồ sơ &amp; Sở thích cá nhân</span>
+              <span className={styles.breadcrumbActive}>Tài khoản</span>
             </nav>
           </div>
           <p className={styles.pageSubtitle}>
-            Quản lý thông tin tài khoản hội viên và thiết lập CinePreferences để Buaa AI tối ưu gợi ý suất chiếu &amp; trải nghiệm đặt vé.
+            Thông tin định danh, trạng thái phiên đăng nhập và thiết lập gợi ý suất chiếu trên trình duyệt.
           </p>
         </section>
 
-        {/* ================= 03 / Profile overview and shortcuts ================= */}
-        <section className={styles.overviewCard} aria-label="Tổng quan tài khoản">
-          <div className={styles.overviewLeft}>
-            <div className={styles.avatarSquare} aria-hidden="true">
-              <User size={38} color="#ffffff" />
-            </div>
-
-            <div className={styles.identityMeta}>
-              <h2 className={styles.profileName}>{personalInfo.fullName} (Nhi Buaa)</h2>
-              <p className={styles.contactLine}>
-                {personalInfo.email} · {personalInfo.phone}
-              </p>
-              <div className={styles.membershipLine}>
-                <span className={styles.vipBadge}>
-                  <Crown size={12} color="#d4af37" aria-hidden="true" />
-                  <span>CineGold VIP</span>
-                </span>
-                <p className={styles.memberCodePoints}>
-                  Mã HV: CINORA-GOLD-88991 · <strong>1.250 Điểm CinePoints</strong>
-                </p>
-              </div>
-            </div>
+        {status === 'loading' && (
+          <div className={styles.authGateCard} role="status" aria-live="polite">
+            <h2 className={styles.authGateTitle}>Đang xác minh phiên đăng nhập...</h2>
+            <p className={styles.authGateDesc}>
+              Hệ thống đang đối chiếu cookie phiên với dịch vụ xác thực. Không có dữ liệu cá nhân nào
+              được hiển thị trước khi xác minh thành công.
+            </p>
           </div>
+        )}
 
-          <div className={styles.shortcutsGrid} role="navigation" aria-label="Lối tắt tài khoản">
-            <Link
-              href="/membership"
-              className={styles.shortcutBtn}
-              title="Xem thẻ hội viên và đổi quà"
-              data-testid="shortcut-membership"
-            >
-              <div className={styles.shortcutLabelGroup}>
-                <Crown size={14} color="#d4af37" aria-hidden="true" />
-                <span>Hội viên CineMember &amp; Đổi Quà</span>
-              </div>
-              <ChevronRight size={14} color="#8F8F8F" aria-hidden="true" />
-            </Link>
-
-            <Link
-              href="/vouchers"
-              className={styles.shortcutBtn}
-              title="Xem ví voucher và mã giảm giá"
-              data-testid="shortcut-vouchers"
-            >
-              <div className={styles.shortcutLabelGroup}>
-                <Gift size={14} color="#ffffff" aria-hidden="true" />
-                <span>Ví Voucher &amp; Ưu đãi độc quyền</span>
-              </div>
-              <ChevronRight size={14} color="#8F8F8F" aria-hidden="true" />
-            </Link>
-
-            <Link
-              href="/notifications"
-              className={styles.shortcutBtn}
-              title="Xem thông báo hệ thống"
-              data-testid="shortcut-notifications"
-            >
-              <div className={styles.shortcutLabelGroup}>
-                <Bell size={14} color="#ffffff" aria-hidden="true" />
-                <span>Thông báo &amp; Cảnh báo suất chiếu</span>
-              </div>
-              <ChevronRight size={14} color="#8F8F8F" aria-hidden="true" />
-            </Link>
-
-            <Link
-              href="/help"
-              className={styles.shortcutBtn}
-              title="Trung tâm hỗ trợ và giải đáp"
-              data-testid="shortcut-help"
-            >
-              <div className={styles.shortcutLabelGroup}>
-                <HelpCircle size={14} color="#ffffff" aria-hidden="true" />
-                <span>Trung tâm trợ giúp &amp; CSKH</span>
-              </div>
-              <ChevronRight size={14} color="#8F8F8F" aria-hidden="true" />
-            </Link>
-          </div>
-        </section>
-
-        {/* ================= Main 2-Column Section (04 & 05) ================= */}
-        <div className={styles.mainGrid}>
-          {/* ================= 04 / Personal information and security ================= */}
-          <form
-            className={styles.personalColumn}
-            onSubmit={handleSavePersonalInfo}
-            aria-label="Thông tin cá nhân & Bảo mật"
-            data-testid="personal-info-form"
-          >
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionHeading}>THÔNG TIN CÁ NHÂN &amp; BẢO MẬT</h2>
-              <p className={styles.sectionDesc}>Cập nhật thông tin định danh và bảo mật tài khoản.</p>
-            </div>
-
-            {/* Field: Full Name */}
-            <div className={styles.fieldGroup}>
-              <label htmlFor="fullName" className={styles.fieldLabel}>HỌ VÀ TÊN</label>
-              <input
-                id="fullName"
-                type="text"
-                value={personalInfo.fullName}
-                onChange={(e) => setPersonalInfo({ ...personalInfo, fullName: e.target.value })}
-                className={styles.inputControl}
-                required
-              />
-            </div>
-
-            {/* Field: Phone with Verified Badge */}
-            <div className={styles.fieldGroup}>
-              <label htmlFor="phone" className={styles.fieldLabel}>SỐ ĐIỆN THOẠI</label>
-              <div className={styles.phoneRow}>
-                <input
-                  id="phone"
-                  type="tel"
-                  value={personalInfo.phone}
-                  onChange={(e) => setPersonalInfo({ ...personalInfo, phone: e.target.value })}
-                  className={styles.inputControl}
-                  required
-                />
-                <span className={styles.verifiedBadge}>
-                  <CheckCircle2 size={12} aria-hidden="true" />
-                  <span>Đã xác thực</span>
-                </span>
-              </div>
-            </div>
-
-            {/* Field: Email */}
-            <div className={styles.fieldGroup}>
-              <label htmlFor="email" className={styles.fieldLabel}>ĐỊA CHỈ EMAIL</label>
-              <input
-                id="email"
-                type="email"
-                value={personalInfo.email}
-                onChange={(e) => setPersonalInfo({ ...personalInfo, email: e.target.value })}
-                className={styles.inputControl}
-                required
-              />
-            </div>
-
-            {/* Field: Date of Birth */}
-            <div className={styles.fieldGroup}>
-              <label htmlFor="dob" className={styles.fieldLabel}>NGÀY SINH</label>
-              <input
-                id="dob"
-                type="text"
-                value={personalInfo.dateOfBirth}
-                onChange={(e) => setPersonalInfo({ ...personalInfo, dateOfBirth: e.target.value })}
-                className={styles.inputControl}
-                placeholder="DD/MM/YYYY"
-              />
-            </div>
-
-            {/* Field: Gender */}
-            <div className={styles.fieldGroup}>
-              <span className={styles.fieldLabel}>GIỚI TÍNH</span>
-              <div className={styles.radioGroupRow} role="radiogroup" aria-label="Giới tính">
-                <label className={styles.radioLabel}>
-                  <input
-                    type="radio"
-                    name="gender"
-                    value="male"
-                    checked={personalInfo.gender === 'male'}
-                    onChange={() => setPersonalInfo({ ...personalInfo, gender: 'male' })}
-                    className={styles.radioInput}
-                  />
-                  <span>Nam</span>
-                </label>
-                <label className={styles.radioLabel}>
-                  <input
-                    type="radio"
-                    name="gender"
-                    value="female"
-                    checked={personalInfo.gender === 'female'}
-                    onChange={() => setPersonalInfo({ ...personalInfo, gender: 'female' })}
-                    className={styles.radioInput}
-                  />
-                  <span>Nữ</span>
-                </label>
-                <label className={styles.radioLabel}>
-                  <input
-                    type="radio"
-                    name="gender"
-                    value="other"
-                    checked={personalInfo.gender === 'other'}
-                    onChange={() => setPersonalInfo({ ...personalInfo, gender: 'other' })}
-                    className={styles.radioInput}
-                  />
-                  <span>Khác</span>
-                </label>
-              </div>
-            </div>
-
-            {/* Security Sub-section */}
-            <div className={styles.securitySubSection}>
-              <h3 className={styles.securityHeading}>BẢO MẬT TÀI KHOẢN</h3>
-              <p className={styles.securityStatusText}>
-                Mật khẩu đã đổi {personalInfo.passwordLastChangedDays} ngày trước.
-              </p>
-
+        {(status === 'pending_logout' || pendingLogout) && (
+          <section className={`${styles.statusBanner} ${styles.statusBannerError}`} role="alert">
+            <strong>Đăng xuất chưa được máy chủ xác nhận (LOGOUT_UNCONFIRMED)</strong>
+            <span>
+              {lastErrorMessage ??
+                'Không thể thu hồi phiên trên máy chủ lúc này. Giao diện riêng tư đã được khóa ngay lập tức để bảo vệ tài khoản của bạn.'}
+            </span>
+            <div className={styles.authGateActions}>
               <button
                 type="button"
-                className={styles.changePasswordBtn}
-                onClick={() => setIsPasswordModalOpen(true)}
-                data-testid="open-password-modal-btn"
+                className={styles.primaryCtaLink}
+                onClick={handleRetryLogoutClick}
+                disabled={isLoggingOut}
+                data-testid="retry-logout-btn"
               >
-                <Key size={13} aria-hidden="true" />
-                <span>ĐỔI MẬT KHẨU</span>
+                <LogOut size={14} aria-hidden="true" />
+                <span>{isLoggingOut ? 'ĐANG THỬ ĐĂNG XUẤT LẠI...' : 'THỬ ĐĂNG XUẤT LẠI'}</span>
               </button>
-
-              <label className={styles.checkboxRow}>
-                <input
-                  type="checkbox"
-                  checked={personalInfo.twoFactorAuth}
-                  onChange={(e) => setPersonalInfo({ ...personalInfo, twoFactorAuth: e.target.checked })}
-                  className={styles.checkboxInput}
-                />
-                <span>Xác thực 2 bước khi thanh toán vé (2FA OTP)</span>
-              </label>
-
-              <button
-                type="button"
-                className={styles.logoutBtn}
-                onClick={() => showToast('Bạn đã đăng xuất khỏi thiết bị này an toàn.')}
-              >
-                <LogOut size={13} style={{ display: 'inline', marginRight: 6 }} aria-hidden="true" />
-                <span>ĐĂNG XUẤT THIẾT BỊ NÀY</span>
-              </button>
-            </div>
-
-            <button
-              type="submit"
-              className={styles.savePersonalBtn}
-              data-testid="save-personal-info-btn"
-            >
-              LƯU THÔNG TIN CÁ NHÂN
-            </button>
-          </form>
-
-          {/* ================= 05 / CinePreferences for Buaa AI ================= */}
-          <section
-            className={styles.preferencesColumn}
-            aria-label="CinePreferences cho Buaa AI"
-            data-testid="cine-preferences-section"
-          >
-            <div className={styles.prefHeaderRow}>
-              <div>
-                <h2 className={styles.sectionHeading}>CINEPREFERENCES — THIẾT LẬP CHO TRỢ LÝ BUAA AI</h2>
-                <p className={styles.sectionDesc}>
-                  Buaa AI dùng thiết lập bên dưới làm ngữ cảnh để tự động ưu tiên suất chiếu, rạp và chỗ ngồi phù hợp nhất.
-                </p>
-              </div>
-              <span className={styles.aiBadge}>
-                <Bot size={13} aria-hidden="true" />
-                <span>AI CONTEXT ENABLED</span>
-              </span>
-            </div>
-
-            {/* Group 1: Default Cinema */}
-            <div className={styles.prefGroup}>
-              <h3 className={styles.prefGroupHeading}>1. Cụm rạp mặc định ưu tiên (Thường đến nhất)</h3>
-              <select
-                value={cinePrefs.defaultCinemaId}
-                onChange={(e) => setCinePrefs({ ...cinePrefs, defaultCinemaId: e.target.value })}
-                className={styles.cinemaSelect}
-                aria-label="Chọn cụm rạp ưu tiên mặc định"
-              >
-                {CINEMA_OPTIONS.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-
-              <label className={styles.checkboxRow} style={{ marginTop: 6 }}>
-                <input
-                  type="checkbox"
-                  checked={cinePrefs.autoPreferredCinema}
-                  onChange={(e) => setCinePrefs({ ...cinePrefs, autoPreferredCinema: e.target.checked })}
-                  className={styles.checkboxInput}
-                />
-                <span>Tự động chọn cụm rạp này khi tôi nhắn &quot;Tìm suất chiếu gần tôi&quot;</span>
-              </label>
-            </div>
-
-            {/* Group 2: Preferred Genres */}
-            <div className={styles.prefGroup}>
-              <h3 className={styles.prefGroupHeading}>
-                2. Thể loại phim ưa chuộng (Buaa sẽ ưu tiên gợi ý khi tìm kiếm)
-              </h3>
-              <div className={styles.checkboxGrid4}>
-                {GENRE_OPTIONS.map((genre) => {
-                  const isChecked = cinePrefs.preferredGenres.includes(genre.id);
-                  return (
-                    <div
-                      key={genre.id}
-                      className={`${styles.prefCheckboxCard} ${isChecked ? styles.prefCheckboxCardSelected : ''}`}
-                      onClick={() => toggleGenre(genre.id)}
-                      role="checkbox"
-                      aria-checked={isChecked}
-                      tabIndex={0}
-                      onKeyDown={(e) => e.key === ' ' && toggleGenre(genre.id)}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={isChecked}
-                        onChange={() => {}}
-                        className={styles.checkboxInput}
-                        tabIndex={-1}
-                      />
-                      <span>{genre.label}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Group 3: Preferred Showtime Slots */}
-            <div className={styles.prefGroup}>
-              <h3 className={styles.prefGroupHeading}>3. Khung giờ xem phim thường chọn</h3>
-              <div className={styles.checkboxGrid4}>
-                {SHOWTIME_SLOT_OPTIONS.map((slot) => {
-                  const isChecked = cinePrefs.preferredShowtimeSlots.includes(slot.id);
-                  return (
-                    <div
-                      key={slot.id}
-                      className={`${styles.prefCheckboxCard} ${isChecked ? styles.prefCheckboxCardSelected : ''}`}
-                      onClick={() => toggleShowtimeSlot(slot.id)}
-                      role="checkbox"
-                      aria-checked={isChecked}
-                      tabIndex={0}
-                      onKeyDown={(e) => e.key === ' ' && toggleShowtimeSlot(slot.id)}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={isChecked}
-                        onChange={() => {}}
-                        className={styles.checkboxInput}
-                        tabIndex={-1}
-                      />
-                      <span>{slot.label}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Group 4: Formats & Seat Habit */}
-            <div className={styles.prefGroup}>
-              <h3 className={styles.prefGroupHeading}>
-                4. Định dạng phòng chiếu &amp; Thói quen vị trí ngồi
-              </h3>
-              <div className={styles.checkboxGrid4}>
-                {FORMAT_OPTIONS.map((fmt) => {
-                  const isChecked = cinePrefs.preferredFormats.includes(fmt.id);
-                  return (
-                    <div
-                      key={fmt.id}
-                      className={`${styles.prefCheckboxCard} ${isChecked ? styles.prefCheckboxCardSelected : ''}`}
-                      onClick={() => toggleFormat(fmt.id)}
-                      role="checkbox"
-                      aria-checked={isChecked}
-                      tabIndex={0}
-                      onKeyDown={(e) => e.key === ' ' && toggleFormat(fmt.id)}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={isChecked}
-                        onChange={() => {}}
-                        className={styles.checkboxInput}
-                        tabIndex={-1}
-                      />
-                      <span>{fmt.label}</span>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className={styles.prefRadioGrid3} role="radiogroup" aria-label="Thói quen vị trí ngồi">
-                {SEAT_POSITION_OPTIONS.map((pos) => {
-                  const isSelected = cinePrefs.preferredSeatPosition === pos.id;
-                  return (
-                    <div
-                      key={pos.id}
-                      className={`${styles.prefRadioCard} ${isSelected ? styles.prefRadioCardSelected : ''}`}
-                      onClick={() => setCinePrefs({ ...cinePrefs, preferredSeatPosition: pos.id as any })}
-                      role="radio"
-                      aria-checked={isSelected}
-                      tabIndex={0}
-                      onKeyDown={(e) => e.key === ' ' && setCinePrefs({ ...cinePrefs, preferredSeatPosition: pos.id as any })}
-                    >
-                      <input
-                        type="radio"
-                        name="seatPosition"
-                        checked={isSelected}
-                        onChange={() => {}}
-                        className={styles.radioInput}
-                        tabIndex={-1}
-                      />
-                      <span>{pos.label}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Group 5: AI Privacy & Learning */}
-            <div className={styles.prefGroup}>
-              <h3 className={styles.prefGroupHeading}>5. Dữ liệu hội thoại &amp; Học máy</h3>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <label className={styles.checkboxRow}>
-                  <input
-                    type="checkbox"
-                    checked={cinePrefs.learnFromTicketHistory}
-                    onChange={(e) => setCinePrefs({ ...cinePrefs, learnFromTicketHistory: e.target.checked })}
-                    className={styles.checkboxInput}
-                  />
-                  <span>Cho phép Buaa AI ghi nhớ lịch sử đặt vé để học thói quen chọn phim</span>
-                </label>
-                <label className={styles.checkboxRow}>
-                  <input
-                    type="checkbox"
-                    checked={cinePrefs.showtimeReminders}
-                    onChange={(e) => setCinePrefs({ ...cinePrefs, showtimeReminders: e.target.checked })}
-                    className={styles.checkboxInput}
-                  />
-                  <span>Nhận thông báo nhắc giờ chiếu trước 60 phút qua AI chat &amp; SMS</span>
-                </label>
-              </div>
-            </div>
-
-            {/* Sync status bar */}
-            <div className={styles.syncStatusBar}>
-              <RefreshCw
-                size={14}
-                color="#da291c"
-                className={isSyncing ? 'spin' : ''}
-                aria-hidden="true"
-              />
-              <span>Đã đồng bộ ngữ cảnh với Buaa AI · Phiên bản Profile V2.4 ({cinePrefs.lastSyncedTimestamp})</span>
-            </div>
-
-            {/* Action Row */}
-            <div className={styles.prefActionsRow}>
-              <button
-                type="button"
-                className={styles.restoreDefaultBtn}
-                onClick={handleRestoreDefault}
-                data-testid="restore-default-prefs-btn"
-              >
-                KHÔI PHỤC MẶC ĐỊNH
-              </button>
-
-              <button
-                type="button"
-                className={styles.saveCinePrefBtn}
-                onClick={handleSaveCinePreferences}
-                data-testid="save-cine-prefs-btn"
-              >
-                LƯU CINEPREFERENCES
-              </button>
-
-              <Link
-                href="/chat"
-                className={styles.talkToBuaaBtn}
-                title="Mở Buaa AI Chat Workspace"
-                data-testid="talk-to-buaa-cta"
-              >
-                <Bot size={15} color="#ffffff" aria-hidden="true" />
-                <span>TRÒ CHUYỆN VỚI BUAA AI</span>
-                <ArrowRight size={13} color="#ffffff" aria-hidden="true" />
+              <Link href="/" className={styles.secondaryActionBtn}>
+                QUAY LẠI KHÁM PHÁ
               </Link>
             </div>
           </section>
-        </div>
+        )}
+
+        {status === 'error' && !pendingLogout && (
+          <section className={`${styles.statusBanner} ${styles.statusBannerError}`} role="alert">
+            <strong>Dịch vụ xác thực tạm thời gián đoạn</strong>
+            <span>
+              {error?.message ??
+                'Không thể xác minh phiên đăng nhập với máy chủ. Hệ thống không hiển thị dữ liệu hồ sơ cũ để tránh nhầm lẫn trạng thái.'}
+            </span>
+            <div className={styles.authGateActions}>
+              <button
+                type="button"
+                className={styles.primaryCtaLink}
+                onClick={() => void refresh()}
+              >
+                <RefreshCw size={14} aria-hidden="true" />
+                <span>THỬ KIỂM TRA LẠI</span>
+              </button>
+              <Link href="/" className={styles.secondaryActionBtn}>
+                QUAY LẠI KHÁM PHÁ
+              </Link>
+            </div>
+          </section>
+        )}
+
+        {status === 'unauthenticated' && !pendingLogout && (
+          <section className={styles.authGateCard} aria-label="Yêu cầu đăng nhập">
+            <h2 className={styles.authGateTitle}>Bạn chưa đăng nhập</h2>
+            <p className={styles.authGateDesc}>
+              Vui lòng đăng nhập bằng tài khoản email để xem thông tin hồ sơ, trạng thái xác minh và
+              lịch sử vé thực tế của bạn. Bạn vẫn có thể xem phim và lịch chiếu công khai mà không cần
+              đăng nhập.
+            </p>
+            <div className={styles.authGateActions}>
+              <Link href="/auth/login?next=%2Fprofile" className={styles.primaryCtaLink}>
+                ĐĂNG NHẬP TÀI KHOẢN
+              </Link>
+              <Link href="/" className={styles.secondaryActionBtn}>
+                KHÁM PHÁ PHIM &amp; LỊCH CHIẾU
+              </Link>
+            </div>
+          </section>
+        )}
+
+        {status === 'authenticated' && !pendingLogout && snapshot && (
+          <>
+            {!snapshot.user.emailVerified && (
+              <div className={`${styles.statusBanner} ${styles.statusBannerWarning}`} role="status">
+                <strong>
+                  <AlertTriangle
+                    size={15}
+                    style={{ display: 'inline', marginRight: 6, verticalAlign: 'middle' }}
+                    aria-hidden="true"
+                  />
+                  Email chưa xác minh
+                </strong>
+                <span>
+                  Bạn vẫn có thể xem tài khoản và quản lý vé đã có, nhưng hệ thống yêu cầu xác minh
+                  email trước khi giữ ghế hoặc tạo đơn thanh toán mới. Chức năng gửi lại email xác minh
+                  hiện chưa hỗ trợ trong bản thử nghiệm A-03.
+                </span>
+              </div>
+            )}
+
+            {snapshot.user.accountStatus === AccountStatus.PENDING_CLOSURE && (
+              <div className={`${styles.statusBanner} ${styles.statusBannerWarning}`} role="status">
+                <strong>
+                  <ShieldAlert
+                    size={15}
+                    style={{ display: 'inline', marginRight: 6, verticalAlign: 'middle' }}
+                    aria-hidden="true"
+                  />
+                  Tài khoản đang chờ đóng (PENDING_CLOSURE)
+                </strong>
+                <span>
+                  Bạn vẫn xem được hồ sơ và tra cứu vé/giữ chỗ đang có, nhưng không thể tạo giữ ghế
+                  hoặc giao dịch đặt vé mới.
+                </span>
+              </div>
+            )}
+
+            <section className={styles.overviewCard} aria-label="Tổng quan tài khoản">
+              <div className={styles.overviewLeft}>
+                <div className={styles.avatarSquare} aria-hidden="true">
+                  <User size={38} color="#ffffff" />
+                </div>
+
+                <div className={styles.identityMeta}>
+                  <h2 className={styles.profileName}>{snapshot.user.name}</h2>
+                  <p className={styles.contactLine}>{snapshot.user.email}</p>
+                  <div className={styles.membershipLine}>
+                    <span className={styles.vipBadge}>
+                      <Crown size={12} color="#d4af37" aria-hidden="true" />
+                      <span>
+                        {snapshot.user.emailVerified ? 'Email đã xác minh' : 'Email chưa xác minh'}
+                      </span>
+                    </span>
+                    <p className={styles.memberCodePoints}>
+                      Trạng thái tài khoản: <strong>{snapshot.user.accountStatus}</strong> · Hạng &amp;
+                      điểm thưởng chưa đồng bộ máy chủ
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className={styles.shortcutsGrid} role="navigation" aria-label="Lối tắt tài khoản">
+                <Link
+                  href="/membership"
+                  className={styles.shortcutBtn}
+                  data-testid="shortcut-membership"
+                >
+                  <div className={styles.shortcutLabelGroup}>
+                    <Crown size={14} color="#d4af37" aria-hidden="true" />
+                    <span>Hội viên CineMember</span>
+                  </div>
+                  <ChevronRight size={14} color="#8F8F8F" aria-hidden="true" />
+                </Link>
+
+                <Link href="/vouchers" className={styles.shortcutBtn} data-testid="shortcut-vouchers">
+                  <div className={styles.shortcutLabelGroup}>
+                    <Gift size={14} color="#ffffff" aria-hidden="true" />
+                    <span>Ví Voucher công khai</span>
+                  </div>
+                  <ChevronRight size={14} color="#8F8F8F" aria-hidden="true" />
+                </Link>
+
+                <Link
+                  href="/notifications"
+                  className={styles.shortcutBtn}
+                  data-testid="shortcut-notifications"
+                >
+                  <div className={styles.shortcutLabelGroup}>
+                    <Bell size={14} color="#ffffff" aria-hidden="true" />
+                    <span>Trung tâm thông báo</span>
+                  </div>
+                  <ChevronRight size={14} color="#8F8F8F" aria-hidden="true" />
+                </Link>
+
+                <Link href="/help" className={styles.shortcutBtn} data-testid="shortcut-help">
+                  <div className={styles.shortcutLabelGroup}>
+                    <HelpCircle size={14} color="#ffffff" aria-hidden="true" />
+                    <span>Trung tâm trợ giúp &amp; CSKH</span>
+                  </div>
+                  <ChevronRight size={14} color="#8F8F8F" aria-hidden="true" />
+                </Link>
+              </div>
+            </section>
+
+            <div className={styles.mainGrid}>
+              <section
+                className={styles.personalColumn}
+                aria-label="Thông tin tài khoản & Phiên đăng nhập"
+                data-testid="personal-info-form"
+              >
+                <div className={styles.sectionHeader}>
+                  <h2 className={styles.sectionHeading}>ĐỊNH DANH &amp; PHIÊN ĐĂNG NHẬP</h2>
+                  <p className={styles.sectionDesc}>
+                    Dữ liệu xác thực thực tế do dịch vụ Identity cấp cho phiên hiện tại.
+                  </p>
+                </div>
+
+                <div className={styles.fieldGroup}>
+                  <span className={styles.fieldLabel}>TÊN HIỂN THỊ</span>
+                  <div className={styles.readOnlyValue}>{snapshot.user.name}</div>
+                </div>
+
+                <div className={styles.fieldGroup}>
+                  <span className={styles.fieldLabel}>ĐỊA CHỈ EMAIL</span>
+                  <div className={styles.readOnlyValue}>{snapshot.user.email}</div>
+                </div>
+
+                <div className={styles.fieldGroup}>
+                  <span className={styles.fieldLabel}>MÃ TÀI KHOẢN (USER ID)</span>
+                  <div className={styles.readOnlyValue}>{snapshot.user.id}</div>
+                </div>
+
+                <div className={styles.fieldGroup}>
+                  <span className={styles.fieldLabel}>CHẾ ĐỘ PHIÊN HIỆN TẠI</span>
+                  <div className={styles.readOnlyValue}>
+                    {snapshot.session.mode === SessionMode.REMEMBERED
+                      ? 'Ghi nhớ (REMEMBERED)'
+                      : 'Tiêu chuẩn (STANDARD)'}
+                  </div>
+                </div>
+
+                <div className={styles.fieldGroup}>
+                  <span className={styles.fieldLabel}>THỜI HẠN PHIÊN THEO MÁY CHỦ</span>
+                  <div className={styles.readOnlyValue}>
+                    Hết hạn không hoạt động: {formatIsoTimestamp(snapshot.session.expiresAt)}
+                    <br />
+                    Giới hạn tối đa phiên: {formatIsoTimestamp(snapshot.session.absoluteExpiresAt)}
+                  </div>
+                </div>
+
+                <div className={styles.securitySubSection}>
+                  <h3 className={styles.securityHeading}>BẢO MẬT &amp; KHẢ DỤNG TÍNH NĂNG</h3>
+                  <p className={styles.securityStatusText}>
+                    <Key size={13} style={{ display: 'inline', marginRight: 6 }} aria-hidden="true" />
+                    Chỉnh sửa hồ sơ cá nhân, đổi mật khẩu và đặt lại mật khẩu trực tuyến chưa bật trong
+                    phiên bản thử nghiệm A-03.
+                  </p>
+
+                  <button
+                    type="button"
+                    className={styles.logoutBtn}
+                    onClick={handleLogoutClick}
+                    disabled={isLoggingOut}
+                    data-testid="logout-current-btn"
+                  >
+                    <LogOut size={13} style={{ display: 'inline', marginRight: 6 }} aria-hidden="true" />
+                    <span>{isLoggingOut ? 'ĐANG ĐĂNG XUẤT...' : 'ĐĂNG XUẤT THIẾT BỊ NÀY'}</span>
+                  </button>
+                </div>
+              </section>
+
+              <section
+                className={styles.preferencesColumn}
+                aria-label="CinePreferences cục bộ"
+                data-testid="cine-preferences-section"
+              >
+                <div className={styles.prefHeaderRow}>
+                  <div>
+                    <h2 className={styles.sectionHeading}>
+                      CINEPREFERENCES — THIẾT LẬP CỤC BỘ TRÊN TRÌNH DUYỆT
+                    </h2>
+                    <p className={styles.sectionDesc}>
+                      Các tùy chọn dưới đây được giữ tạm trong phiên hiển thị trên trình duyệt này và tự
+                      đặt lại khi đăng xuất hoặc đổi tài khoản (chưa đồng bộ máy chủ).
+                    </p>
+                  </div>
+                  <span className={styles.aiBadge}>
+                    <Bot size={13} aria-hidden="true" />
+                    <span>LOCAL SESSION PREFS</span>
+                  </span>
+                </div>
+
+                <div className={styles.prefGroup}>
+                  <h3 className={styles.prefGroupHeading}>1. Cụm rạp ưu tiên</h3>
+                  <select
+                    aria-label="Chọn cụm rạp mặc định ưu tiên"
+                    className={styles.cinemaSelect}
+                    value={cinePrefs.defaultCinemaId}
+                    onChange={(e) => setCinePrefs({ ...cinePrefs, defaultCinemaId: e.target.value })}
+                  >
+                    {CINEMA_OPTIONS.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className={styles.prefGroup}>
+                  <h3 className={styles.prefGroupHeading}>2. Thể loại phim yêu thích</h3>
+                  <div className={styles.checkboxGrid4}>
+                    {GENRE_OPTIONS.map((genre) => {
+                      const isChecked = cinePrefs.preferredGenres.includes(genre.id);
+                      return (
+                        <label
+                          key={genre.id}
+                          className={`${styles.prefCheckboxCard} ${isChecked ? styles.prefCheckboxCardSelected : ''}`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => toggleGenre(genre.id)}
+                            className={styles.checkboxInput}
+                          />
+                          <span>{genre.label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className={styles.prefGroup}>
+                  <h3 className={styles.prefGroupHeading}>3. Khung giờ xem phim</h3>
+                  <div className={styles.checkboxGrid4}>
+                    {SHOWTIME_SLOT_OPTIONS.map((slot) => {
+                      const isChecked = cinePrefs.preferredShowtimeSlots.includes(slot.id);
+                      return (
+                        <label
+                          key={slot.id}
+                          className={`${styles.prefCheckboxCard} ${isChecked ? styles.prefCheckboxCardSelected : ''}`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => toggleShowtimeSlot(slot.id)}
+                            className={styles.checkboxInput}
+                          />
+                          <span>{slot.label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className={styles.prefGroup}>
+                  <h3 className={styles.prefGroupHeading}>4. Định dạng &amp; Vị trí ngồi</h3>
+                  <div className={styles.checkboxGrid4}>
+                    {FORMAT_OPTIONS.map((fmt) => {
+                      const isChecked = cinePrefs.preferredFormats.includes(fmt.id);
+                      return (
+                        <label
+                          key={fmt.id}
+                          className={`${styles.prefCheckboxCard} ${isChecked ? styles.prefCheckboxCardSelected : ''}`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => toggleFormat(fmt.id)}
+                            className={styles.checkboxInput}
+                          />
+                          <span>{fmt.label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+
+                  <div className={styles.prefRadioGrid3} role="radiogroup" aria-label="Vị trí ngồi">
+                    {SEAT_POSITION_OPTIONS.map((pos) => {
+                      const isSelected = cinePrefs.preferredSeatPosition === pos.id;
+                      return (
+                        <label
+                          key={pos.id}
+                          className={`${styles.prefRadioCard} ${isSelected ? styles.prefRadioCardSelected : ''}`}
+                        >
+                          <input
+                            type="radio"
+                            name="seatPosition"
+                            checked={isSelected}
+                            onChange={() =>
+                              setCinePrefs({
+                                ...cinePrefs,
+                                preferredSeatPosition: pos.id as CinePreferencesState['preferredSeatPosition'],
+                              })
+                            }
+                            className={styles.radioInput}
+                          />
+                          <span>{pos.label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className={styles.prefActionsRow}>
+                  <button
+                    type="button"
+                    className={styles.restoreDefaultBtn}
+                    onClick={handleRestoreDefault}
+                    data-testid="restore-default-prefs-btn"
+                  >
+                    KHÔI PHỤC MẶC ĐỊNH
+                  </button>
+
+                  <button
+                    type="button"
+                    className={styles.saveCinePrefBtn}
+                    onClick={handleSaveCinePreferences}
+                    data-testid="save-cine-prefs-btn"
+                  >
+                    LƯU TẠM CỤC BỘ
+                  </button>
+
+                  <Link href="/chat" className={styles.talkToBuaaBtn} data-testid="talk-to-buaa-cta">
+                    <Bot size={15} color="#ffffff" aria-hidden="true" />
+                    <span>TRÒ CHUYỆN VỚI BUAA AI</span>
+                    <ArrowRight size={13} color="#ffffff" aria-hidden="true" />
+                  </Link>
+                </div>
+              </section>
+            </div>
+          </>
+        )}
       </div>
 
-      {/* ================= Toast Notification ================= */}
       {toastMessage && (
         <div className={styles.toast} role="status" aria-live="polite">
           <CheckCircle2 size={16} color="#da291c" aria-hidden="true" />
           <span>{toastMessage}</span>
-        </div>
-      )}
-
-      {/* ================= Password Change Modal ================= */}
-      {isPasswordModalOpen && (
-        <div
-          className={styles.modalBackdrop}
-          onClick={() => setIsPasswordModalOpen(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Cửa sổ đổi mật khẩu"
-        >
-          <div className={styles.modalCard} onClick={(e) => e.stopPropagation()}>
-            <div className={styles.modalHeader}>
-              <h3 className={styles.modalTitle}>ĐỔI MẬT KHẨU TÀI KHOẢN</h3>
-              <button
-                type="button"
-                className={styles.modalCloseBtn}
-                onClick={() => setIsPasswordModalOpen(false)}
-                aria-label="Đóng"
-              >
-                <X size={18} aria-hidden="true" />
-              </button>
-            </div>
-
-            <form onSubmit={handlePasswordSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div className={styles.fieldGroup}>
-                <label className={styles.fieldLabel}>MẬT KHẨU HIỆN TẠI</label>
-                <input
-                  type="password"
-                  value={oldPassword}
-                  onChange={(e) => setOldPassword(e.target.value)}
-                  className={styles.inputControl}
-                  required
-                />
-              </div>
-
-              <div className={styles.fieldGroup}>
-                <label className={styles.fieldLabel}>MẬT KHẨU MỚI</label>
-                <input
-                  type="password"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  className={styles.inputControl}
-                  minLength={8}
-                  required
-                />
-              </div>
-
-              <div className={styles.modalActions}>
-                <button
-                  type="button"
-                  className={styles.modalCancelBtn}
-                  onClick={() => setIsPasswordModalOpen(false)}
-                >
-                  HỦY
-                </button>
-                <button type="submit" className={styles.modalSubmitBtn}>
-                  CẬP NHẬT MẬT KHẨU
-                </button>
-              </div>
-            </form>
-          </div>
         </div>
       )}
     </div>

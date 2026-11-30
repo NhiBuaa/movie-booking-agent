@@ -1,0 +1,475 @@
+import {
+  AuthErrorCode,
+  type AuthSnapshot,
+  type LoginEmailRequest,
+  type LoginIdentifierRequest,
+  type LogoutCurrentResult,
+} from '@platform/contracts';
+import { AuthClientError, authClient } from '../../../lib/auth-client.ts';
+import type { AuthViewStatus } from './session-context.ts';
+
+export const AUTH_LOCK_NAME = 'cinora.auth.session.v1';
+export const AUTH_BROADCAST_CHANNEL = 'cinora.auth.sync.v1';
+export const PENDING_LOGOUT_STORAGE_KEY = 'cinora.auth.pendingLogout.v1';
+export const CROSS_TAB_SIGNAL_STORAGE_KEY = 'cinora.auth.tabSignal.v1';
+export const TOUCH_THROTTLE_MS = 5 * 60 * 1000;
+
+export type AuthBroadcastKind = 'SIGNED_IN' | 'LOGGED_OUT' | 'PENDING_LOGOUT' | 'SESSION_UPDATED';
+
+export interface AuthBroadcastEvent {
+  kind: AuthBroadcastKind;
+  seq: number;
+  originTabId: string;
+}
+
+export interface WebSessionClient {
+  getSession(): Promise<AuthSnapshot | null>;
+  signInIdentifier?(input: LoginIdentifierRequest): Promise<AuthSnapshot>;
+  signInEmail(input: LoginEmailRequest): Promise<AuthSnapshot>;
+  logoutCurrent(): Promise<LogoutCurrentResult>;
+  touchSession(): Promise<AuthSnapshot>;
+}
+
+export interface LockManagerLike {
+  request<T>(name: string, fn: () => Promise<T>): Promise<T>;
+}
+
+export type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+
+export interface WebSessionStoreState {
+  status: AuthViewStatus;
+  snapshot: AuthSnapshot | null;
+  error: AuthClientError | null;
+  pendingLogout: boolean;
+  generation: number;
+}
+
+export interface CreateWebSessionStoreOptions {
+  client?: WebSessionClient;
+  storage?: StorageLike | null;
+  lockManager?: LockManagerLike | null;
+  strictWebLocks?: boolean;
+  now?: () => number;
+  isForegroundVisible?: () => boolean;
+  onBroadcast?: (event: AuthBroadcastEvent) => void;
+  tabId?: string;
+}
+
+function createInMemoryMutex(): LockManagerLike {
+  let queue: Promise<void> = Promise.resolve();
+  return {
+    request<T>(_name: string, fn: () => Promise<T>): Promise<T> {
+      const next = queue.then(fn);
+      queue = next.then(
+        () => undefined,
+        () => undefined
+      );
+      return next;
+    },
+  };
+}
+
+function createDefaultStorage(): StorageLike | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function isJsdomEnvironment(): boolean {
+  if (typeof navigator === 'undefined') return true;
+  return navigator.userAgent.toLowerCase().includes('jsdom');
+}
+
+function createBrowserLockAdapter(strict: boolean): LockManagerLike {
+  if (
+    typeof navigator !== 'undefined' &&
+    navigator.locks &&
+    typeof navigator.locks.request === 'function'
+  ) {
+    return {
+      request<T>(name: string, fn: () => Promise<T>): Promise<T> {
+        return navigator.locks.request(name, async () => fn());
+      },
+    };
+  }
+
+  if (strict) {
+    return {
+      async request<T>(_name: string, _fn: () => Promise<T>): Promise<T> {
+        throw new AuthClientError(
+          AuthErrorCode.AUTH_UNAVAILABLE,
+          'Trình duyệt không hỗ trợ khóa đồng bộ Web Locks cần thiết cho thao tác phiên.',
+          503
+        );
+      },
+    };
+  }
+
+  return createInMemoryMutex();
+}
+
+function generateTabId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `tab-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * Coordinates Web Auth state with cross-tab synchronization, generation discard guards,
+ * tokenless pending-logout markers, Web Locks serialization, and throttled foreground activity touch.
+ */
+export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}) {
+  const client: WebSessionClient = options.client ?? {
+    getSession: () => authClient.getSession(),
+    signInEmail: (input) => authClient.signInEmail(input),
+    logoutCurrent: () => authClient.logoutCurrent(),
+    touchSession: () => authClient.touchSession(),
+  };
+
+  const storage = options.storage === undefined ? createDefaultStorage() : options.storage;
+  const strictLocks = options.strictWebLocks ?? (typeof window !== 'undefined' && !isJsdomEnvironment());
+  const lockManager = options.lockManager ?? createBrowserLockAdapter(strictLocks);
+  const now = options.now ?? (() => Date.now());
+  const isForegroundVisible =
+    options.isForegroundVisible ??
+    (() => (typeof document === 'undefined' ? true : document.visibilityState === 'visible'));
+  const tabId = options.tabId ?? generateTabId();
+
+  let seq = 0;
+  let lastTouchAtMs = -Infinity;
+  const listeners = new Set<(state: WebSessionStoreState) => void>();
+
+  let state: WebSessionStoreState = {
+    status: 'loading',
+    snapshot: null,
+    error: null,
+    pendingLogout: false,
+    generation: 0,
+  };
+
+  function readPendingMarker(): boolean {
+    if (!storage) return false;
+    try {
+      return storage.getItem(PENDING_LOGOUT_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  function writePendingMarker(pending: boolean): void {
+    if (!storage) return;
+    try {
+      if (pending) {
+        storage.setItem(PENDING_LOGOUT_STORAGE_KEY, '1');
+      } else {
+        storage.removeItem(PENDING_LOGOUT_STORAGE_KEY);
+      }
+    } catch {
+      // Storage may be unavailable in restricted contexts; in-memory pendingLogout still holds
+    }
+  }
+
+  function notifyListeners(): void {
+    const snapshotCopy = { ...state };
+    for (const listener of listeners) {
+      listener(snapshotCopy);
+    }
+  }
+
+  function setState(partial: Partial<WebSessionStoreState>): WebSessionStoreState {
+    state = { ...state, ...partial };
+    notifyListeners();
+    return state;
+  }
+
+  function emitBroadcast(kind: AuthBroadcastKind): void {
+    seq += 1;
+    const event: AuthBroadcastEvent = {
+      kind,
+      seq,
+      originTabId: tabId,
+    };
+    options.onBroadcast?.(event);
+  }
+
+  async function refreshInternal(): Promise<AuthSnapshot | null> {
+    if (readPendingMarker()) {
+      state.generation += 1;
+      setState({
+        status: 'pending_logout',
+        snapshot: null,
+        pendingLogout: true,
+        error: new AuthClientError(
+          AuthErrorCode.LOGOUT_UNCONFIRMED,
+          'Yêu cầu đăng xuất trước đó chưa được máy chủ xác nhận.',
+          503
+        ),
+        generation: state.generation,
+      });
+      return null;
+    }
+
+    const opGen = ++state.generation;
+    setState({ generation: opGen });
+
+    try {
+      const nextSnapshot = await client.getSession();
+      if (opGen !== state.generation) {
+        return state.snapshot;
+      }
+      if (readPendingMarker()) {
+        setState({
+          status: 'pending_logout',
+          snapshot: null,
+          pendingLogout: true,
+        });
+        return null;
+      }
+
+      if (!nextSnapshot) {
+        lastTouchAtMs = -Infinity;
+        setState({
+          status: 'unauthenticated',
+          snapshot: null,
+          error: null,
+          pendingLogout: false,
+        });
+        return null;
+      }
+
+      setState({
+        status: 'authenticated',
+        snapshot: nextSnapshot,
+        error: null,
+        pendingLogout: false,
+      });
+      return nextSnapshot;
+    } catch (err) {
+      if (opGen !== state.generation) {
+        return state.snapshot;
+      }
+      const clientErr =
+        err instanceof AuthClientError
+          ? err
+          : new AuthClientError(AuthErrorCode.AUTH_UNAVAILABLE, 'Không thể xác minh trạng thái đăng nhập.', 503);
+
+      setState({
+        status: 'error',
+        snapshot: null,
+        error: clientErr,
+        pendingLogout: false,
+      });
+      return null;
+    }
+  }
+
+  async function initialize(): Promise<AuthSnapshot | null> {
+    return refreshInternal();
+  }
+
+  async function signIn(input: LoginIdentifierRequest | LoginEmailRequest): Promise<AuthSnapshot> {
+    return lockManager.request(AUTH_LOCK_NAME, async () => {
+      const opGen = ++state.generation;
+      // Clear any previous user snapshot immediately before transitioning account
+      setState({
+        snapshot: null,
+        error: null,
+        generation: opGen,
+      });
+
+      const signedInSnapshot =
+        'identifier' in input
+          ? await (client.signInIdentifier ? client.signInIdentifier(input) : authClient.signInIdentifier(input))
+          : await client.signInEmail(input);
+
+      // Post-sign-in cookie verification guards against concurrent sibling-tab cookie mutations
+      let authoritativeSnapshot: AuthSnapshot | null = signedInSnapshot;
+      try {
+        const verified = await client.getSession();
+        if (verified) {
+          authoritativeSnapshot = verified;
+        }
+      } catch {
+        // Keep the verified snapshot returned from signInEmail if follow-up verification had transient hiccup
+      }
+
+      writePendingMarker(false);
+      lastTouchAtMs = now();
+
+      if (opGen === state.generation) {
+        setState({
+          status: 'authenticated',
+          snapshot: authoritativeSnapshot,
+          error: null,
+          pendingLogout: false,
+        });
+      }
+
+      emitBroadcast('SIGNED_IN');
+      return authoritativeSnapshot;
+    });
+  }
+
+  async function performLogout(): Promise<LogoutCurrentResult> {
+    return lockManager.request(AUTH_LOCK_NAME, async () => {
+      const opGen = ++state.generation;
+      // Lock private UI and set pending flag BEFORE awaiting server confirmation
+      writePendingMarker(true);
+      lastTouchAtMs = -Infinity;
+      setState({
+        status: 'pending_logout',
+        snapshot: null,
+        pendingLogout: true,
+        error: null,
+        generation: opGen,
+      });
+
+      try {
+        const result = await client.logoutCurrent();
+        writePendingMarker(false);
+
+        // Authoritative check guards against sibling tab having concurrently signed in right after lock
+        let activeSnapshotAfterLogout: AuthSnapshot | null = null;
+        try {
+          activeSnapshotAfterLogout = await client.getSession();
+        } catch {
+          activeSnapshotAfterLogout = null;
+        }
+
+        if (opGen === state.generation) {
+          if (activeSnapshotAfterLogout) {
+            setState({
+              status: 'authenticated',
+              snapshot: activeSnapshotAfterLogout,
+              error: null,
+              pendingLogout: false,
+            });
+            emitBroadcast('SIGNED_IN');
+          } else {
+            setState({
+              status: 'unauthenticated',
+              snapshot: null,
+              error: null,
+              pendingLogout: false,
+            });
+            emitBroadcast('LOGGED_OUT');
+          }
+        }
+        return result;
+      } catch (err) {
+        const clientErr =
+          err instanceof AuthClientError
+            ? err
+            : new AuthClientError(AuthErrorCode.LOGOUT_UNCONFIRMED, 'Chưa thể xác nhận đăng xuất với máy chủ.', 503);
+
+        writePendingMarker(true);
+        if (opGen === state.generation) {
+          setState({
+            status: 'pending_logout',
+            snapshot: null,
+            pendingLogout: true,
+            error: clientErr,
+          });
+        }
+        emitBroadcast('PENDING_LOGOUT');
+        throw clientErr;
+      }
+    });
+  }
+
+  async function recordActivity(): Promise<void> {
+    if (state.status !== 'authenticated' || state.pendingLogout || readPendingMarker()) {
+      return;
+    }
+    if (!isForegroundVisible()) {
+      return;
+    }
+    const currentNow = now();
+    if (currentNow - lastTouchAtMs < TOUCH_THROTTLE_MS) {
+      return;
+    }
+
+    lastTouchAtMs = currentNow;
+    const opGen = state.generation;
+
+    try {
+      const touched = await client.touchSession();
+      if (opGen !== state.generation || state.pendingLogout || readPendingMarker()) {
+        return;
+      }
+      setState({
+        status: 'authenticated',
+        snapshot: touched,
+        error: null,
+      });
+    } catch (err) {
+      if (opGen !== state.generation) {
+        return;
+      }
+      if (err instanceof AuthClientError && err.code === AuthErrorCode.UNAUTHENTICATED) {
+        lastTouchAtMs = -Infinity;
+        setState({
+          status: 'unauthenticated',
+          snapshot: null,
+          error: null,
+          pendingLogout: false,
+        });
+        emitBroadcast('LOGGED_OUT');
+      }
+    }
+  }
+
+  function handleExternalSignal(event: AuthBroadcastEvent): void {
+    if (event.originTabId === tabId) return;
+
+    if (event.kind === 'PENDING_LOGOUT' || readPendingMarker()) {
+      state.generation += 1;
+      lastTouchAtMs = -Infinity;
+      setState({
+        status: 'pending_logout',
+        snapshot: null,
+        pendingLogout: true,
+        generation: state.generation,
+        error: new AuthClientError(
+          AuthErrorCode.LOGOUT_UNCONFIRMED,
+          'Phiên đang chờ xác nhận đăng xuất từ một tab khác.',
+          503
+        ),
+      });
+      return;
+    }
+
+    // Clear previous private snapshot immediately when another tab signals logout before async refresh completes
+    if (event.kind === 'LOGGED_OUT') {
+      lastTouchAtMs = -Infinity;
+      setState({
+        status: 'loading',
+        snapshot: null,
+        pendingLogout: false,
+      });
+    }
+    void refreshInternal();
+  }
+
+  return {
+    getTabId: () => tabId,
+    getState: (): WebSessionStoreState => ({ ...state }),
+    subscribe: (listener: (nextState: WebSessionStoreState) => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    initialize,
+    refresh: refreshInternal,
+    signIn,
+    logoutCurrent: performLogout,
+    retryLogout: performLogout,
+    recordActivity,
+    handleExternalSignal,
+  };
+}

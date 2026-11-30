@@ -4,15 +4,22 @@ Tài liệu này là chuẩn kỹ thuật chính thức (normative standard) quy
 
 Tài liệu cụ thể hóa định hướng thẩm mỹ **CINEMATIC KINETIC EDITORIAL (Motion-Led Cinema Experience)** được chủ sản phẩm lựa chọn, kế thừa nền tảng nhận diện **Ferrari Dark Cinema** tại [`DESIGN.md`](../../DESIGN.md).
 
+Khi thêm hoặc thay hiệu ứng giao diện, chọn mẫu hoặc biến thể phù hợp từ Sakuga VFX và chỉ điều
+chỉnh màu theo token nhận diện. Ưu tiên biến thể nhẹ có sẵn cho các thao tác cần phản hồi nhanh.
+Tác vụ hoặc điều hướng diễn ra ngay khi người dùng kích hoạt. Nếu hiệu ứng bị cắt khi rời trang,
+chỉ áp dụng khi lớp hiển thị của điều khiển tồn tại đủ lâu để người dùng thấy, như header dùng chung.
+[ADR-0037](../06-decisions/0037-sakuga-vfx-for-interface-motion.md) ghi phạm vi áp dụng đã duyệt
+trên Customer Web. Các nguyên tắc và mẫu dưới đây quy định mục đích, cường độ và chất lượng chuyển động.
+
 ---
 
 ## 1. Nguyên Tắc Cốt Lõi (Core Principles)
 
 1. **Chuyển động có chủ đích (Purposeful, not decorative):** Mọi chuyển động phải phục vụ định hướng thị giác, phản hồi thao tác người dùng hoặc thể hiện tiến trình nghiệp vụ. Tuyệt đối không thêm chuyển động chỉ để tạo cảm giác phức tạp hoặc phô diễn kỹ thuật.
 2. **Bảo toàn an toàn giao dịch (Transaction Safety Invariant):** Không bao giờ để chuyển động làm trễ, che giấu hoặc làm biến dạng các thông tin giao dịch then chốt: trạng thái ghế trong sơ đồ phòng chiếu, đồng hồ đếm ngược giữ vé (Hold TTL 5 phút), thông báo số tiền thanh toán, và mã QR vé điện tử đã được xác minh từ Cinema Core.
-3. **Ưu tiên hiệu năng khung hình (60fps Frame Budget):** Mọi chuyển động trên trình duyệt chỉ tác động lên các thuộc tính tổng hợp GPU (composite-only properties): `transform` và `opacity`. Tuyệt đối không tạo chuyển động trên các thuộc tính gây tính toán lại bố cục (layout thrashing/reflow) như `width`, `height`, `top`, `left`, `margin`, `padding`.
+3. **Ưu tiên hiệu năng khung hình (60fps Frame Budget):** Chuyển động của phần tử giao diện Web dùng `transform` và `opacity` để tránh tính lại bố cục. Các chi tiết được vẽ bởi mẫu Sakuga đã duyệt dùng lớp SVG hoặc canvas riêng theo mục 7.
 4. **Tôn trọng khả năng tiếp cận (Accessibility-First & Reduced Motion):** Luôn cung cấp giải pháp thay thế tức thời (instant) hoặc mờ dần tinh tế (subtle crossfade) khi người dùng kích hoạt tùy chọn `prefers-reduced-motion: reduce`.
-5. **Đồng bộ nhưng thích ứng nền tảng (Platform-Appropriate Adaptation):** Giữ cùng một nhịp điệu và cảm xúc chuyển động trên cả 4 ứng dụng, nhưng sử dụng cơ chế thực thi tối ưu của từng nền tảng (CSS/WAAPI trên Web; Animated/Reanimated native driver trên Mobile).
+5. **Đồng bộ nhưng thích ứng nền tảng (Platform-Appropriate Adaptation):** Giữ cùng một định hướng chuyển động trên cả bốn ứng dụng. Web dùng CSS/WAAPI cho các mẫu chuyển động hiện hữu và lớp vẽ phù hợp cho Sakuga trong phạm vi đã duyệt. Mobile native dùng cơ chế chuyển động phù hợp với nền tảng.
 
 ---
 
@@ -28,7 +35,7 @@ Chuyển động trong hệ thống được chia thành 4 nhóm rõ ràng với
 ### 2.2 Interaction Motion (Chuyển động Phản hồi Tương tác)
 - **Đặc trưng:** Nhanh, nhạy, dứt khoát, mang tính công thái học cao (micro-interactions).
 - **Phạm vi:** Trạng thái hover, active/press, focus, toggle nút chọn ghế, mở dropdown, bung modal/dialog.
-- **Mức độ tác động:** Thời lượng ngắn (100ms – 200ms), phản hồi tức thời dưới đầu ngón tay hoặc con trỏ chuột.
+- **Mức độ tác động:** Tác vụ và trạng thái phản hồi ngay khi kích hoạt. Phản hồi vi mô mặc định ngắn (100ms – 200ms). Lớp hiệu ứng Sakuga giữ nhịp gốc của biến thể đã chọn và chạy song song với tác vụ.
 
 ### 2.3 Functional Motion (Chuyển động Thể hiện Trạng thái Nghiệp vụ)
 - **Đặc trưng:** Thông báo sự thay đổi dữ liệu hoặc tiến trình của hệ thống một cách minh bạch.
@@ -161,15 +168,15 @@ Hệ thống phân chia 3 cấp độ cường độ chuyển động để bả
 ### Pattern 07 — Spatial / Shared-Element Transition
 - **Tên gọi & Bản chất:** Chuyển cảnh liên tục không gian (Spatial / Shared-Element Transition). Đối tượng hình ảnh (ví dụ: poster phim) chuyển dịch mượt mà từ vị trí thumbnail ở trang danh sách sang vị trí backdrop/hero ở trang chi tiết.
 - **Mục đích UX:** Xóa bỏ cảm giác tải trang gián đoạn, biến việc duyệt web thành một hành trình điện ảnh liền mạch.
-- **Trigger:** Người dùng nhấp chọn một phim từ Discovery (S01/S02) để vào Movie Details (S06).
+- **Trigger:** Người dùng điều hướng qua một cặp màn hình dùng chung phần tử hình ảnh.
 - **Phần tử tham gia:** Ảnh poster phim và tiêu đề phim chính.
-- **Hướng & Thuộc tính biến đổi:** Hình ảnh mở rộng tọa độ `(x, y, w, h)` từ vị trí nguồn sang vị trí đích; nội dung chi tiết xung quanh mờ dần vào sau đó.
+- **Hướng & Thuộc tính biến đổi:** Hình ảnh dịch chuyển và đổi tỷ lệ từ vị trí nguồn sang vị trí đích. Nội dung trang đích xuất hiện theo nhịp riêng của màn hình.
 - **Timing & Duration (Proposed):** `350ms – 450ms`.
 - **Easing Character:** `cubic-bezier(0.2, 0.8, 0.2, 1)`.
-- **Choreography:** Poster mở rộng chiếm vị trí hero trong 300ms; khung thông tin lịch chiếu trượt vào từ bên phải trong 150ms tiếp theo.
-- **Điều kiện áp dụng:** Điều hướng từ Discovery sang Movie Details trên kết nối mạng ổn định.
-- **Điều kiện KHÔNG áp dụng:** Chuyển hướng vào trang thanh toán hoặc khi tải dữ liệu bị lỗi.
-- **Reduced-motion Alternative:** Chuyển trang tiêu chuẩn của Next.js (Hard navigation) kết hợp skeleton loader mờ dần.
+- **Choreography:** Phần tử chung di chuyển theo tiến trình chuyển cảnh. Thông tin và điều khiển chính của trang đích sẵn sàng ngay.
+- **Điều kiện áp dụng:** Cặp màn hình có phương án shared-element đã duyệt và phần tử nguồn, đích sẵn sàng.
+- **Điều kiện KHÔNG áp dụng:** Luồng Discovery đến S06 hiện dùng phương án hé lộ tiêu đề trong ma trận màn hình. Thanh toán và lỗi tải dữ liệu đi theo điều hướng trực tiếp.
+- **Reduced-motion Alternative:** Điều hướng chuẩn và hiển thị nội dung ngay khi sẵn sàng.
 - **Keyboard / Touch Behavior:** Duy trì tiêu điểm (focus retention) tại nút "Đặt vé" hoặc tiêu đề chính của trang mới.
 - **Rủi ro & Phòng tránh:** Cần cơ chế hủy (cancellation fallback) nếu route đích phản hồi chậm; không khóa giao diện người dùng (never block UI thread).
 
@@ -181,17 +188,17 @@ Hệ thống phân chia 3 cấp độ cường độ chuyển động để bả
 - **Trigger:** Click chuột, tap ngón tay, hover qua nút bấm, chọn ghế.
 - **Phần tử tham gia:** Nút CTA, ô chọn ghế (Seat icon), nút tăng giảm combo bắp nước, chip chọn giờ chiếu.
 - **Hướng & Thuộc tính biến đổi:**
-  - Active press: `transform: scale(0.97)` trong `80ms`.
+  - Active press mặc định: co nhẹ theo token `--active-press-scale`.
   - Seat selected: `transform: scale(1.08) -> scale(1.0)` trong `150ms`, nền chuyển thành `--color-rosso-corsa: #da291c`.
   - Focus visible: Viền đỏ `2px solid #da291c` xuất hiện với `outline-offset: 2px`.
-- **Timing & Duration (Proposed):** `100ms – 160ms`.
+- **Timing & Duration (Proposed):** `100ms – 160ms` cho lớp phản hồi vi mô mặc định. Biến thể Sakuga giữ nhịp gốc theo ADR-0037.
 - **Easing Character:** `cubic-bezier(0.25, 1, 0.5, 1)`.
 - **Choreography:** Phản hồi tức thì ngay tại thời điểm chạm; không có độ trễ (zero delay).
-- **Điều kiện áp dụng:** Tất cả các bề mặt tương tác trên cả 4 ứng dụng.
-- **Điều kiện KHÔNG áp dụng:** Không có ngoại lệ; mọi control tương tác đều cần phản hồi trạng thái.
+- **Điều kiện áp dụng:** Mọi điều khiển cần thể hiện trạng thái tương tác rõ ràng. Nơi dùng Sakuga theo [phạm vi đã duyệt](../06-decisions/0037-sakuga-vfx-for-interface-motion.md).
+- **Điều kiện KHÔNG áp dụng:** Dùng phản hồi trạng thái tức thời nếu điều hướng làm mất lớp hiệu ứng hoặc người dùng bật chế độ giảm chuyển động.
 - **Reduced-motion Alternative:** Bỏ hiệu ứng co giãn `scale`, chỉ thay đổi màu nền hoặc viền với thời lượng `0ms`.
 - **Keyboard / Touch Behavior:** Hoạt động hoàn hảo với phím `Space` và `Enter`.
-- **Rủi ro & Phòng tránh:** Thời lượng quá dài (>200ms) sẽ khiến giao diện có cảm giác ì ạch, bám dính.
+- **Rủi ro & Phòng tránh:** Phản hồi trạng thái và điều hướng chạy ngay. Lớp đồ họa Sakuga có thể kết thúc sau tác vụ mà vẫn để người dùng thao tác tiếp.
 
 ---
 
@@ -235,10 +242,10 @@ Bảng đối chiếu cụ thể giữa mã màn hình (Figma/Code IDs), hướn
 
 | Màn hình (Screen ID / Route) | Định hướng thị giác | Motion Patterns áp dụng | Mục đích tương tác | Cường độ (Intensity) | Ràng buộc nghiệp vụ & Kỹ thuật | Phương thức kiểm chứng |
 |---|---|---|---|---|---|---|
-| **S01 — Discovery & Homepage** (`/`) | Cinematic Editorial tràn viền, phân cấp chữ mạnh mẽ, không gian đen sâu | `01`, `02`, `03`, `05`, `06`, `10` | Cuốn hút người xem vào các phim đang chiếu và rạp nổi bật | **Level 3 (Expressive)** | Không scroll-hijacking; giữ tốc độ cuộn tự nhiên của hệ điều hành | Kiểm tra FPS khi cuộn màn hình trên thiết bị di động và desktop |
+| **S01 — Discovery & Homepage** (`/`) | Cinematic Editorial tràn viền, phân cấp chữ mạnh mẽ, không gian đen sâu | `06` khi mở trang, `01` khi cuộn. Sakuga Tabs và Button – Secondary theo [ADR-0037](../06-decisions/0037-sakuga-vfx-for-interface-motion.md) | Cuốn hút người xem vào các phim đang chiếu và rạp nổi bật | **Level 3 (Expressive)** cho mở màn và hé lộ nội dung | Cuộn theo hệ điều hành. Nút điều hướng và cập nhật danh sách phản hồi ngay | Kiểm tra cuộn, đổi tab, chuyển trang và giảm chuyển động trên desktop và trình duyệt điện thoại |
 | **S02 — Search & Movie Listing** (`/search`, `/movies`) | Lưới biên tập tối giản, bộ lọc dạng chip sắc nhọn, tương phản cao | `04`, `05`, `08`, `09` | Lọc nhanh theo rạp, thể loại, ngày chiếu; phản hồi kết quả tức thì | **Level 2 (Restrained)** | FLIP animation cho danh sách lọc; không trễ hơn 100ms sau thao tác | Kiểm tra độ trễ khi chuyển facet lọc và điều hướng bàn phím |
 | **S03 — Buaa AI Workspace** (`/chat`) | Không gian kỹ thuật đen mờ, tối giản chrome viền, điểm nhấn đỏ Rosso Corsa | `05`, `08`, `10` | Hội thoại tự nhiên; streaming văn bản và thẻ gợi ý phim mượt mà | **Level 2 (Restrained)** | AI Agent KHÔNG tự bịa đặt xác nhận vé; thẻ gợi ý hiển thị trạng thái chuẩn | Kiểm tra không giật lag khi stream text liên tục cùng thẻ nhúng |
-| **S06 — Movie Details & Trailers** (`/movies/:id`) | Poster tiêu điểm lớn, nghệ thuật sắp chữ Kinetic, bảng lịch chiếu rõ ràng | `01`, `02`, `06`, `07`, `08` | Dẫn dắt người xem từ poster, trailer đến quyết định chọn suất chiếu | **Level 3 (Expressive)** | Giữ khả năng truy cập nhanh vào bảng giờ chiếu mà không bị cản trở bởi video | Kiểm tra thời gian tải poster và tính liên tục khi xem trailer |
+| **S06 — Movie Details** (`/movies/:id`) | Poster tiêu điểm lớn, nghệ thuật sắp chữ Kinetic, bảng lịch chiếu rõ ràng | `06` cho tên phim | Dẫn dắt người xem từ poster đến quyết định chọn suất chiếu | **Level 3 (Expressive)** cho tiêu đề | Bảng giờ chiếu và nút đặt vé sẵn sàng ngay trong lúc tiêu đề hé lộ | Kiểm tra chọn suất khi tiêu đề đang chạy và khi bật giảm chuyển động |
 | **S08 — Booking & Seat Selection** (`/booking/:showtimeId`) | Sơ đồ phòng chiếu sắc nét, hình học 0px, màu trạng thái rõ ràng (Standard, VIP, Sweetbox) | `08` (Contextual Micro-interaction) | Chọn ghế chính xác tuyệt đối; hiển thị đồng hồ đếm ngược giữ vé 5 phút | **Level 2 (Restrained)** | TUYỆT ĐỐI KHÔNG làm trễ phản hồi chọn ghế; đồng hồ TTL đếm chính xác từng giây | Kiểm tra phản hồi bấm ghế <50ms; kiểm tra đồng hồ hold không bị đơ |
 | **S11 — Checkout & Order Review** (`/checkout`) | Tối giản, tập trung thông tin, độ tương phản đọc số tiền và combo cực cao | `08` | Rà soát thông tin vé, áp dụng voucher, chọn cổng thanh toán MoMo/VNPAY | **Level 1 (Minimal)** | Ưu tiên tốc độ và sự an tâm; các nút tăng giảm combo phản hồi cơ học sắc bén | Kiểm tra độ rõ ràng của từng dòng tiền và khả năng hủy đơn an toàn |
 | **S12 — Payment Processing** (`/checkout/processing`) | Trạng thái kỹ thuật nghiêm cẩn, thanh tiến trình phẳng, không màu mè | `08` | Trấn an người dùng trong lúc chờ phản hồi xác thực từ cổng thanh toán | **Level 1 (Minimal)** | Không dùng spinner xoay tròn generic; hiển thị tiến trình xác thực rõ ràng | Kiểm tra xử lý timeout và thông báo lỗi minh bạch khi cổng ngắt |
@@ -246,7 +253,7 @@ Bảng đối chiếu cụ thể giữa mã màn hình (Figma/Code IDs), hướn
 | **S14 — Payment Failed** (`/checkout/failure`) | Cảnh báo rõ ràng với Rosso Corsa `#da291c`, cung cấp lối thoát khắc phục | `08` | Giải thích lý do thất bại (hết hạn hold, lỗi thẻ) và nút thử lại | **Level 1 (Minimal)** | Không làm người dùng bế tắc; giữ ghế nếu hold còn hạn hoặc giải phóng nếu hết | Kiểm tra nút "Thử lại thanh toán" và "Chọn lại suất chiếu" hoạt động chuẩn |
 | **S16 — Electronic Ticket (E-Ticket)** (`/tickets/:id`) | Thiết kế dạng thẻ vé điện ảnh sang trọng, mã QR độ tương phản cao | `02`, `05`, `08` | Xuất trình mã QR tại rạp nhanh chóng, dễ quét qua máy đọc vé | **Level 1 (Minimal)** | Mã QR hiển thị sắc nét tức thì; không áp dụng animation làm méo mã QR | Kiểm tra độ tương phản mã QR đạt chuẩn để máy quét rạp đọc được |
 | **S20 — My Bookings / My Tickets** (`/my-tickets`) | Danh sách vé đã mua có phân loại trạng thái (Sắp xem, Đã xem, Đã hủy) | `08`, `09` | Tra cứu lịch sử đặt vé và mở nhanh vé điện tử | **Level 2 (Restrained)** | Phân biệt rõ ràng vé hợp lệ với vé đã hết hạn hoặc đã soát | Kiểm tra tải trang danh sách vé và điều hướng mở chi tiết vé |
-| **S17 / S18 — Cinema Directory & Details** (`/cinemas`, `/cinemas/:id`) | Hình ảnh sảnh rạp sang trọng, thông tin địa chỉ và danh sách phòng chiếu | `01`, `05`, `08` | Giúp người xem chọn cụm rạp phù hợp và xem đường đi | **Level 2 (Restrained)** | Bản đồ và danh sách phòng chiếu bố trí khoa học, dễ đọc | Kiểm tra khả năng mở liên kết bản đồ và tải ảnh phòng chiếu |
+| **S17 / S18 — Cinema Directory & Details** (`/cinemas`, `/cinemas/:id`) | Hình ảnh sảnh rạp sang trọng, thông tin địa chỉ và danh sách phòng chiếu | `05`, `08`. S18 dùng `01` cho phần giới thiệu và cụm ảnh | Giúp người xem chọn cụm rạp phù hợp và xem đường đi | **Level 2 (Restrained)** | Bản đồ và danh sách phòng chiếu dễ đọc. Lịch chiếu và điều hướng đặt vé sẵn sàng ngay | Kiểm tra khả năng mở bản đồ, chọn suất và hé lộ cụm ảnh khi cuộn ở S18 |
 | **S22A / S22B — Movie Trailers & Photo Gallery** | Mosaic 5 cột bất đối xứng, video player tối giản viền | `01`, `02`, `05` | Chiêm ngưỡng hình ảnh hậu trường và trailer độ phân giải cao | **Level 3 (Expressive)** | Mở rộng ảnh mượt mà trong không gian phẳng; không làm đứng trình duyệt | Đo kiểm FPS khi cuộn qua lưới mosaic 15 ảnh lớn |
 | **S27 — Profile & CinePreferences** (`/profile`) | Form quản trị cá nhân sắc gọn, các chip chọn sở thích (IMAX, Sweetbox...) | `08` | Cập nhật thông tin tài khoản và sở thích xem phim | **Level 2 (Restrained)** | Lưu trữ tùy chọn chính xác; phản hồi thông báo thành công tức thì | Kiểm tra validation form và lưu preferences cho Buaa AI |
 | **S30 / S31 — Authentication Flow** (`/auth/login`, `/auth/register`) | Phân đôi màn hình: Trái là backdrop điện ảnh tĩnh, Phải là form tối giản | `08` | Đăng nhập/Đăng ký an toàn, nhập mã OTP xác thực | **Level 1 (Minimal)** | Không có animation thừa ở form; trường mật khẩu và OTP rõ ràng, bảo mật | Kiểm tra autofocus, xử lý lỗi sai mật khẩu và đếm ngược gửi lại OTP |
@@ -292,10 +299,11 @@ Bảng đối chiếu cụ thể giữa mã màn hình (Figma/Code IDs), hướn
 
 ## 7. Rào Cản Kỹ Thuật & Hiệu Năng (Performance & Engineering Guardrails)
 
-1. **Quy tắc Composite-Only:**
-   - Chỉ chuyển động trên `transform` và `opacity`.
+1. **Chuyển động phần tử giao diện và lớp hiệu ứng:**
+   - Chuyển động của phần tử giao diện dùng `transform` và `opacity`.
    - Cấm chuyển động trên: `width`, `height`, `top`, `bottom`, `left`, `right`, `margin`, `padding`, `border-width`, `font-size`, `filter: blur()`.
    - Nếu cần thay đổi kích thước thẻ (như ô mosaic), biến đổi bằng `transform: scale()` hoặc tính toán trước bằng FLIP.
+   - Với mẫu Sakuga đã duyệt, chi tiết hiệu ứng có thể được vẽ bằng SVG hoặc canvas trên lớp riêng. Lớp này không tham gia bố cục và không chặn con trỏ. Kiểm tra hiệu năng của lớp vẽ theo ngân sách khung hình bên dưới.
 2. **Kỷ luật `will-change`:**
    - Không khai báo `will-change: transform` cố định vĩnh viễn trong CSS của các phần tử tĩnh.
    - Chỉ gắn `will-change` ngay trước khi chuyển động bắt đầu (ví dụ: khi nhận tín hiệu hover hoặc chuẩn bị cuộn) và gỡ bỏ ngay khi hoàn tất animation để giải phóng bộ nhớ VRAM của GPU.
@@ -325,7 +333,10 @@ Bảng đối chiếu cụ thể giữa mã màn hình (Figma/Code IDs), hướn
 
 ## 9. Kỷ Luật Phụ Thuộc (Zero Unapproved Dependencies)
 
-Theo quy định tại mục 2.3 của [`.agents/rules/ui-skill-routing.md`](../../.agents/rules/ui-skill-routing.md), **tuyệt đối không được tự ý cài đặt thêm thư viện animation** (Framer Motion, Motion, GSAP, Lenis...) nếu chưa có phê duyệt chính thức từ Chủ sản phẩm. Hệ thống ưu tiên tối đa việc sử dụng thuần CSS `@keyframes` / transitions và API chuyển động bản địa của từng nền tảng nhằm giữ bundle size nhẹ và bảo đảm hiệu năng 60fps.
+Theo mục 2.3 của [quy tắc UI](../../.agents/rules/ui-skill-routing.md), việc thêm gói animation cần phê duyệt riêng. Sakuga trong
+[ADR-0037](../06-decisions/0037-sakuga-vfx-for-interface-motion.md) sử dụng mẫu từ mã nguồn gốc
+và thông báo MIT đi kèm. Với phần chuyển động còn lại, ưu tiên CSS transitions, `@keyframes`
+hoặc API chuyển động bản địa của từng nền tảng.
 
 ---
 
@@ -333,7 +344,7 @@ Theo quy định tại mục 2.3 của [`.agents/rules/ui-skill-routing.md`](../
 
 Trước khi nghiệm thu bất kỳ giao diện nào có chuyển động, phải thỏa mãn danh mục kiểm tra:
 - [ ] Chuyển động thuộc đúng 1 trong 4 nhóm taxonomy và tuân thủ mức cường độ của màn hình.
-- [ ] Chỉ sử dụng `transform` và `opacity`.
+- [ ] Chuyển động của phần tử giao diện dùng `transform` và `opacity`. Lớp vẽ Sakuga thuộc phạm vi đã duyệt và đáp ứng mục 7.
 - [ ] Không gây sụt giảm khung hình dưới 55fps khi kiểm tra trên thiết bị tiêu chuẩn.
 - [ ] Hoạt động trơn tru khi người dùng bật `prefers-reduced-motion: reduce`.
 - [ ] Không làm trễ hoặc che khuất các thông tin giao dịch, chọn ghế, hold timer và thanh toán.

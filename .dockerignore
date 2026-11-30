@@ -1,0 +1,13 @@
+node_modules
+**/node_modules
+.next
+**/.next
+apps/customer-web/playwright-report
+apps/customer-web/test-results
+coverage
+*.log
+.git
+.codegraph
+.env
+.env.*
+!.env.*.example

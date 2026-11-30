@@ -24,7 +24,7 @@ export const ExclusiveVouchers: React.FC<ExclusiveVouchersProps> = ({ vouchers }
 
   return (
     <section className={styles.vouchersSection} aria-label="Exclusive Vouchers">
-      <div className={styles.sectionHeader}>
+      <div className={styles.sectionHeader} data-discovery-reveal>
         <h2 className={styles.heading}>ƯU ĐÃI ĐỘC QUYỀN & VÍ VOUCHER</h2>
         <Link href="/vouchers" className={styles.allLink}>
           <span>XEM TẤT CẢ VOUCHER</span>
@@ -36,7 +36,7 @@ export const ExclusiveVouchers: React.FC<ExclusiveVouchersProps> = ({ vouchers }
         {vouchers.map((voucher) => {
           const state = savedVouchers[voucher.id] || 'default';
           return (
-            <div key={voucher.id} className={styles.voucherCard}>
+            <div key={voucher.id} className={styles.voucherCard} data-discovery-reveal="card">
               <h3 className={styles.cardTitle}>
                 {voucher.title} · [ {voucher.badge} ]
               </h3>
@@ -48,6 +48,7 @@ export const ExclusiveVouchers: React.FC<ExclusiveVouchersProps> = ({ vouchers }
                 <span className={styles.voucherCode}>MÃ: {voucher.code}</span>
                 <button
                   type="button"
+                  data-sakuga-button
                   className={`${styles.saveBtn} ${
                     state === 'saved'
                       ? styles.saveBtnSaved
@@ -67,7 +68,7 @@ export const ExclusiveVouchers: React.FC<ExclusiveVouchersProps> = ({ vouchers }
       </div>
 
       {/* Cinora Club Strip */}
-      <div className={styles.clubStrip}>
+      <div className={styles.clubStrip} data-discovery-reveal>
         <div className={styles.clubMessage}>
           [ CINORA CLUB ] GIA NHẬP HỘI VIÊN — TÍCH ĐIỂM 10% CHO MỌI GIAO DỊCH, ĐỔI VÉ VÀ BẮP NƯỚC MIỄN PHÍ
         </div>

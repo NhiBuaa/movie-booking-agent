@@ -19,7 +19,7 @@
   display: flex;
   align-items: center;
   position: sticky;
-  top: 72px; /* right below global header */
+  top: var(--header-height);
   z-index: 40;
 }
 

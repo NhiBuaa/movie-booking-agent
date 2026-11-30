@@ -45,12 +45,15 @@
 
 /* Main Footer */
 .mainFooter {
+  --store-button-min-width: 8.25rem;
+  --store-button-gap: var(--spacing-12);
   width: 100%;
   max-width: var(--page-max-width);
   margin: 0 auto;
   padding: 48px var(--page-padding-x) 32px;
   display: grid;
-  grid-template-columns: 1.5fr 1fr 1fr 1.3fr;
+  grid-template-columns: 1.5fr 1fr 1fr
+    minmax(calc(2 * var(--store-button-min-width) + var(--store-button-gap)), 1.3fr);
   gap: 40px;
 }
 
@@ -119,23 +122,27 @@
 }
 
 .appButtons {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--store-button-min-width)), 1fr));
+  gap: var(--store-button-gap);
 }
 
 .appBtn {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--spacing-10);
+  min-height: 44px;
+  min-width: 0;
   background-color: var(--color-notte-profonda);
   border: 1px solid var(--color-grafite);
-  padding: 8px 16px;
+  padding: var(--spacing-6) var(--spacing-12);
   color: var(--color-bianco-ferrari);
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;
+  text-align: start;
+  overflow-wrap: anywhere;
   transition: border-color var(--transition-fast), background-color var(--transition-fast);
 }
 
@@ -149,6 +156,7 @@
 }
 
 .appIcon {
+  flex-shrink: 0;
   width: 16px;
   height: 16px;
 }
@@ -194,5 +202,17 @@
     flex-direction: column;
     gap: 8px;
     text-align: center;
+  }
+}
+
+@media (max-width: 42rem) {
+  .mainFooter {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--spacing-24);
+  }
+
+  .brandColumn,
+  .supportColumn {
+    grid-column: 1 / -1;
   }
 }

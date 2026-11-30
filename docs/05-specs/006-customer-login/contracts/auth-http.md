@@ -1,18 +1,20 @@
-# HTTP contract — A-03 (plan v0.3.0, chưa triển khai)
+# HTTP contract — A-03 (đã triển khai phần Web + Identity tại PR #12 / `208c2ec`; Mobile `US4` chờ triển khai)
 
-Owner Auth là Identity & Access. Public DTO/schema nguồn sau triển khai ở `packages/contracts/src/auth/`;
+Owner Auth là Identity & Access. Public DTO/schema nguồn ở `packages/contracts/src/auth/schemas.ts`;
 ORM/hash nội bộ không xuất qua contracts. Cơ chế/tham số theo [plan v0.3.0](../plan.md), gồm cách tính thử sai đã được đồng ý; [spec](../spec.md)
-và [policy](../../../04-standards/password-policy.md) giữ hành vi. Chưa có endpoint được triển khai bởi tài liệu này.
+và [policy](../../../04-standards/password-policy.md) giữ hành vi. Bề mặt Web + Identity đã vận hành ở mức A-03 (`services/identity-service` + Web BFF `/api/auth/[...path]`); nhánh Customer Mobile SDK và hợp đồng JWT/JWKS cho Core/Agent độc lập vẫn chờ triển khai.
 
 ## Bề mặt và protocol
 
 | Method / path logic | Input / kết quả |
 |---|---|
-| POST `/api/auth/sign-in/email` | `{email: string, password: string, rememberMe: boolean}`. Chỉ các trường này, không userId/role/status/deadline. Body JSON tối đa 16 KiB theo plan, email canonical tại server, password giữ theo policy đúng phiên bản |
+| POST `/api/auth/sign-in/identifier` | `{identifier: string, password: string, rememberMe: boolean}` (`identifier` là email canonical hoặc số điện thoại Việt Nam duy nhất `^(0\|\+84)[35789][0-9]{8}$` chuẩn hóa thành `+84...`). Chỉ các trường này, không userId/role/status/deadline. Body JSON tối đa 16 KiB theo plan, password giữ nguyên không trim |
+| POST `/api/auth/sign-in/email` | `{email: string, password: string, rememberMe: boolean}` (tương thích ngược cho SDK/native; chỉ các trường này, không userId/role/status/deadline, body tối đa 16 KiB) |
 | GET `/api/auth/get-session` | Đọc authoritative, no-store và không touch/refresh. Có phiên: snapshot; thiếu/hết/sai: null/unauthenticated theo surface. Outage khác null |
 | POST `/api/auth/session/touch` | Body rỗng; credential phiên hiện tại, activity hợp lệ. Cập nhật deadline có điều kiện; trả snapshot mới hoặc 401 nếu phiên đã hết |
 | POST `/api/auth/logout-current` | Body rỗng, không nhận token/sessionId target. Kết thúc đúng phiên logic hiện tại và kiểm hậu điều kiện |
 
+Bề mặt trên hỗ trợ hai đường dẫn sign-in: `POST /api/auth/sign-in/identifier` (mặc định cho Customer Web, nhận email hoặc số điện thoại) và `POST /api/auth/sign-in/email` (tương thích ngược cho SDK/native); cả hai đều kiểm soát timing/dummy hash khi không tìm thấy tài khoản để không phân biệt email/SĐT tồn tại.
 Web BFF công bố allowlist trên và dùng `ApiResponse<AuthSnapshot>`/error envelope hiện có cho app Web.
 Proxy tới Identity là URL/method cố định; forward đúng cookie và từng Set-Cookie, không nối header bằng dấu phẩy.
 Không dùng generic requestJson giải mã response raw SDK như cùng một envelope.

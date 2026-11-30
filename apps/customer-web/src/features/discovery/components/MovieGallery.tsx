@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { MovieItem } from '../model/types.ts';
+import { playSakugaTab } from '../motion/sakuga-tabs';
 import styles from '../styles/movie-gallery.module.css';
 
 interface MovieGalleryProps {
@@ -13,6 +14,23 @@ interface MovieGalleryProps {
 export const MovieGallery: React.FC<MovieGalleryProps> = ({ movies }) => {
   const [tab, setTab] = useState<'showing' | 'upcoming'>('showing');
   const [page, setPage] = useState(0);
+  const preview = useRef<HTMLDivElement>(null);
+  const cancelPreview = useRef<(() => void) | undefined>(undefined);
+
+  useEffect(() => () => cancelPreview.current?.(), []);
+
+  function selectTab(next: typeof tab, event: React.MouseEvent<HTMLButtonElement>) {
+    if (next !== tab) {
+      cancelPreview.current?.();
+      const group = preview.current;
+      const previous = group?.querySelector<HTMLButtonElement>('[aria-selected="true"]');
+      if (event.detail > 0 && group && previous) {
+        cancelPreview.current = playSakugaTab(group, previous, event.currentTarget);
+      }
+    }
+    setTab(next);
+    setPage(0);
+  }
 
   const filteredMovies = movies.filter((m) => m.status === tab);
   const itemsPerPage = 4;
@@ -30,39 +48,36 @@ export const MovieGallery: React.FC<MovieGalleryProps> = ({ movies }) => {
   return (
     <section className={styles.gallerySection} id="movies" aria-label="Movie Gallery">
       {/* Controls Header */}
-      <div className={styles.galleryControlsHeader}>
+      <div className={styles.galleryControlsHeader} data-discovery-reveal>
         {/* Tabs: Đang chiếu / Sắp chiếu */}
-        <div className={styles.tabsGroup} role="tablist">
+        <div ref={preview} className={styles.tabsGroup} role="tablist" aria-label="Lịch phát hành phim">
+          <span className={styles.sakugaIndicator} data-sakuga-indicator aria-hidden="true" />
           <button
             type="button"
             role="tab"
             aria-selected={tab === 'showing'}
             className={`${styles.tabBtn} ${tab === 'showing' ? styles.tabActive : styles.tabInactive}`}
-            onClick={() => {
-              setTab('showing');
-              setPage(0);
-            }}
+            onClick={(event) => selectTab('showing', event)}
           >
-            Đang chiếu
+            <span>Đang chiếu</span>
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={tab === 'upcoming'}
             className={`${styles.tabBtn} ${tab === 'upcoming' ? styles.tabActive : styles.tabInactive}`}
-            onClick={() => {
-              setTab('upcoming');
-              setPage(0);
-            }}
+            onClick={(event) => selectTab('upcoming', event)}
           >
-            Sắp chiếu
+            <span>Sắp chiếu</span>
           </button>
+          <canvas className={styles.sakugaCanvas} width={0} height={0} data-sakuga-canvas aria-hidden="true" />
         </div>
 
         {/* Navigation Arrows: Trước / Tiếp */}
         <div className={styles.navArrowsGroup}>
           <button
             type="button"
+            data-sakuga-button
             disabled={page === 0}
             onClick={handlePrev}
             className={styles.arrowBtn}
@@ -73,6 +88,7 @@ export const MovieGallery: React.FC<MovieGalleryProps> = ({ movies }) => {
           </button>
           <button
             type="button"
+            data-sakuga-button
             disabled={page >= totalPages - 1}
             onClick={handleNext}
             className={styles.arrowBtn}
@@ -87,7 +103,7 @@ export const MovieGallery: React.FC<MovieGalleryProps> = ({ movies }) => {
       {/* Cards Grid */}
       <div className={styles.cardsGrid}>
         {displayedMovies.map((movie) => (
-          <div key={movie.id} className={styles.movieCard}>
+          <div key={movie.id} className={styles.movieCard} data-discovery-reveal="card">
             <div className={styles.posterContainer}>
               <img src={movie.posterUrl} alt={movie.title} className={styles.posterImg} />
               <div className={styles.formatBadge}>[ {movie.format} ]</div>
