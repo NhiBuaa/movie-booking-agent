@@ -1,0 +1,29 @@
+.wedges {
+  display: none;
+  position: fixed;
+  width: 64px;
+  height: 64px;
+  pointer-events: none;
+  z-index: 90;
+  fill: var(--color-rosso-corsa);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .wedges[data-playing] {
+    display: block;
+  }
+
+  .scope [data-sakuga-pressing] {
+    position: relative;
+    transform: scale(var(--sakuga-scale-x, 1), var(--sakuga-scale-y, 1));
+    transition: color var(--transition-fast), background-color var(--transition-fast), border-color var(--transition-fast);
+  }
+
+  /* Preserve the hit area without covering the header's active underline. */
+  .scope [data-sakuga-pressing]::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    transform: scale(calc(1 / var(--sakuga-scale-x, 1)), calc(1 / var(--sakuga-scale-y, 1)));
+  }
+}

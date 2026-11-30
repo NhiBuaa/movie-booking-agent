@@ -4,6 +4,9 @@ import React, { useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Film, Compass, Bot, Building2, Ticket, Bell, User, LogIn } from 'lucide-react';
+import { SakugaWedges } from '../motion/SakugaWedges';
+import { startSakugaButtons } from '../motion/sakuga-button';
+import sakugaStyles from '../motion/sakuga-button.module.css';
 import { useSessionSnapshot } from '../../features/auth/model/session-context.ts';
 import styles from './header.module.css';
 import { resolveHeaderActiveTab, type HeaderTab } from './layout-utils.ts';
@@ -20,6 +23,12 @@ export const Header: React.FC<HeaderProps> = ({ activeTab = 'discovery' }) => {
   const { status, snapshot } = useSessionSnapshot();
   const headerRef = useRef<HTMLElement>(null);
   const markerRef = useRef<HTMLSpanElement>(null);
+  const slotRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const slot = slotRef.current;
+    if (slot) return startSakugaButtons(slot, { fixed: true });
+  }, []);
 
   useEffect(() => {
     const header = headerRef.current;
@@ -37,7 +46,7 @@ export const Header: React.FC<HeaderProps> = ({ activeTab = 'discovery' }) => {
   const isProfileActive = Boolean(pathname?.startsWith('/profile'));
 
   return (
-    <div className={styles.headerSlot}>
+    <div ref={slotRef} className={`${styles.headerSlot} ${sakugaStyles.scope}`}>
       <span className={styles.scrollMarker} ref={markerRef} aria-hidden="true" />
       <header className={styles.header} ref={headerRef} role="banner">
         <div
@@ -57,7 +66,7 @@ export const Header: React.FC<HeaderProps> = ({ activeTab = 'discovery' }) => {
           }}
         >
           {/* Brand */}
-          <Link href="/" className={styles.brand} aria-label="CINORAGENT — Về trang chủ">
+          <Link href="/" className={styles.brand} aria-label="CINORAGENT — Về trang chủ" data-sakuga-button>
             <Film size={18} color="#ffffff" className={styles.brandIcon} aria-hidden="true" />
             <span className={styles.brandName}>CINORAGENT</span>
           </Link>
@@ -66,6 +75,7 @@ export const Header: React.FC<HeaderProps> = ({ activeTab = 'discovery' }) => {
           <nav className={styles.nav} aria-label="Main Navigation">
             <Link
               href="/"
+              data-sakuga-button
               className={`${styles.navItem} ${currentTab === 'discovery' ? styles.navItemActive : ''}`}
               aria-current={currentTab === 'discovery' ? 'page' : undefined}
             >
@@ -74,6 +84,7 @@ export const Header: React.FC<HeaderProps> = ({ activeTab = 'discovery' }) => {
             </Link>
             <Link
               href="/chat"
+              data-sakuga-button
               className={`${styles.navItem} ${currentTab === 'agent' ? styles.navItemActive : ''}`}
               aria-current={currentTab === 'agent' ? 'page' : undefined}
             >
@@ -82,6 +93,7 @@ export const Header: React.FC<HeaderProps> = ({ activeTab = 'discovery' }) => {
             </Link>
             <Link
               href="/cinemas"
+              data-sakuga-button
               className={`${styles.navItem} ${currentTab === 'cinemas' ? styles.navItemActive : ''}`}
               aria-current={currentTab === 'cinemas' ? 'page' : undefined}
             >
@@ -90,6 +102,7 @@ export const Header: React.FC<HeaderProps> = ({ activeTab = 'discovery' }) => {
             </Link>
             <Link
               href="/my-tickets"
+              data-sakuga-button
               className={`${styles.navItem} ${currentTab === 'tickets' ? styles.navItemActive : ''}`}
               aria-current={currentTab === 'tickets' ? 'page' : undefined}
             >
@@ -102,6 +115,7 @@ export const Header: React.FC<HeaderProps> = ({ activeTab = 'discovery' }) => {
           <div className={styles.utilities}>
             <Link
               href="/notifications"
+              data-sakuga-button
               className={`${styles.notificationBadge} ${isNotificationsActive ? styles.notificationBadgeActive : ''}`}
               title="Trung tâm thông báo"
               aria-label="Trung tâm thông báo"
@@ -114,6 +128,7 @@ export const Header: React.FC<HeaderProps> = ({ activeTab = 'discovery' }) => {
             {status === 'authenticated' && snapshot ? (
               <Link
                 href="/profile"
+                data-sakuga-button
                 className={`${styles.accountBtn} ${isProfileActive ? styles.accountBtnActive : ''}`}
                 title="Hồ sơ cá nhân"
                 aria-label={`Tài khoản của ${snapshot.user.name}`}
@@ -125,6 +140,7 @@ export const Header: React.FC<HeaderProps> = ({ activeTab = 'discovery' }) => {
             ) : status === 'pending_logout' ? (
               <Link
                 href="/profile"
+                data-sakuga-button
                 className={`${styles.accountBtn} ${isProfileActive ? styles.accountBtnActive : ''}`}
                 title="Chờ đăng xuất — đang đợi xác nhận"
                 aria-label="Chờ đăng xuất"
@@ -135,6 +151,7 @@ export const Header: React.FC<HeaderProps> = ({ activeTab = 'discovery' }) => {
             ) : status === 'error' ? (
               <Link
                 href="/profile"
+                data-sakuga-button
                 className={`${styles.accountBtn} ${isProfileActive ? styles.accountBtnActive : ''}`}
                 title="Không thể kiểm tra phiên"
                 aria-label="Lỗi xác thực tài khoản"
@@ -145,6 +162,7 @@ export const Header: React.FC<HeaderProps> = ({ activeTab = 'discovery' }) => {
             ) : (
               <Link
                 href="/auth/login"
+                data-sakuga-button
                 className={styles.accountBtn}
                 title="Đăng nhập tài khoản"
                 aria-label="Đăng nhập"
@@ -156,6 +174,7 @@ export const Header: React.FC<HeaderProps> = ({ activeTab = 'discovery' }) => {
           </div>
         </div>
       </header>
+      <SakugaWedges className={styles.sakugaWedges} />
     </div>
   );
 };

@@ -52,6 +52,25 @@ test('navigating from a scrolled page to chat returns the header to its top stat
   expect(await header.evaluate(node => node.getBoundingClientRect().top)).toBe(0);
 });
 
+test('shared header press feedback stays mounted across navigation', async ({ page, isMobile }) => {
+  await page.goto('/');
+  await page.evaluate(() => window.scrollTo(0, 400));
+  const header = page.getByRole('banner');
+  const chat = header.getByRole('link', { name: 'BUAA AI', exact: true });
+  const overlay = header.locator('..').locator('[data-sakuga-wedges]');
+  await expect(header).toHaveAttribute('data-scrolled');
+  await expect(chat).toHaveAttribute('data-sakuga-button');
+  const layer = await overlay.elementHandle();
+
+  if (isMobile) await chat.tap();
+  else await chat.click();
+  await expect(overlay.locator('path')).toHaveAttribute('d', /^M/, { timeout: 1500 });
+  await expect(page).toHaveURL(/\/chat$/);
+  await expect(chat).toHaveAttribute('aria-current', 'page');
+  expect(await layer?.evaluate(element => element.isConnected)).toBe(true);
+  await expect(overlay).toBeHidden();
+});
+
 test('reduced motion keeps the header pinned and changes its surface instantly', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto('/#movies');
@@ -71,4 +90,7 @@ test('reduced motion keeps the header pinned and changes its surface instantly',
   await expect(tickets).toBeFocused();
   expect(await page.evaluate(() => window.scrollY)).toBe(beforeFocus);
   expect(await header.evaluate(node => node.getBoundingClientRect().top)).toBe(0);
+  await tickets.press('Enter');
+  await expect(page).toHaveURL(/\/my-tickets$/);
+  await expect(header.locator('..').locator('[data-sakuga-wedges]')).toBeHidden();
 });

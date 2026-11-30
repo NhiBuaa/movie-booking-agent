@@ -4,6 +4,13 @@ Tài liệu này là chuẩn kỹ thuật chính thức (normative standard) quy
 
 Tài liệu cụ thể hóa định hướng thẩm mỹ **CINEMATIC KINETIC EDITORIAL (Motion-Led Cinema Experience)** được chủ sản phẩm lựa chọn, kế thừa nền tảng nhận diện **Ferrari Dark Cinema** tại [`DESIGN.md`](../../DESIGN.md).
 
+Khi thêm hoặc thay hiệu ứng giao diện, chọn mẫu hoặc biến thể phù hợp từ Sakuga VFX và chỉ điều
+chỉnh màu theo token nhận diện. Ưu tiên biến thể nhẹ có sẵn cho các thao tác cần phản hồi nhanh.
+Tác vụ hoặc điều hướng diễn ra ngay khi người dùng kích hoạt. Nếu hiệu ứng bị cắt khi rời trang,
+chỉ áp dụng khi lớp hiển thị của điều khiển tồn tại đủ lâu để người dùng thấy, như header dùng chung.
+[ADR-0037](../06-decisions/0037-sakuga-vfx-for-interface-motion.md) ghi phạm vi áp dụng đã duyệt
+trên Customer Web. Các nguyên tắc và mẫu dưới đây quy định mục đích, cường độ và chất lượng chuyển động.
+
 ---
 
 ## 1. Nguyên Tắc Cốt Lõi (Core Principles)

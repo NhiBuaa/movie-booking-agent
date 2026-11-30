@@ -48,6 +48,7 @@ export const ExclusiveVouchers: React.FC<ExclusiveVouchersProps> = ({ vouchers }
                 <span className={styles.voucherCode}>MÃ: {voucher.code}</span>
                 <button
                   type="button"
+                  data-sakuga-button
                   className={`${styles.saveBtn} ${
                     state === 'saved'
                       ? styles.saveBtnSaved
