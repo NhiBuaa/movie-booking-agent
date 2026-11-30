@@ -3,7 +3,7 @@
 **Feature**: `007-customer-registration`  
 **Date**: 2026-11-21 (cập nhật hoàn thiện toàn diện theo review vòng 5 ngày 2026-11-22)  
 **Status**: Completed  
-**Authority**: Kế thừa [spec.md](spec.md) v0.3.2 (bảo toàn), [data-model.md](data-model.md), [contracts/](contracts/endpoints.md), và [research.md](research.md).
+**Authority**: Kế thừa [spec.md](spec.md) v0.3.3 (nền v0.3.2 + đồng bộ Figma `S31-ST02`), [data-model.md](data-model.md), [contracts/](contracts/endpoints.md), và [research.md](research.md).
 
 Tài liệu này cung cấp các kịch bản kiểm chứng độc lập có thể tái hiện (runnable validation scenarios) từ đầu đến cuối nhằm xác thực toàn diện tính đúng đắn, an toàn dữ liệu, khả năng chịu lỗi mạng và trợ năng của tính năng A-01 trước khi bàn giao.
 
@@ -101,7 +101,7 @@ Kiểm chứng luồng đăng ký tài khoản hợp lệ: tạo nguyên tử 4 
 4. **Kiểm chứng Giao diện (Customer Web & Mobile)**:
    - Form chuyển sang Màn hình tiếp nhận trung tính duy nhất với thông điệp chuẩn hóa.
    - Hiển thị đầy đủ bộ 3 nút điều hướng:
-     + *"Đăng nhập ngay"* $\rightarrow$ chuyển hướng tới `/auth/login` (A-03).
+     + *"Quay về đăng nhập"* $\rightarrow$ chuyển hướng tới `/auth/login` (A-03).
      + *"Khôi phục mật khẩu"* $\rightarrow$ chuyển hướng tới `/auth/forgot-password` (A-05).
      + *"Gửi lại email xác minh"* $\rightarrow$ hiển thị trạng thái sẵn sàng kèm đếm ngược cooldown 60 giây.
 
@@ -133,7 +133,7 @@ Kiểm chứng cơ chế phản hồi trung tính an toàn (FR-007 Phương án 
 3. **Kết quả mong đợi**:
    - HTTP: `200 OK`, JSON payload giống hệt 100% Kịch bản 1, không có `Set-Cookie`.
    - Database: Bản ghi `users` và `accounts` cũ giữ nguyên vẹn, không sinh thêm `outbox_events` mới.
-   - Giao diện: Hiển thị đúng màn hình tiếp nhận trung tính với cùng thông điệp và cùng bộ 3 nút ("Đăng nhập ngay", "Khôi phục mật khẩu", "Gửi lại email xác minh") có trạng thái hoàn toàn giống Kịch bản 1.
+   - Giao diện: Hiển thị đúng màn hình tiếp nhận trung tính với cùng thông điệp và cùng bộ 3 nút ("Quay về đăng nhập", "Khôi phục mật khẩu", "Gửi lại email xác minh") có trạng thái hoàn toàn giống Kịch bản 1.
 
 ### Ca 2.2: Gửi đồng thời hai yêu cầu cùng email (Race Condition)
 1. Sử dụng script gửi đồng thời 2 HTTP POST request với cùng email `concurrent.user@example.com` từ 2 tiến trình độc lập.
