@@ -1,143 +1,134 @@
-# Movie Booking Platform
+<p align="center">
+  <a href="README.md">English</a> | <a href="README.vi.md">Tiếng Việt</a>
+</p>
 
-Hệ sinh thái đặt vé xem phim và quản trị rạp chiếu phim thế hệ mới, tích hợp **Trợ lý AI Đặt vé Toàn trình (Conversational Agent)** và **Cinema Core Giao dịch Thẩm quyền**.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="apps/customer-web/public/brand/cinoragent-mark.svg">
+    <img src="docs/04-standards/assets/cinoragent/cinoragent-mark-black.svg" alt="" width="64" height="64">
+  </picture>
+</p>
 
----
+<h1 align="center">CINORAGENT</h1>
 
-Kiến trúc đích gồm **7 service**: Cinema Core, Agent, Catalog, Identity & Access, Notification,
-Community và Reporting. [Bản thiết kế](docs/05-specs/004-service-decomposition/spec.md) sở hữu ranh giới
-dữ liệu/giao tiếp/xử lý lỗi; [quyết định](docs/05-specs/004-service-decomposition/decisions.md) giữ lý do đã duyệt.
-Trên nhánh làm việc hiện tại, `apps/customer-web` và `services/identity-service` triển khai các luồng **A-03 (Đăng nhập khách hàng Web)** và **A-01 / 007 (Đăng ký tài khoản khách hàng phần Web + Identity + `outbox_events`)**, kèm Dockerfiles và Compose stacks `dev`/`prd`; 6 thư mục service còn lại và 3 app ngoài `customer-web` hiện chỉ có tài liệu định vị trách nhiệm, chưa có code hoặc cấu hình chạy.
+<p align="center"><strong>From movie discovery to the seat you want.</strong></p>
 
-## 🏛️ Cấu trúc Nền tảng (Platform Monorepo)
+<p align="center">A cinema booking platform for one operator or chain, built around Customer Web and the Buaa AI assistant.</p>
 
-```text
-movie-booking-agent/
-├── apps/
-│   ├── customer-web/            # Web khách hàng, máy tính và điện thoại (đã có code + Dockerfile)
-│   ├── customer-mobile/         # App khách hàng iOS/Android (tài liệu mục tiêu, US4 A-03 chờ triển khai)
-│   ├── organizer-web/           # Web quản trị/vận hành (tài liệu mục tiêu)
-│   └── organizer-mobile/        # App quản trị/vận hành, soát vé iOS/Android (tài liệu mục tiêu)
-├── services/
-│   ├── cinema-core/             # Backend thẩm quyền tồn kho ghế, khóa giữ vé (Hold TTL), vé điện tử (chỉ README)
-│   ├── agent-service/           # Hội thoại, truy vấn và đề xuất (chỉ README)
-│   ├── catalog-service/         # Nội dung phim và snapshot phiên bản cho Core (chỉ README)
-│   ├── identity-service/        # Tài khoản, xác thực phiên Better Auth/PostgreSQL/Redis (đã triển khai A-03, A-01/007 + Dockerfile)
-│   ├── notification-service/    # Hộp thông báo và chuyển phát email (chỉ README)
-│   ├── community-service/       # Đánh giá, kiểm duyệt và phim yêu thích (chỉ README)
-│   └── reporting-service/       # Mô hình đọc và báo cáo có mốc cập nhật (chỉ README)
-├── packages/
-│   ├── design-tokens/           # Biến màu, kiểu chữ Dark Cinema (từ DESIGN.md)
-│   ├── ui/                      # Thư viện component UI dùng chung
-│   ├── contracts/               # Hợp đồng dữ liệu, DTOs, Zod 4 auth schemas (A-01/A-03) và TypeScript types
-│   └── shared-logic/            # Logic thuần dùng chung theo phạm vi; không thay thẩm quyền Core
-├── docs/                        # Tài liệu kiến trúc, đặc tả nghiệp vụ và quy chuẩn
-│   ├── 02-architecture/         # Kiến trúc và ranh giới dịch vụ
-│   ├── 03-product/              # Mô hình UML use case, mô tả và BR/OPEN
-│   ├── 04-standards/            # Quy chuẩn UML và chất lượng UI
-│   ├── 05-specs/                # Đặc tả nghiệp vụ và đặt vé hội thoại
-│   ├── 06-decisions/            # Quyết định công nghệ/kiến trúc và đánh đổi
-│   └── 07-guides/               # Hướng dẫn chạy cục bộ Docker/Auth và công cụ phát triển
-├── infra/caddy/                 # Cấu hình Caddy TLS reverse proxy cho stack docker-compose.prod.yml
-├── docker-compose.dev.yml       # Stack phát triển cục bộ: Postgres, Redis, Identity Service, Customer Web
-├── docker-compose.prod.yml      # Stack đánh giá/vận hành production cục bộ (TLS nội bộ qua Caddy)
-├── .env.dev.example             # Mẫu biến môi trường tuỳ chỉnh cho stack dev
-├── .env.prod.example            # Mẫu biến môi trường bắt buộc cho stack prod (fail-closed)
-├── .specify/                    # GitHub Spec Kit
-├── DESIGN.md                    # Single Source of Truth về Brand Identity & Tokens
-├── PROJECT-OVERVIEW.md          # Nền tảng và phạm vi sản phẩm
-├── CONTEXT.md                   # Hiện trạng và giới hạn đã quan sát
-├── GLOSSARY.md                  # Thuật ngữ nghiệp vụ
-└── AGENTS.md                    # Hướng dẫn kỹ thuật dành cho AI Agents
-```
+<p align="center">
+  <a href="#product-preview">Preview</a> · <a href="#quick-start">Quick Start</a> · <a href="#system-architecture">Architecture</a> · <a href="#development--documentation">Documentation</a>
+</p>
 
----
+## Product Preview
 
-## 🚀 Khởi chạy Nhanh
+![Cinoragent Customer Web homepage with the shared navigation and featured movie](docs/01-overview/assets/customer-web-home.jpg)
 
-### Yêu cầu môi trường
-- **Node.js**: `>= 24.19.0 <25` theo manifest Web và Identity Service hiện có.
-- **npm**: `>= 11.0.0`
-- **Docker + Docker Compose v2**: cần khi chạy stack `dev`/`prd` (PostgreSQL, Redis) hoặc chạy bộ integration test dùng Testcontainers và Web E2E.
+Customer Web homepage captured from a local build with sample movie data.
 
-### Chạy kiểm thử tự động
+## Overview
+
+Cinoragent brings film discovery, cinema listings, showtimes, and the booking flow into one experience. Buaa AI is designed to help moviegoers narrow down options and propose a booking. The customer confirms the action, and Cinema Core is the designated authority for seat availability, payment, and ticket issuance. [Product scope](PROJECT-OVERVIEW.md) · [Product model](docs/03-product/use-cases.md)
+
+## Key Features
+
+- **Implemented:** Responsive Customer Web with film discovery and cinema details backed by sample data. The Web and Identity Service support account registration, sign-in with email or a Vietnamese phone number, and session management.
+- **Simulated:** Buaa AI uses client-side rules and fixtures. Seat holds, orders, payments, and QR tickets use in-memory adapters on the Web.
+- **Planned:** An LLM-backed Agent Service, live Cinema Core transactions, transactional email, Customer Mobile, and Organizer Web and Mobile.
+
+## Quick Start
+
+Run commands from the repository root. Local Node.js tools require Node.js `>=24.19.0 <25` and npm `>=11`.
+
+### Customer Web only
+
 ```bash
-# Cài dependency theo lockfile gốc, từ thư mục gốc repository
 npm ci
-
-# Chạy toàn bộ test contracts và Customer Web (node:test + Vitest/RTL)
-npm run test:all
-
-# Chạy unit / HTTP boundary / password policy test của Identity Service (không cần Docker)
-npm run test:identity:unit
-
-# Chạy toàn bộ test Identity Service gồm Testcontainers PostgreSQL & Redis (cần Docker)
-npm run test:identity
-
-# Kiểm kiểu contracts, Identity Service và Customer Web; build Customer Web
-npm run typecheck
-npm run build
-
-# Chạy Playwright E2E cho Customer Web (cần browser Playwright và Docker cho Testcontainers)
-npm run test:e2e --workspace=apps/customer-web
-```
-
-### CI nền
-
-[Workflow CI](.github/workflows/ci.yml) chạy trên Ubuntu cho PR vào `main` và push `main`:
-- Job `Tests, types and build` chạy `npm ci`, `npm run test:all`, `npm run test:identity:unit`, `npm run typecheck` và `npm run build`.
-- Job `Identity integration & Docker` kiểm tra hợp lệ `docker-compose.dev.yml` và `docker-compose.prod.yml`, build image `dev` của Identity/Customer Web và chạy `npm run test:identity` (Testcontainers PostgreSQL/Redis).
-- Job `Documentation integrity` dùng checkout sạch riêng và `check-kit.ps1` từ [Agentic Repo Kit](https://github.com/NhiBuaa/agentic-repo-kit) đã pin commit cùng bản vá `.github/patches/check-kit-speckit.patch`.
-- Giữ cảnh báo ngoại lệ Spec Kit theo [hướng dẫn agent](.agents/README.md#spec-kit-integration).
-
-PR kiểm merge commit của sự kiện; push kiểm commit được push. Mỗi job xác nhận và ghi SHA thực
-kiểm, PR ghi thêm head SHA để đối chiếu. Kết quả local và Actions thuộc SHA tương ứng trong PR;
-cấu hình trigger `main` không phải bằng chứng lượt push `main` đã đạt.
-Các app/service chưa có code không có job giả. CI chưa chạy Playwright Web E2E, build native Mobile, publish image GHCR hoặc deploy.
-
-### Chạy ứng dụng bằng Docker Compose (Khuyến nghị cho luồng đăng nhập thật)
-```bash
-# Khởi chạy dev stack (PostgreSQL, Redis, tự migrate + seed tài khoản thử, Identity :4010, Customer Web :3000)
-docker compose -f docker-compose.dev.yml --profile seed up --build
-```
-Xem hướng dẫn đầy đủ cho stack `dev` (`http://localhost:3000`) và stack đánh giá `prd` (`docker-compose.prod.yml` qua Caddy TLS) tại [hướng dẫn chạy cục bộ Auth và Docker](docs/07-guides/local-auth-and-docker.md).
-
-### Chỉ chạy frontend Next.js riêng lẻ
-```bash
 npm run dev --workspace=apps/customer-web
 ```
-Lưu ý: khi chạy `next dev` riêng lẻ mà không bật `identity-service` (`IDENTITY_SERVICE_URL`), các trang công khai và adapter đặt vé mô phỏng không cần phiên vẫn chạy nhưng mọi thao tác đăng nhập/phiên thật qua BFF sẽ trả lỗi dịch vụ không sẵn sàng (`503`).
 
-### Công cụ hỗ trợ phát triển
+Open `http://localhost:3000` to explore the public pages. Sign-in and registration require Identity Service.
 
-Xem [hướng dẫn Impeccable và CodeGraph](docs/07-guides/development-tools.md) để chọn đúng bối cảnh app,
-sử dụng thiết kế Figma đã thống nhất và khám phá mã nguồn theo worktree.
-Ba app ngoài Customer Web hiện mới có tài liệu; chưa có lệnh build/dev cho chúng.
+### Docker Compose with Identity
 
----
+With Docker and Compose v2, start Customer Web, Identity Service, PostgreSQL, and Redis with sample test accounts.
 
-## 🎨 Quy chuẩn Thiết kế (Design System)
-Toàn bộ nền tảng áp dụng ngôn ngữ thiết kế **Ferrari Dark Cinema — Cinematic Kinetic Editorial**:
-- Màu nền đen sâu (`#000000`, `#181818`), viền mảnh tinh tế (`#303030`).
-- Điểm nhấn tín hiệu màu đỏ Rosso Corsa (`#DA291C`).
-- Bố cục biên tập điện ảnh, chữ động kinetic và dàn dựng không gian (spatial choreography).
-- Chi tiết quy định xem tại [`DESIGN.md`](DESIGN.md) và chuẩn chuyển động tại [`docs/04-standards/motion-design.md`](docs/04-standards/motion-design.md).
+```bash
+docker compose -f docker-compose.dev.yml --profile seed up --build
+```
 
-## Tài liệu sản phẩm
+Open `http://localhost:3000`. The development stack publishes database and Redis ports on the host. Follow the [local setup guide](docs/07-guides/local-auth-and-docker.md) for network settings, test accounts, and shutdown.
 
-- Bối cảnh từng ứng dụng: [Customer Web](apps/customer-web/PRODUCT.md),
-  [Customer Mobile](apps/customer-mobile/PRODUCT.md), [Organizer Web](apps/organizer-web/PRODUCT.md),
-  [Organizer Mobile](apps/organizer-mobile/PRODUCT.md).
-- [Quyết định phân chia ứng dụng và ánh xạ đường dẫn cũ](docs/06-decisions/0002-customer-organizer-app-boundaries.md).
-- [Phạm vi sản phẩm](PROJECT-OVERVIEW.md) và [hiện trạng bản làm việc](CONTEXT.md).
-- [Các quyết định công nghệ/kiến trúc đã chốt](docs/06-decisions/README.md).
-  `Accepted` ghi lựa chọn thiết kế, chưa xác nhận đã cài đặt/tích hợp hoặc đạt hiệu năng.
-  Hosting/provider, topology máy và CD giữ hoãn đến lúc chuẩn bị deploy.
-- [Kiến trúc microservices và các luồng quan trọng](docs/05-specs/004-service-decomposition/spec.md).
-- [Mục tiêu chất lượng và cách nghiệm thu demo portfolio](docs/05-specs/nfr/README.md).
-- [UML use case: General → ánh xạ → chi tiết](docs/03-product/use-cases.md),
-  [mô tả use case](docs/03-product/use-case-descriptions.md) và [thuật ngữ](GLOSSARY.md).
-- [Quy chuẩn phân tích/vẽ UML](docs/04-standards/use-case-modeling.md) và [bản đồ docs](docs/README.md).
+## Development Status
 
-Mô hình sản phẩm mục tiêu đã được xác nhận; không đồng nghĩa mọi chức năng đã được triển khai.
-Đối chiếu code và giới hạn mô phỏng theo CONTEXT trước khi dùng cho tích hợp hoặc vận hành.
+| Area | Status | Scope |
+| --- | --- | --- |
+| Customer Web and Identity | Implemented | Public UI, account registration, sign-in, and sessions. Public listings use sample data. |
+| Booking, payments, and QR tickets | Simulated | In-memory booking adapters and payment confirmation for the local flow. |
+| Buaa AI | Simulated | Rule-based conversation demo in Customer Web. |
+| Password recovery | In development | Specification and draft plan. The current screen indicates that recovery is unavailable. |
+| Email verification, live transactions, and other apps | Planned | Email delivery, independent Cinema Core and Agent runtimes, Customer Mobile, Organizer Web, and Organizer Mobile. |
+
+**In the code today.** Identity writes the customer account, role assignment, and `CUSTOMER_REGISTERED` outbox event in one PostgreSQL transaction. Protected booking routes verify the customer’s session and ownership on the server. [Registration implementation](services/identity-service/src/routes/register-customer.ts) · [BFF specification](docs/05-specs/002-web-bff-routes/spec.md)
+
+See [current context](CONTEXT.md) and the [password recovery specification](docs/05-specs/008-password-recovery/spec.md) for details.
+
+## System Architecture
+
+### Target Architecture
+
+The target connects four apps to seven business services. Cinema Core owns seat availability, pricing, holds, payment confirmation, and ticket issuance. Access to each service depends on the app and the caller’s permissions. [Target service design](docs/05-specs/004-service-decomposition/spec.md)
+
+```mermaid
+flowchart TD
+    Apps["Customer and Organizer apps / BFFs"]
+    Apps -->|"Conversation"| Agent["Agent"]
+    Apps -->|"Commands and queries"| Core["Cinema Core"]
+    Apps -->|"Accounts and sessions"| Identity["Identity & Access"]
+    Apps -->|"Film content"| Catalog["Catalog"]
+    Apps -->|"Reviews and favorites"| Community["Community"]
+    Apps -->|"Reports"| Reporting["Reporting"]
+    Agent -->|"Authorized queries"| Core
+    Core -.->|"Booking events"| Notification["Notification"]
+    Identity -->|"Account email requests"| Notification
+    Core -.->|"Operational data"| Reporting
+```
+
+**Booking through Buaa AI (target flow)**
+
+1. Buaa AI queries Cinema Core within the caller’s permissions and proposes a booking.
+2. The customer confirms the proposal. The app or its backend for frontend (BFF) submits the booking command under the customer’s identity with an operation ID.
+3. Cinema Core checks permissions and booking conditions and returns the authoritative result. The app or BFF verifies the response before showing the outcome or passing it back to Buaa AI.
+
+The target design covers time-limited seat holds, payment reconciliation, and verifiable ticket issuance. [Architecture flows and transaction boundaries](docs/05-specs/004-service-decomposition/spec.md#5-luồng-kiến-trúc-quan-trọng)
+
+## Technology Stack
+
+| Layer | In use | Selected for the target design |
+| --- | --- | --- |
+| Apps | Next.js App Router, React, TypeScript, CSS Modules | React Native and Expo Router for mobile. React, Vite, and TanStack Router for Organizer Web. |
+| Identity and data | Node.js, Better Auth, Drizzle ORM, PostgreSQL, Redis | NestJS and Fastify for Cinema Core. Debezium and Kafka for selected event flows. |
+| Agent and email | Client-side rules and sample data in Customer Web | Python, FastAPI, LangGraph, and Cloudflare Workers AI for the Agent. Resend for transactional email. |
+| Contracts and tooling | Zod, npm workspaces, Docker Compose, GitHub Actions | See the [ADR index](docs/06-decisions/README.md) for selection and rollout context. |
+
+## Development & Documentation
+
+- `apps/` contains Customer Web and product briefs for the other apps.
+- `services/` contains Identity Service and responsibility briefs for the other services.
+- `packages/` contains shared contracts, design tokens, UI, and logic.
+- `docs/` contains architecture, product models, specifications, decisions, and guides.
+
+| Command | Purpose |
+| --- | --- |
+| `npm run test:all` | Contract and Customer Web tests. |
+| `npm run test:identity:unit` | Identity unit and HTTP boundary tests. |
+| `npm run test:identity` | Identity suite including PostgreSQL and Redis integration through Testcontainers. Requires Docker. |
+| `npm run typecheck` / `npm run build` | Check TypeScript workspaces and build Customer Web. |
+| `npm run test:e2e --workspace=apps/customer-web` | Run Playwright against a running Web instance. Use the local setup guide for browser and Identity test prerequisites. |
+
+[GitHub Actions CI](.github/workflows/ci.yml) runs tests, type checks, the Customer Web build, Identity integration tests, Docker validation, and documentation checks on PRs to `main` and pushes to `main`. Web Playwright runs separately. Automated deployment is outside this workflow.
+
+[Documentation map](docs/README.md) · [Design system](DESIGN.md) · [Motion standard](docs/04-standards/motion-design.md) · [Developer tools](docs/07-guides/development-tools.md)
+
+## Roadmap & License
+
+Follow [GitHub Issues](https://github.com/NhiBuaa/movie-booking-agent/issues) for work status and the [specification index](docs/05-specs/README.md) for feature scope. The repository currently has no project-level license file.
