@@ -50,9 +50,10 @@ describe('T010 Isolated PostgreSQL + Redis schema, constraints, and migration re
         dialect: string;
         entries: Array<{ idx: number; version: string; when: number; tag: string; breakpoints: boolean }>;
       };
-      const brokenTag = '0003_broken_test_migration';
+      const nextIdx = journal.entries.length;
+      const brokenTag = `${String(nextIdx).padStart(4, '0')}_broken_test_migration`;
       journal.entries.push({
-        idx: 3,
+        idx: nextIdx,
         version: '7',
         when: Date.now() + 1000,
         tag: brokenTag,
@@ -141,6 +142,8 @@ describe('T010 Isolated PostgreSQL + Redis schema, constraints, and migration re
     expect(byTable.get('accounts')?.has('password_hash')).toBe(true);
     expect(byTable.get('accounts')?.has('password_compromised_at')).toBe(true);
     expect(byTable.get('user_role_assignments')?.has('assigned_at')).toBe(true);
+    expect(byTable.get('outbox_events')?.get('id')).toBe('uuid');
+    expect(byTable.get('outbox_events')?.get('payload')).toBe('jsonb');
     expect(byTable.get('sessions')?.has('revoked_at')).toBe(false);
     expect(byTable.get('sessions')?.get('mode')).toBe('text');
 
