@@ -1,6 +1,6 @@
 # Hướng dẫn chạy cục bộ Identity, Customer Web và Docker
 
-Hướng dẫn thao tác chạy, migrate/seed dữ liệu thử và kiểm thử luồng đăng nhập khách hàng (`A-03` phần Web + Identity) trên checkout hiện hành.
+Hướng dẫn thao tác chạy, migrate/seed dữ liệu thử và kiểm thử các luồng **đăng ký (`A-01` / `007` phần Web + Identity)** và **đăng nhập (`A-03` phần Web + Identity)** trên checkout hiện hành.
 Lưu ý: Cinema Core và các dịch vụ nghiệp vụ khác chưa có runtime độc lập; các route hold/đơn/thanh toán/vé trong `apps/customer-web` vẫn chạy trên adapter bộ nhớ tiến trình kết hợp xác thực phiên thật từ `services/identity-service`.
 
 ## 1. Điều kiện tiên quyết
@@ -8,7 +8,7 @@ Lưu ý: Cinema Core và các dịch vụ nghiệp vụ khác chưa có runtime 
 - **Node.js**: `>= 24.19.0 <25` (theo `apps/customer-web/package.json` và `services/identity-service/package.json`).
 - **npm**: `>= 11.0.0`.
 - **Docker Engine / Docker Desktop** với Docker Compose v2 (cần cho PostgreSQL, Redis, stack Docker `dev`/`prd` và bộ integration test dùng Testcontainers).
-- **Line endings trên Windows**: [`.gitattributes`](../../.gitattributes) cố định `LF` cho `services/identity-service/test-data/passwords/*.txt` vì dataset được kiểm SHA-256 theo byte gốc (`FBDA106F...`). Nếu một worktree cũ trên Windows từng checkout trước khi có `.gitattributes`, chạy `git checkout -- services/identity-service/test-data/passwords/common-credentials-fixture.txt`.
+- **Line endings trên Windows**: [`.gitattributes`](../../.gitattributes) cố định `LF` cho cả `services/identity-service/test-data/passwords/*.txt` (`FBDA106F...`) và `services/identity-service/data/blocklist/*.txt` (`E30E15FA...` / `3A6569B7...`) vì các dataset mật khẩu được kiểm SHA-256 theo byte gốc. Nếu một worktree cũ trên Windows từng checkout trước khi có `.gitattributes`, chạy `git checkout -- services/identity-service/test-data/passwords/common-credentials-fixture.txt services/identity-service/data/blocklist/`.
 
 Từ thư mục gốc repository:
 
@@ -18,7 +18,7 @@ npm ci
 
 ## 2. Chạy stack phát triển (`docker-compose.dev.yml`)
 
-Stack `dev` khởi chạy PostgreSQL 16, Redis 7, job migrate schema tự động (`identity-migrate`), `identity-service` (cổng `4010`) và `customer-web` Next.js (cổng `3000`).
+Stack `dev` khởi chạy PostgreSQL 16, Redis 7, job migrate schema tự động (`identity-migrate`), `identity-service` (cổng `4010`, mount sẵn `./services/identity-service/data` và cấu hình mặc định `DEV_INTERNAL_SERVICE_KEY`) và `customer-web` Next.js (cổng `3000`, hỗ trợ cả `/auth/register` lẫn `/auth/login`).
 
 Tham số mặc định dành cho phát triển cục bộ đã có sẵn trong [docker-compose.dev.yml](../../docker-compose.dev.yml) và mẫu tuỳ chỉnh nằm tại [.env.dev.example](../../.env.dev.example) (tùy chọn copy sang `.env.dev`).
 

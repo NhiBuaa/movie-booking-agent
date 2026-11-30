@@ -98,7 +98,7 @@ apps/customer-web/
 │   ├── components/             # Layout components (Header, Footer, Navigation, Modal, Toast)
 │   ├── features/               # Modules nghiệp vụ độc lập
 │   │   ├── agent/              # Logic trò chuyện, streaming, thẻ tương tác
-│   │   ├── auth/               # Validation định danh, độ mạnh mật khẩu, masking OTP
+│   │   ├── auth/               # Đăng nhập (A-03) & Đăng ký (A-01) S31, chỉ báo NFC, màn tiếp nhận trung tính, Sakuga motion
 │   │   ├── booking/            # Sơ đồ theo phòng mục tiêu, Sweetbox coupling, hold timer
 │   │   ├── payment/            # Tính giá, mã giảm giá, QR thanh toán
 │   │   └── ...

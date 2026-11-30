@@ -68,7 +68,7 @@ chuyển động vẫn thực hiện tác vụ tức thì và giữ chỉ báo f
   bộ token chung cho màu sắc.
 - Sakuga VFX cung cấp các mẫu phản hồi cho điều khiển Web. Khả năng áp dụng vào các chuyển cảnh như
   hé lộ tiêu đề, hé lộ khi cuộn và đổi nền header cần được đối chiếu theo từng mẫu.
-- Phạm vi tích hợp đã triển khai gồm S01, header Customer Web và bề mặt đăng nhập S31 cùng thanh chuyển tab
+- Phạm vi tích hợp đã triển khai gồm S01, header Customer Web, bề mặt đăng nhập và đăng ký S31 cùng thanh chuyển tab
   `/auth/login` ↔ `/auth/register`. Các bề mặt khác tiếp tục dùng chuyển động đã duyệt cho đến khi có mẫu phù hợp.
 - Customer Web tích hợp các mẫu đã chọn từ mã nguồn cùng thông báo MIT. Thêm gói hoặc áp dụng mẫu
   cho bề mặt khác tiếp tục theo chuẩn chuyển động và phạm vi đã duyệt.
