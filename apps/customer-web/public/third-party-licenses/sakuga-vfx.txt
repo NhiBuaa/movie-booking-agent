@@ -1,4 +1,4 @@
-Sakuga VFX (Tabs, Button and shared motion primitives)
+Sakuga VFX (Tabs, Button, Checkbox and shared motion primitives)
 Upstream: https://github.com/finktheartist/sakuga-vfx/tree/58e1fae697fde98957d4bdad21e9ae8184bed7bf
 
 MIT License

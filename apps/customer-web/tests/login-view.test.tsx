@@ -191,4 +191,50 @@ describe('T016 LoginView behavior and validation', () => {
       mapLoginErrorToVietnamese(new AuthClientError(AuthErrorCode.AUTH_BUSY, 'Busy', 429, 1))
     ).toContain('giây lát');
   });
+
+  it('marks only in-page secondary buttons with Sakuga attributes, keeps inputs/submit/exit links plain, and toggles rememberMe checkbox safely in JSDOM', async () => {
+    const signInSpy = vi.spyOn(authClient, 'signInIdentifier').mockResolvedValueOnce(sampleSnapshot);
+
+    render(<LoginView />);
+
+    const googleBtn = screen.getByRole('button', { name: /Tiếp tục với Google/i });
+    const appleBtn = screen.getByRole('button', { name: /Tiếp tục với Apple/i });
+    const eyeBtn = screen.getByRole('button', { name: /Hiển thị mật khẩu/i });
+    const submitBtn = screen.getByRole('button', { name: /Đăng Nhập Vào CinoraAgent/i });
+    const identifierInput = screen.getByLabelText(/Email hoặc Số điện thoại/i);
+    const passwordInput = screen.getByLabelText(/^Mật khẩu$/i);
+    const backLink = screen.getByTestId('subnav-back-btn');
+    const forgotLink = screen.getByRole('link', { name: /Quên mật khẩu/i });
+    const exploreLink = screen.getByRole('link', { name: /Khám phá phim & lịch chiếu/i });
+
+    expect(googleBtn).toHaveAttribute('data-sakuga-button');
+    expect(appleBtn).toHaveAttribute('data-sakuga-button');
+    expect(eyeBtn).toHaveAttribute('data-sakuga-button');
+
+    expect(submitBtn).not.toHaveAttribute('data-sakuga-button');
+    expect(identifierInput).not.toHaveAttribute('data-sakuga-button');
+    expect(passwordInput).not.toHaveAttribute('data-sakuga-button');
+    expect(backLink).not.toHaveAttribute('data-sakuga-button');
+    expect(forgotLink).not.toHaveAttribute('data-sakuga-button');
+    expect(exploreLink).not.toHaveAttribute('data-sakuga-button');
+
+    const rememberCheckbox = screen.getByRole('checkbox', {
+      name: /Ghi nhớ đăng nhập trên thiết bị này/i,
+    }) as HTMLInputElement;
+    expect(rememberCheckbox.checked).toBe(false);
+    fireEvent.click(rememberCheckbox);
+    expect(rememberCheckbox.checked).toBe(true);
+
+    fireEvent.change(identifierInput, { target: { value: 'member@cinora.vn' } });
+    fireEvent.change(passwordInput, { target: { value: 'secret-pass-99' } });
+    fireEvent.click(submitBtn);
+
+    await waitFor(() => {
+      expect(signInSpy).toHaveBeenCalledWith({
+        identifier: 'member@cinora.vn',
+        password: 'secret-pass-99',
+        rememberMe: true,
+      });
+    });
+  });
 });

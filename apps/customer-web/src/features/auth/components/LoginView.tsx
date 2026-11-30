@@ -1,16 +1,18 @@
 'use client';
 
-import React, { Suspense, useId, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useId, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { AlertCircle, Eye, Info } from 'lucide-react';
 import { parseLoginIdentifier } from '@platform/contracts';
 import { authClient } from '../../../lib/auth-client.ts';
+import {
+  createSakugaCheckboxController,
+  type SakugaCheckboxController,
+} from '../../../components/motion/sakuga-checkbox.ts';
 import { mapLoginErrorToVietnamese, resolveSafePostLoginPath } from '../model/login-utils.ts';
 import { useOptionalAuthSession } from '../model/session-context.ts';
-import { SubNavHeader } from './SubNavHeader.tsx';
-import { AuthStageLeft } from './AuthStageLeft.tsx';
-import { AuthSecurityPledge } from './AuthSecurityPledge.tsx';
+import { AuthStageFrame, useInAuthTabsShell } from './AuthTabsShell.tsx';
 import styles from '../styles/auth.module.css';
 
 function NextPathResolver({ onResolved }: { onResolved: (path: string) => void }) {
@@ -25,10 +27,15 @@ function NextPathResolver({ onResolved }: { onResolved: (path: string) => void }
 export const LoginView: React.FC = () => {
   const router = useRouter();
   const authSession = useOptionalAuthSession();
+  const inShell = useInAuthTabsShell();
   const errorId = useId();
   const statusId = useId();
   const identifierInputRef = useRef<HTMLInputElement | null>(null);
   const passwordInputRef = useRef<HTMLInputElement | null>(null);
+  const checkboxBoxRef = useRef<HTMLSpanElement | null>(null);
+  const checkboxCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const checkboxControllerRef = useRef<SakugaCheckboxController | null>(null);
+  const pointerToggleRef = useRef(false);
 
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -38,6 +45,29 @@ export const LoginView: React.FC = () => {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [ssoNotice, setSsoNotice] = useState<string | null>(null);
   const [safeRedirectPath, setSafeRedirectPath] = useState('/');
+
+  useEffect(() => {
+    const canvas = checkboxCanvasRef.current;
+    const box = checkboxBoxRef.current;
+    if (!canvas || !box) return;
+
+    const controller = createSakugaCheckboxController(canvas, box);
+    checkboxControllerRef.current = controller;
+    return () => {
+      checkboxControllerRef.current = null;
+      controller.dispose();
+    };
+  }, []);
+
+  const handleRememberChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const nextChecked = event.target.checked;
+    const triggeredByPointer = pointerToggleRef.current;
+    pointerToggleRef.current = false;
+    setRememberMe(nextChecked);
+    if (triggeredByPointer) {
+      checkboxControllerRef.current?.trigger(nextChecked);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -86,64 +116,35 @@ export const LoginView: React.FC = () => {
     );
   };
 
-  return (
-    <div className={styles.pageWrapper}>
+  const content = (
+    <>
       <Suspense fallback={null}>
         <NextPathResolver onResolved={setSafeRedirectPath} />
       </Suspense>
 
-      {/* 01 / Subnav Bar */}
-      <SubNavHeader
-        backHref="/"
-        backLabel="Quay lại Khám phá"
-        breadcrumbCurrent="Xác thực & Tài khoản người dùng"
-      />
+      <h1 className={styles.srOnly}>Đăng nhập tài khoản</h1>
 
-      {/* 02 / Main Double-Stage + Security Pledge */}
-      <div className={styles.mainContainer}>
-        <div className={styles.doubleStageLayout}>
-          <AuthStageLeft />
-
-          <div className={styles.stageRight}>
-            <div className={styles.authCard}>
-              <h1 className={styles.srOnly}>Đăng nhập tài khoản</h1>
-
-              {/* Top Segmented Switcher */}
-              <nav
-                className={styles.segmentedSwitcher}
-                aria-label="Chuyển đổi đăng nhập và đăng ký tài khoản"
-              >
-                <Link
-                  href="/auth/login"
-                  aria-current="page"
-                  className={`${styles.switcherTab} ${styles.switcherTabActive}`}
-                >
-                  Đăng nhập
-                </Link>
-                <Link href="/auth/register" className={styles.switcherTab}>
-                  Đăng ký tài khoản
-                </Link>
-              </nav>
-
-              {/* Social SSO Buttons (Visual placeholder preserved per scope without fake sign-in) */}
-              <div className={styles.socialButtonsRow}>
-                <button
-                  type="button"
-                  className={styles.socialBtn}
-                  onClick={() => handleSsoPlaceholderClick('Google')}
-                >
-                  <img src="/icons/google.svg" alt="" width={16} height={16} aria-hidden="true" />
-                  <span>Tiếp tục với Google</span>
-                </button>
-                <button
-                  type="button"
-                  className={styles.socialBtn}
-                  onClick={() => handleSsoPlaceholderClick('Apple')}
-                >
-                  <img src="/icons/apple.svg" alt="" width={16} height={16} aria-hidden="true" />
-                  <span>Tiếp tục với Apple</span>
-                </button>
-              </div>
+      {/* Social SSO Buttons (Visual placeholder preserved per scope without fake sign-in) */}
+      <div className={styles.socialButtonsRow}>
+        <button
+          type="button"
+          data-sakuga-button
+          className={styles.socialBtn}
+          onClick={() => handleSsoPlaceholderClick('Google')}
+        >
+          <img src="/icons/google.svg" alt="" width={16} height={16} aria-hidden="true" />
+          <span>Tiếp tục với Google</span>
+        </button>
+        <button
+          type="button"
+          data-sakuga-button
+          className={styles.socialBtn}
+          onClick={() => handleSsoPlaceholderClick('Apple')}
+        >
+          <img src="/icons/apple.svg" alt="" width={16} height={16} aria-hidden="true" />
+          <span>Tiếp tục với Apple</span>
+        </button>
+      </div>
 
               {ssoNotice && (
                 <div
@@ -229,38 +230,65 @@ export const LoginView: React.FC = () => {
                       aria-describedby={errorMessage ? errorId : undefined}
                       required
                     />
-                    <button
-                      type="button"
-                      className={styles.eyeBtn}
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiển thị mật khẩu'}
-                      aria-pressed={showPassword}
-                    >
-                      {showPassword ? (
-                        <Eye size={20} color="#8f8f8f" aria-hidden="true" />
-                      ) : (
-                        <img
-                          src="/icons/auth-eye-slash.svg"
-                          alt=""
-                          width={24}
-                          height={24}
-                          aria-hidden="true"
-                        />
-                      )}
-                    </button>
+                    <span className={styles.eyeBtnSlot}>
+                      <button
+                        type="button"
+                        data-sakuga-button
+                        className={styles.eyeBtn}
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiển thị mật khẩu'}
+                        aria-pressed={showPassword}
+                      >
+                        {showPassword ? (
+                          <Eye size={20} color="#8f8f8f" aria-hidden="true" />
+                        ) : (
+                          <img
+                            src="/icons/auth-eye-slash.svg"
+                            alt=""
+                            width={24}
+                            height={24}
+                            aria-hidden="true"
+                          />
+                        )}
+                      </button>
+                    </span>
                   </div>
                 </div>
 
                 <div className={styles.helperRow}>
-                  <label htmlFor="login-remember" className={styles.checkboxLabel}>
-                    <input
-                      id="login-remember"
-                      name="rememberMe"
-                      type="checkbox"
-                      className={styles.checkbox}
-                      checked={rememberMe}
-                      onChange={(e) => setRememberMe(e.target.checked)}
-                    />
+                  <label
+                    htmlFor="login-remember"
+                    className={styles.checkboxLabel}
+                    onPointerDown={(e) => {
+                      if (e.isPrimary && (e.pointerType !== 'mouse' || e.button === 0)) {
+                        pointerToggleRef.current = true;
+                      }
+                    }}
+                    onPointerCancel={() => {
+                      pointerToggleRef.current = false;
+                    }}
+                  >
+                    <span className={styles.checkboxControlWrap}>
+                      <input
+                        id="login-remember"
+                        name="rememberMe"
+                        type="checkbox"
+                        className={styles.sakugaCheckboxInput}
+                        checked={rememberMe}
+                        onChange={handleRememberChange}
+                        onKeyDown={() => {
+                          pointerToggleRef.current = false;
+                        }}
+                        onBlur={() => {
+                          pointerToggleRef.current = false;
+                        }}
+                      />
+                      <span ref={checkboxBoxRef} className={styles.sakugaCheckboxBox} aria-hidden="true">
+                        <svg viewBox="0 0 20 20" aria-hidden="true">
+                          <path d="M3.5 10.5l4.5 4.5 8.5-10" />
+                        </svg>
+                      </span>
+                    </span>
                     <span>Ghi nhớ đăng nhập trên thiết bị này</span>
                   </label>
                   <Link href="/auth/forgot-password" className={styles.forgotLink}>
@@ -298,12 +326,28 @@ export const LoginView: React.FC = () => {
                 <Link href="/help">Điều khoản dịch vụ</Link> và{' '}
                 <Link href="/help">Chính sách bảo mật dữ liệu</Link> của CinoraAgent.
               </p>
-            </div>
-          </div>
-        </div>
 
-        <AuthSecurityPledge />
-      </div>
-    </div>
+      <canvas
+        ref={checkboxCanvasRef}
+        className={styles.sakugaCheckboxCanvas}
+        width={0}
+        height={0}
+        data-sakuga-checkbox-canvas
+        aria-hidden="true"
+      />
+    </>
+  );
+
+  if (inShell) return content;
+
+  return (
+    <AuthStageFrame
+      activeTab="login"
+      backHref="/"
+      backLabel="Quay lại Khám phá"
+      breadcrumbCurrent="Xác thực & Tài khoản người dùng"
+    >
+      {content}
+    </AuthStageFrame>
   );
 };
