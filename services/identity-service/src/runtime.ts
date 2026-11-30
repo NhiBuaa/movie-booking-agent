@@ -2,10 +2,13 @@ import type http from 'node:http';
 import { pathToFileURL } from 'node:url';
 import Redis from 'ioredis';
 import { createIdentityAuthService } from './auth.ts';
+import { loadRegistrationBlocklist } from './blocklist.ts';
 import { loadIdentityConfig, type IdentityConfig } from './config.ts';
 import { createIdentityDb } from './db/client.ts';
 import { createRedisLoginLimiter } from './login-limiter.ts';
+import { createRegisterRateLimiter } from './register-limiter.ts';
 import { createLogoutCurrentHandler } from './routes/logout-current.ts';
+import { createRegisterCustomerHandler } from './routes/register-customer.ts';
 import { createSessionTouchHandler } from './routes/session-touch.ts';
 import { createIdentityHttpServer } from './server.ts';
 
@@ -21,6 +24,8 @@ export async function startConfiguredIdentityRuntime(
   now?: () => Date
 ): Promise<StartedIdentityRuntime> {
   const config = loadIdentityConfig(env);
+  // Fail-secure startup check for PWD-004 registration password blocklist dataset
+  await loadRegistrationBlocklist();
   const { pool } = createIdentityDb(config.databaseUrl);
   const redis = new Redis(config.redisUrl, { maxRetriesPerRequest: 2 });
 
@@ -28,6 +33,10 @@ export async function startConfiguredIdentityRuntime(
     redis,
     hmacSecret: config.rateLimitHmacSecret,
     maxConcurrency: config.argon2MaxConcurrency,
+  });
+  const registerRateLimiter = createRegisterRateLimiter({
+    redis,
+    hmacSecret: config.rateLimitHmacSecret,
   });
 
   const authService = createIdentityAuthService({
@@ -41,9 +50,20 @@ export async function startConfiguredIdentityRuntime(
     },
   });
 
+  const registerV1 = createRegisterCustomerHandler({
+    config,
+    pool,
+    now,
+    rateLimiter: registerRateLimiter,
+    withHashConcurrencySlot: limiter.withHashConcurrencySlot,
+  });
+
   const server = createIdentityHttpServer({
     config,
-    handlers: authService.handlers,
+    handlers: {
+      ...authService.handlers,
+      registerV1,
+    },
   });
 
   await new Promise<void>((resolve) => {
@@ -70,6 +90,18 @@ const isEntrypoint =
   process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isEntrypoint) {
-  const runtime = await startConfiguredIdentityRuntime();
-  console.info(JSON.stringify({ component: 'identity-service', step: 'startup', baseUrl: runtime.baseUrl }));
+  try {
+    const runtime = await startConfiguredIdentityRuntime();
+    console.info(JSON.stringify({ component: 'identity-service', step: 'startup', baseUrl: runtime.baseUrl }));
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        component: 'identity-service',
+        step: 'startup',
+        outcome: 'error',
+        code: err instanceof Error ? err.name : 'STARTUP_FAILED',
+      })
+    );
+    process.exit(1);
+  }
 }

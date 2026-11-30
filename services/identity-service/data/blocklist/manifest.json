@@ -1,0 +1,21 @@
+{
+  "version": "1.0.0",
+  "files": {
+    "10-million-password-list-top-100000.txt": {
+      "source": "danielmiessler/SecLists",
+      "commit": "45499242ec0164c7f91cbcf8bd509404fc0b99f3",
+      "tag": "2024.4",
+      "license": "MIT",
+      "sha256": "E30E15FAECC8DB2D3181C3126E3B2C0CD5C187AF10A5E4E83BABFA157EDAB188",
+      "bytes": 781959,
+      "lines": 100007
+    },
+    "vietnamese-common-passwords.txt": {
+      "source": "CinoraAgent internal Vietnamese common credentials dataset",
+      "encoding": "UTF-8 (no BOM, LF)",
+      "sha256": "3A6569B7852C25B11B153074D4F248D4C636E7B821BAA01CE09D40F5ACB78530",
+      "bytes": 311,
+      "lines": 18
+    }
+  }
+}

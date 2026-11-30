@@ -7,7 +7,7 @@ Hệ sinh thái đặt vé xem phim và quản trị rạp chiếu phim thế h�
 Kiến trúc đích gồm **7 service**: Cinema Core, Agent, Catalog, Identity & Access, Notification,
 Community và Reporting. [Bản thiết kế](docs/05-specs/004-service-decomposition/spec.md) sở hữu ranh giới
 dữ liệu/giao tiếp/xử lý lỗi; [quyết định](docs/05-specs/004-service-decomposition/decisions.md) giữ lý do đã duyệt.
-Trên nhánh `main` hiện có `apps/customer-web` và `services/identity-service` (triển khai phần `A-03` Đăng nhập khách hàng Web + xác thực phiên thật, kèm Dockerfiles và Compose stacks `dev`/`prd`); 6 thư mục service còn lại và 3 app ngoài `customer-web` hiện chỉ có tài liệu định vị trách nhiệm, chưa có code hoặc cấu hình chạy.
+Trên nhánh làm việc hiện tại, `apps/customer-web` và `services/identity-service` triển khai các luồng **A-03 (Đăng nhập khách hàng Web)** và **A-01 / 007 (Đăng ký tài khoản khách hàng phần Web + Identity + `outbox_events`)**, kèm Dockerfiles và Compose stacks `dev`/`prd`; 6 thư mục service còn lại và 3 app ngoài `customer-web` hiện chỉ có tài liệu định vị trách nhiệm, chưa có code hoặc cấu hình chạy.
 
 ## 🏛️ Cấu trúc Nền tảng (Platform Monorepo)
 
@@ -22,14 +22,14 @@ movie-booking-agent/
 │   ├── cinema-core/             # Backend thẩm quyền tồn kho ghế, khóa giữ vé (Hold TTL), vé điện tử (chỉ README)
 │   ├── agent-service/           # Hội thoại, truy vấn và đề xuất (chỉ README)
 │   ├── catalog-service/         # Nội dung phim và snapshot phiên bản cho Core (chỉ README)
-│   ├── identity-service/        # Tài khoản, xác thực phiên Better Auth/PostgreSQL/Redis (đã triển khai A-03 + Dockerfile)
+│   ├── identity-service/        # Tài khoản, xác thực phiên Better Auth/PostgreSQL/Redis (đã triển khai A-03, A-01/007 + Dockerfile)
 │   ├── notification-service/    # Hộp thông báo và chuyển phát email (chỉ README)
 │   ├── community-service/       # Đánh giá, kiểm duyệt và phim yêu thích (chỉ README)
 │   └── reporting-service/       # Mô hình đọc và báo cáo có mốc cập nhật (chỉ README)
 ├── packages/
 │   ├── design-tokens/           # Biến màu, kiểu chữ Dark Cinema (từ DESIGN.md)
 │   ├── ui/                      # Thư viện component UI dùng chung
-│   ├── contracts/               # Hợp đồng dữ liệu, DTOs, Zod 4 auth schemas (A-03) và TypeScript types
+│   ├── contracts/               # Hợp đồng dữ liệu, DTOs, Zod 4 auth schemas (A-01/A-03) và TypeScript types
 │   └── shared-logic/            # Logic thuần dùng chung theo phạm vi; không thay thẩm quyền Core
 ├── docs/                        # Tài liệu kiến trúc, đặc tả nghiệp vụ và quy chuẩn
 │   ├── 02-architecture/         # Kiến trúc và ranh giới dịch vụ

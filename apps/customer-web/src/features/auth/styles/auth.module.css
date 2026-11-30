@@ -630,6 +630,108 @@
   background-color: #0d0d0d;
 }
 
+.inputFieldError {
+  border-color: var(--color-rosso-corsa);
+}
+
+.fieldErrorText {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #ff6b63;
+}
+
+.passwordGuideBox {
+  margin-top: 4px;
+  padding: 12px 14px;
+  background-color: #131313;
+  border: 1px solid #282828;
+  border-radius: var(--radius-sharp);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.passwordGuideHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.passwordGuideCount {
+  font-size: 12px;
+  font-weight: 600;
+  color: #b8b8b8;
+}
+
+.passwordGuideCountOk {
+  color: #4ade80;
+}
+
+.passwordGuideCountWarn {
+  color: #fbbf24;
+}
+
+.passwordGuideCountError {
+  color: #ff6b63;
+}
+
+.passwordGuideLengthTag {
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-bianco-ferrari);
+  background-color: #1f1f1f;
+  border: 1px solid #353535;
+  border-radius: var(--radius-sharp);
+  padding: 2px 8px;
+}
+
+.passwordGuideList {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #a6a6a6;
+}
+
+.termsCheckboxRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 6px;
+  row-gap: 4px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #e5e5e5;
+}
+
+.termsConsentText {
+  color: var(--color-bianco-ferrari);
+}
+
+.termsConsentLinks {
+  color: #c4c4c4;
+}
+
+.termsInlineLink {
+  color: #ffffff;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  display: inline-block;
+  padding: 2px 0;
+}
+
+.termsInlineLink:hover {
+  color: #ff6961;
+}
+
 .eyeBtnSlot {
   position: absolute;
   right: 4px;
@@ -700,7 +802,7 @@
 }
 
 .matchError {
-  color: var(--color-rosso-corsa);
+  color: #f0483e;
 }
 
 /* Helper Row (Checkbox + Forgot Link) */
@@ -937,13 +1039,16 @@
 }
 
 .switchAuthLink {
-  color: var(--color-rosso-corsa);
+  color: #f0483e;
   font-weight: 700;
   text-decoration: none;
+  transition: color var(--transition-fast);
 }
 
 .switchAuthLink:hover {
+  color: #ff6961;
   text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 /* ==========================================================================
@@ -1242,6 +1347,93 @@
   line-height: 1.45;
 }
 
+.successPanel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 16px;
+  padding: 28px 20px;
+  background-color: #121212;
+  border: 1px solid #2c2c2c;
+  border-top: 3px solid var(--color-rosso-corsa);
+  border-radius: var(--radius-sharp);
+}
+
+.successIconWrap {
+  width: 56px;
+  height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: #1b1515;
+  border: 1px solid #442222;
+  border-radius: var(--radius-sharp);
+  color: var(--color-bianco-ferrari);
+}
+
+.successTitle {
+  margin: 0;
+  font-family: var(--font-family-display);
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--color-bianco-ferrari);
+}
+
+.successBody {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: #d4d4d4;
+  max-width: 440px;
+}
+
+.successActions {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.secondaryActionLink,
+.secondaryActionBtn {
+  width: 100%;
+  min-height: 44px;
+  background-color: #1a1a1a;
+  border: 1px solid #363636;
+  border-radius: var(--radius-sharp);
+  color: var(--color-bianco-ferrari);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0 16px;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.secondaryActionLink:hover,
+.secondaryActionBtn:not(:disabled):hover {
+  border-color: var(--color-bianco-ferrari);
+  background-color: #242424;
+}
+
+.secondaryActionBtn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+  color: #a3a3a3;
+}
+
+.resendNote {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #b5b5b5;
+}
+
 /* ==========================================================================
    07 / SECURITY PLEDGE BANNER (TLS 1.3 - Figma S31 Bottom Card)
    ========================================================================== */
@@ -1294,6 +1486,9 @@
 .guestBtn:focus-visible,
 .forgotLink:focus-visible,
 .switchAuthLink:focus-visible,
+.termsInlineLink:focus-visible,
+.secondaryActionLink:focus-visible,
+.secondaryActionBtn:focus-visible,
 .termsText a:focus-visible {
   outline: 2px solid var(--color-bianco-ferrari);
   outline-offset: 2px;
@@ -1365,7 +1560,8 @@
   .mainContainer {
     padding: 20px 16px 32px;
   }
-  .socialButtonsRow {
+  .socialButtonsRow,
+  .inputRowTwoCol {
     grid-template-columns: 1fr;
     gap: 10px;
   }
