@@ -4,7 +4,7 @@ import { getMovieByIdOrSlug } from '@/features/movie-details/model/movie-fixture
 import { WriteReviewView } from '@/features/movie-details/components/WriteReviewView';
 
 export const metadata: Metadata = {
-  title: 'Viết đánh giá & Cảm nhận phim | CinoraAgent',
+  title: 'Viết đánh giá & Cảm nhận phim | Cinoragent',
   description: 'Đánh giá số sao và chia sẻ cảm nhận về bộ phim với cộng đồng điện ảnh CineMember.',
 };
 

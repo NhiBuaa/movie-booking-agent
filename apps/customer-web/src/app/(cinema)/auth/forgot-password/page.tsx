@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { ForgotPasswordView } from '@/features/auth/components/ForgotPasswordView';
 
 export const metadata: Metadata = {
-  title: 'Khôi phục mật khẩu | CinoraAgent',
+  title: 'Khôi phục mật khẩu | Cinoragent',
   description: 'Khôi phục mật khẩu tài khoản hội viên CineMember qua mã xác thực OTP.',
 };
 

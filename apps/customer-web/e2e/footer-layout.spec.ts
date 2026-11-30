@@ -38,7 +38,7 @@ for (const { width, stacked } of [
 
 test('the root layout switches between full, minimal, and hidden footers', async ({ page }) => {
   const footer = page.getByRole('contentinfo');
-  const footerLogo = footer.getByRole('img', { name: 'CinoraAgent' });
+  const footerLogo = footer.getByRole('img', { name: 'Cinoragent' });
   await page.goto('/auth/login');
   await expect(footer).toHaveCount(1);
   await expect(footer.getByText(/ALL RIGHTS RESERVED/)).toBeVisible();

@@ -4,7 +4,7 @@ import { getTicketById } from '@/features/tickets/model/ticket-fixtures';
 import { RefundStatusView } from '@/features/tickets/components/RefundStatusView';
 
 export const metadata: Metadata = {
-  title: 'Tiến độ hoàn tiền & Tra soát giao dịch | CinoraAgent',
+  title: 'Tiến độ hoàn tiền & Tra soát giao dịch | Cinoragent',
   description: 'Theo dõi tiến độ đối soát hoàn tiền tự động 100% về tài khoản sau khi hủy vé.',
 };
 

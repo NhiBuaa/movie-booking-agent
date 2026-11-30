@@ -15,12 +15,12 @@ export async function generateMetadata({ params }: MovieTrailersPageProps): Prom
 
   if (!movie) {
     return {
-      title: 'Trailer & Video | CinoraAgent',
+      title: 'Trailer & Video | Cinoragent',
     };
   }
 
   return {
-    title: `${movie.title} — Official Movie Trailers & Video Teasers | CinoraAgent`,
+    title: `${movie.title} — Official Movie Trailers & Video Teasers | Cinoragent`,
     description: `Xem trailer chính thức, teaser và clip hậu trường độc quyền của phim ${movie.title} định dạng IMAX Laser 2D.`,
   };
 }

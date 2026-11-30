@@ -41,7 +41,7 @@ export const Footer: React.FC<FooterProps> = ({ variant = 'full' }) => {
                 src="/brand/cinoragent-logo.png"
                 width={2080}
                 height={404}
-                alt="CinoraAgent"
+                alt="Cinoragent"
                 unoptimized
               />
               <p className={styles.brandDesc}>
@@ -107,7 +107,7 @@ export const Footer: React.FC<FooterProps> = ({ variant = 'full' }) => {
       {/* Bottom Copyright Bar */}
       <div className={styles.bottomBar}>
         <div className={styles.bottomContainer}>
-          <div>© 2026 CINORAAGENT INC. ALL RIGHTS RESERVED. · ĐIỀU KHOẢN · BẢO MẬT</div>
+          <div>© 2026 CINORAGENT INC. ALL RIGHTS RESERVED. · ĐIỀU KHOẢN · BẢO MẬT</div>
           <div className={styles.partnerStrip}>ĐỐI TÁC THANH TOÁN: VNPAY · MOMO · VISA · ZALOPAY</div>
         </div>
       </div>

@@ -15,12 +15,12 @@ export async function generateMetadata({ params }: MovieGalleryPageProps): Promi
 
   if (!movie) {
     return {
-      title: 'Thư viện ảnh | CinoraAgent',
+      title: 'Thư viện ảnh | Cinoragent',
     };
   }
 
   return {
-    title: `${movie.title} — Thư viện ảnh & Hậu trường / Movie Photo Gallery | CinoraAgent`,
+    title: `${movie.title} — Thư viện ảnh & Hậu trường / Movie Photo Gallery | Cinoragent`,
     description: `Khám phá 24 tư liệu ảnh phân cảnh, hình ảnh hậu trường sản xuất (BTS) và poster nghệ thuật phim ${movie.title}.`,
   };
 }

@@ -58,9 +58,9 @@ Dữ liệu sáng tạo được đúc kết từ 5 video tham khảo tuyển ch
 - ❌ **CẤM** chữ quá nhỏ (<11px) trên các màn hình thanh toán, chọn ghế hoặc thông tin vé.
 - ❌ **CẤM** hy sinh khả năng tiếp cận (Accessibility WCAG AA) và độ tương phản chữ chỉ để lấy hiệu ứng thị giác.
 
-### 1.5 Logo CinoraAgent
+### 1.5 Logo Cinoragent
 
-Hướng A — **Khung chiếu chữ C** là logo chính thức của CinoraAgent, được chủ sản phẩm duyệt từ bản phác trong hội thoại thiết kế logo.
+Hướng A — **Khung chiếu chữ C** là logo chính thức của Cinoragent, được chủ sản phẩm duyệt từ bản phác trong hội thoại thiết kế logo.
 Khung chiếu góc vát mở bên phải tạo thành chữ C. Một lát cắt đỏ Rosso Corsa `#DA291C` tạo điểm nhấn.
 Bản ngang ghép biểu tượng với chữ trắng **CINORAGENT**.
 
