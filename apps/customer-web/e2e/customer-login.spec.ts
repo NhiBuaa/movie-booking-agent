@@ -106,7 +106,7 @@ test.describe('T018 Customer Web Login E2E & Accessibility', () => {
     await expect(passwordInput).toHaveAttribute('type', 'text');
 
     // Submit LOCKED account -> uniform INVALID_CREDENTIALS alert
-    const submitBtn = page.getByRole('button', { name: /Đăng Nhập Vào CinoraAgent/i });
+    const submitBtn = page.getByRole('button', { name: /Đăng Nhập Vào Cinoragent/i });
     await submitBtn.click();
     const lockedAlert = page.getByTestId('login-error-alert');
     await expect(lockedAlert).toContainText('Email, số điện thoại hoặc mật khẩu không đúng.');
@@ -168,7 +168,7 @@ test.describe('T018 Customer Web Login E2E & Accessibility', () => {
     await pageUnver.goto(`${stack.webBaseUrl}/auth/login`);
     await pageUnver.getByLabel(/Email hoặc Số điện thoại/i).fill(' 0987 654 321 ');
     await pageUnver.getByLabel(/^Mật khẩu$/i).fill('unverified valid passphrase 99');
-    await pageUnver.getByRole('button', { name: /Đăng Nhập Vào CinoraAgent/i }).click();
+    await pageUnver.getByRole('button', { name: /Đăng Nhập Vào Cinoragent/i }).click();
     await pageUnver.waitForURL(`${stack.webBaseUrl}/`);
     await pageUnver.goto(`${stack.webBaseUrl}/profile`);
     await expect(pageUnver.getByText('Email chưa xác minh').first()).toBeVisible();
@@ -181,7 +181,7 @@ test.describe('T018 Customer Web Login E2E & Accessibility', () => {
     await pageLegacy.goto(`${stack.webBaseUrl}/auth/login`);
     await pageLegacy.getByLabel(/Email hoặc Số điện thoại/i).fill('legacy.customer@test.cinora.local');
     await pageLegacy.getByLabel(/^Mật khẩu$/i).fill('Cinema99A');
-    await pageLegacy.getByRole('button', { name: /Đăng Nhập Vào CinoraAgent/i }).click();
+    await pageLegacy.getByRole('button', { name: /Đăng Nhập Vào Cinoragent/i }).click();
     await pageLegacy.waitForURL(`${stack.webBaseUrl}/`);
     await expect(pageLegacy.getByText('Khách Legacy V1')).toBeVisible();
     await ctxLegacy.close();
@@ -192,7 +192,7 @@ test.describe('T018 Customer Web Login E2E & Accessibility', () => {
     await page007.goto(`${stack.webBaseUrl}/auth/login?next=%2Fprofile`);
     await page007.getByLabel(/Email hoặc Số điện thoại/i).fill('+84901234567');
     await page007.getByLabel(/^Mật khẩu$/i).fill('m\u1EADt kh\u1EA9u r\u1EA5t d\u00E0i v\u00E0 an to\u00E0n'.normalize('NFD'));
-    await page007.getByRole('button', { name: /Đăng Nhập Vào CinoraAgent/i }).click();
+    await page007.getByRole('button', { name: /Đăng Nhập Vào Cinoragent/i }).click();
     await page007.waitForURL(`${stack.webBaseUrl}/profile`);
     await expect(page007.getByRole('heading', { name: 'Khách Đăng Ký 007' })).toBeVisible();
     expect(await stack.countActiveSessions('registered.007@test.cinora.local')).toBe(1);

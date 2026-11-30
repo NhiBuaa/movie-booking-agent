@@ -470,7 +470,7 @@ export const RegisterView: React.FC = () => {
               <Link href="/help" className={styles.termsInlineLink}>
                 Chính sách bảo mật
               </Link>{' '}
-              của CinoraAgent.
+              của Cinoragent.
             </span>
           </div>
           {fieldErrors.terms && (

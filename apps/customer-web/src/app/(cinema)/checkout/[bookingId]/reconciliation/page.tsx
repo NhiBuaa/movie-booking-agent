@@ -9,7 +9,7 @@ interface ReconciliationPageProps {
 }
 
 export const metadata: Metadata = {
-  title: 'Tra soát giao dịch thanh toán | CinoraAgent',
+  title: 'Tra soát giao dịch thanh toán | CINORAGENT',
   description: 'Đối soát trạng thái thanh toán Cinema Core tự động để bảo đảm quyền lợi ghế ngồi của khách hàng.',
 };
 

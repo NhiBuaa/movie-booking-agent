@@ -5,7 +5,7 @@ import { Header } from '@/components/layout/Header';
 import { FooterWrapper } from '@/components/layout/FooterWrapper';
 
 export const metadata: Metadata = {
-  title: 'CinoraAgent — Đặt vé xem phim cùng Trợ lý Buaa AI',
+  title: 'CINORAGENT — Đặt vé xem phim cùng Trợ lý Buaa AI',
   description: 'Hệ thống đặt vé xem phim thông minh tích hợp Trợ lý Trí tuệ Nhân tạo Buaa. Khám phá phim, chọn suất chiếu, đặt vé nhanh.',
 };
 

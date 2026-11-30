@@ -62,13 +62,11 @@
   flex-direction: column;
 }
 
-.brandWordmark {
-  font-family: var(--font-family-display);
-  font-size: 20px;
-  font-weight: 700;
-  color: var(--color-bianco-ferrari);
-  letter-spacing: 0.08em;
-  margin-bottom: 12px;
+.brandLogo {
+  width: 192px;
+  max-width: 100%;
+  height: auto;
+  margin-bottom: var(--spacing-12);
 }
 
 .brandDesc {

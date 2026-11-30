@@ -22,7 +22,7 @@ export const AuthSecurityPledge: React.FC = () => {
           Cam Kết Bảo Mật Thông Tin &amp; Giao Dịch Điện Tử
         </h2>
         <p className={styles.securityPledgeText}>
-          CinoraAgent không bao giờ lưu trữ mật khẩu thẻ ngân hàng hoặc mã OTP của khách hàng.
+          Cinoragent không bao giờ lưu trữ mật khẩu thẻ ngân hàng hoặc mã OTP của khách hàng.
           Toàn bộ thông tin định danh được mã hóa chuẩn TLS 1.3 và đối soát độc lập cùng Cinema Core
           Gateway.
         </p>

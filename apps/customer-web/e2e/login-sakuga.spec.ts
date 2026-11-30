@@ -134,7 +134,7 @@ test('login page keeps plain fields/CTA/exit links, zero horizontal overflow, an
   const card = page.locator('#main-content');
   await expect(card.locator('#login-identifier')).not.toHaveAttribute('data-sakuga-button');
   await expect(card.locator('#login-password')).not.toHaveAttribute('data-sakuga-button');
-  await expect(card.getByRole('button', { name: 'Đăng Nhập Vào CinoraAgent' })).not.toHaveAttribute(
+  await expect(card.getByRole('button', { name: 'Đăng Nhập Vào Cinoragent' })).not.toHaveAttribute(
     'data-sakuga-button',
   );
   await expect(card.getByRole('link', { name: 'Quên mật khẩu?' })).not.toHaveAttribute('data-sakuga-button');
