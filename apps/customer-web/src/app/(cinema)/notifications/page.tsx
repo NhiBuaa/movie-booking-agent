@@ -3,7 +3,7 @@ import type { Metadata } from 'next';
 import { NotificationsView } from '@/features/notifications/components/NotificationsView.tsx';
 
 export const metadata: Metadata = {
-  title: 'Trung tâm thông báo & Cảnh báo vé | Cinoragent',
+  title: 'Trung tâm thông báo & Cảnh báo vé | CINORAGENT',
   description: 'Cập nhật cảnh báo giờ vào phòng chiếu, biến động hoàn tiền và thông báo tài khoản tại Cinoragent.',
 };
 

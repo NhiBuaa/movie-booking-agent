@@ -77,7 +77,7 @@ Bộ tệp đã duyệt gồm [logo ngang PNG nền trong suốt](apps/customer-
 |---|---|
 | Header chung Customer Web | Đặt biểu tượng 20 px cùng chữ **CINORAGENT** ở góc trái trong khung hiện có. Cụm logo là liên kết về Trang chủ. |
 | Footer đầy đủ Customer Web | Đặt logo ngang ở đầu cột thương hiệu. Footer tối giản dành cho thông tin pháp lý và hỗ trợ. |
-| Tab trình duyệt Customer Web | Dùng riêng biểu tượng chữ C nền trong suốt làm favicon. Giữ lát cắt Rosso Corsa và dùng nét đen cho giao diện sáng, nét trắng cho giao diện tối. |
+| Tab trình duyệt Customer Web | Viết tên thương hiệu **CINORAGENT** trong tiêu đề tab. Dùng riêng biểu tượng chữ C nền trong suốt làm favicon. Giữ lát cắt Rosso Corsa và dùng nét đen cho giao diện sáng, nét trắng cho giao diện tối. |
 | Đăng nhập và đăng ký | Đặt logo cạnh form khi màn hình dùng bố cục riêng không có header chung. |
 
 Ưu tiên triển khai ở header chung, footer đầy đủ và favicon.

@@ -16,12 +16,12 @@ export async function generateMetadata({ params }: TicketDetailPageProps): Promi
 
   if (!ticket) {
     return {
-      title: 'Không tìm thấy vé | Cinoragent',
+      title: 'Không tìm thấy vé | CINORAGENT',
     };
   }
 
   return {
-    title: `Vé điện tử ${ticket.id} — ${ticket.movieTitle} | Cinoragent`,
+    title: `Vé điện tử ${ticket.id} — ${ticket.movieTitle} | CINORAGENT`,
     description: `Mã check-in soát vé xem phim ${ticket.movieTitle} tại ${ticket.cinemaName}.`,
   };
 }

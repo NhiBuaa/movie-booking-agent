@@ -9,7 +9,7 @@ interface ConcessionsPageProps {
 }
 
 export const metadata: Metadata = {
-  title: 'Chọn bắp nước & Combo | Cinoragent',
+  title: 'Chọn bắp nước & Combo | CINORAGENT',
   description: 'Thêm bắp rang bơ và nước ngọt điện ảnh cho buổi xem phim trọn vẹn tại rạp.',
 };
 

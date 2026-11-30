@@ -15,7 +15,7 @@ export async function generateMetadata({
   const movie = getMovieByIdOrSlug(movieId);
 
   return {
-    title: `${movie.title} — Chi tiết phim & Lịch chiếu | Cinoragent`,
+    title: `${movie.title} — Chi tiết phim & Lịch chiếu | CINORAGENT`,
     description: movie.synopsis,
     openGraph: {
       title: `${movie.title} — Cinoragent`,

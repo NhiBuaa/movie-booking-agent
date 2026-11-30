@@ -4,7 +4,7 @@ import { VouchersView } from '@/features/vouchers/components/VouchersView.tsx';
 import { VOUCHER_FIXTURES } from '@/features/vouchers/model/voucher-fixtures.ts';
 
 export const metadata: Metadata = {
-  title: 'Ưu Đãi & Ví Voucher | Cinoragent',
+  title: 'Ưu Đãi & Ví Voucher | CINORAGENT',
   description: 'Quản lý mã giảm giá, áp dụng ưu đãi giá vé và combo bắp nước cho các suất chiếu tại Cinoragent.',
 };
 
