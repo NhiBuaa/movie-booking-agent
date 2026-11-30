@@ -15,7 +15,9 @@
 
 <p align="center">Nền tảng đặt vé cho một đơn vị hoặc chuỗi rạp, với Customer Web và trợ lý Buaa AI.</p>
 
-[Xem giao diện](#giao-diện-sản-phẩm) · [Chạy thử](#chạy-thử-nhanh) · [Kiến trúc](#kiến-trúc-hệ-thống) · [Tài liệu](#phát-triển-và-tài-liệu)
+<p align="center">
+  <a href="#giao-diện-sản-phẩm">Xem giao diện</a> · <a href="#chạy-thử-nhanh">Chạy thử</a> · <a href="#kiến-trúc-hệ-thống">Kiến trúc</a> · <a href="#phát-triển-và-tài-liệu">Tài liệu</a>
+</p>
 
 ## Giao diện sản phẩm
 

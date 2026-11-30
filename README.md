@@ -15,7 +15,9 @@
 
 <p align="center">A cinema booking platform for one operator or chain, built around Customer Web and the Buaa AI assistant.</p>
 
-[Preview](#product-preview) · [Quick Start](#quick-start) · [Architecture](#system-architecture) · [Documentation](#development--documentation)
+<p align="center">
+  <a href="#product-preview">Preview</a> · <a href="#quick-start">Quick Start</a> · <a href="#system-architecture">Architecture</a> · <a href="#development--documentation">Documentation</a>
+</p>
 
 ## Product Preview
 
