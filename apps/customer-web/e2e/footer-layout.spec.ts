@@ -62,7 +62,7 @@ test('the root layout switches between full, minimal, and hidden footers', async
   await expect(footer).toHaveCount(0);
 });
 
-test('the browser tab icon loads as an SVG', async ({ page, request }) => {
+test('the browser tab icon is transparent on light and dark tabs', async ({ page, request }) => {
   await page.goto('/');
   const icon = page.locator('link[rel="icon"]');
   await expect(icon).toHaveAttribute('type', 'image/svg+xml');
@@ -71,4 +71,30 @@ test('the browser tab icon loads as an SVG', async ({ page, request }) => {
   const response = await request.get(url!);
   expect(response.ok()).toBe(true);
   expect(response.headers()['content-type']).toContain('image/svg+xml');
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme });
+    const pixels = await page.evaluate(async ({ url, colorScheme }) => {
+      const image = new Image();
+      image.style.colorScheme = colorScheme;
+      image.src = url;
+      document.body.append(image);
+      await image.decode();
+
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 64;
+      const context = canvas.getContext('2d')!;
+      context.drawImage(image, 0, 0, 64, 64);
+      image.remove();
+      const pixel = (x: number, y: number) => Array.from(context.getImageData(x, y, 1, 1).data);
+      return { corner: pixel(0, 0), opening: pixel(32, 32), frame: pixel(8, 32), accent: pixel(54, 17) };
+    }, { url: response.url(), colorScheme });
+
+    const frame = colorScheme === 'light' ? 0 : 255;
+    expect(pixels).toEqual({
+      corner: [0, 0, 0, 0],
+      opening: [0, 0, 0, 0],
+      frame: [frame, frame, frame, 255],
+      accent: [218, 41, 28, 255],
+    });
+  }
 });
