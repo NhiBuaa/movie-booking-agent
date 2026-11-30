@@ -187,7 +187,9 @@ Toàn bộ hình ảnh trong hệ thống tuân thủ nghiêm ngặt tinh thần
 
 ## 6. Dữ Kiện & Ngôn Ngữ Chuyển Động (Motion DNA & Patterns)
 
-Quy định chuyển động chi tiết xem tại chuẩn chất lượng [`docs/04-standards/motion-design.md`](docs/04-standards/motion-design.md). Dưới đây là các dữ kiện then chốt để phục vụ thiết kế:
+Xem [chuẩn chuyển động](docs/04-standards/motion-design.md) để chọn mẫu và cường độ cho từng bề mặt.
+[ADR-0037](docs/06-decisions/0037-sakuga-vfx-for-interface-motion.md) ghi cách dùng Sakuga VFX
+đã duyệt. Các mẫu áp dụng màu từ bảng token Ferrari Dark Cinema.
 
 ### 6.1 Ma Trận Cường Độ (Motion Intensity)
 - **Level 3 — Expressive (400ms – 700ms):** Dành riêng cho Discovery, Hero, Media Gallery. Dàn dựng không gian, tiêu đề kinetic lướt nhẹ, ảnh mở màn trập (mask reveal).
@@ -219,7 +221,7 @@ Quy định chuyển động chi tiết xem tại chuẩn chất lượng [`docs
 5. **Scale-Focus Transition:** Poster hoặc ảnh phóng to nhẹ `scale(1.025)`, viền hóa đỏ `#da291c` khi hover.
 6. **Kinetic Typography:** Dòng chữ tiêu đề lớn trượt lên có độ trễ ngắn giữa các dòng (staggered line reveal).
 7. **Spatial Transition:** Poster thumbnail mở rộng liền mạch thành Hero backdrop khi vào trang chi tiết.
-8. **Contextual Micro-interaction:** Phản hồi bấm co giãn `scale(0.98)` trong 80ms; ghế chọn nảy nhẹ `scale(1.08)`.
+8. **Contextual Micro-interaction:** Phản hồi nhấn dùng token mặc định hoặc mẫu Sakuga đã duyệt. Ghế được chọn nảy nhẹ `scale(1.08)` theo chuẩn chuyển động.
 9. **Staggered Content Reveal:** Danh sách kết quả tìm kiếm xuất hiện so le cách nhau 35ms.
 10. **Ambient Motion:** Quầng sáng nền tiêu điểm thở rất chậm (`4000ms–6000ms`), tắt khi thao tác.
 
@@ -230,12 +232,12 @@ Quy định chuyển động chi tiết xem tại chuẩn chất lượng [`docs
 ### 7.1 Ghost Navigation Link
 - **Vai trò:** Điều hướng chính trên thanh menu.
 - **Dáng vẻ:** Nền trong suốt, chữ in hoa 12px Inter weight 400, tracking `0.083em`, góc phẳng `0px radius`, padding dọc 5px.
-- **Tương tác & Motion:** Khi hover, màu chữ chuyển sang `#da291c` trong 150ms; không viền, không gạch chân.
+- **Tương tác & Motion:** Mẫu Ghost Link chuyển màu chữ sang Rosso Corsa trong 150ms khi hover. Trên header Customer Web, mục đang chọn trong nhóm điều hướng chính có gạch chân Rosso Corsa. Logo, điều hướng, thông báo và tài khoản dùng phản hồi nhấn theo [ADR-0037](docs/06-decisions/0037-sakuga-vfx-for-interface-motion.md).
 
 ### 7.2 Dark Cinematic Hero Panel
 - **Vai trò:** Phân cảnh dạo đầu trang chủ (S01) hoặc chi tiết phim (S06).
 - **Dáng vẻ:** Tràn viền 100vw, nền `#000000`, ảnh backdrop phủ lớp gradient mờ tối dần về chân trang. Tiêu đề phim lớn 32px–40px (Hero Headline) hoặc 48px–64px (Editorial Display) màu trắng nổi bật.
-- **Tương tác & Motion:** Tiêu đề hé lộ theo hiệu ứng Kinetic Typography dòng so le; ảnh mở màn trập nhẹ nhàng trong 500ms.
+- **Tương tác & Motion:** Ở S01, ảnh nền hiện dần trước, tiếp theo là tiêu đề hé lộ theo dòng và nội dung phụ. Ở S06, hiệu ứng mở màn tập trung vào tên phim để lịch chiếu và nút đặt vé sẵn sàng ngay.
 
 ### 7.3 Editorial Content Card & Movie Poster Card
 - **Vai trò:** Thẻ phim trong lưới khám phá hoặc bộ sưu tập biên tập.
@@ -287,10 +289,10 @@ Quy định chuyển động chi tiết xem tại chuẩn chất lượng [`docs
 
 | Màn hình (Screen ID / Route) | Định hướng thị giác | Dữ kiện hình ảnh & Bố cục | Nhịp điệu chuyển động (Motion Feel) | Ràng buộc nghiệp vụ bất biến |
 |---|---|---|---|---|
-| **S01 — Discovery / Homepage** (`/`) | Cinematic Editorial tạp chí sang trọng | Hero dùng ảnh nền khổ ngang tràn chiều rộng, tối dần về đáy. Tiêu đề Roboto Slab, thông tin phim và nút Đặt vé ngay, Xem trailer đặt ở góc dưới bên trái. Dải danh mục Now Showing nằm riêng bên dưới. | **Expressive:** Mở màn trập, chữ kinetic, thẻ lướt êm ái khi cuộn | Không scroll-hijacking; cuộn tự nhiên của hệ điều hành |
+| **S01 — Discovery / Homepage** (`/`) | Cinematic Editorial tạp chí sang trọng | Hero dùng ảnh nền khổ ngang tràn chiều rộng, tối dần về đáy. Tiêu đề Roboto Slab, thông tin phim và nút Đặt vé ngay, Xem trailer đặt ở góc dưới bên trái. Dải danh mục Now Showing nằm riêng bên dưới. | **Expressive:** Nền hiện dần, tiêu đề hé lộ theo dòng, các cụm nội dung hé lộ một lần khi cuộn. Điều khiển theo ADR-0037 | Cuộn tự nhiên. Nút Đặt vé ngay luôn sẵn sàng |
 | **S02 — Search & Movie Listing** (`/search`, `/movies`) | Lưới biên tập tối giản, bộ lọc sắc cạnh | Chip lọc 0px, lưới poster 2:3 xen kẽ nhịp điệu, thông tin CineScore | **Restrained:** Thẻ tự trượt vào tọa độ mới khi đổi bộ lọc (FLIP) | Kết quả tìm kiếm hiển thị ngay sau khi đổi bộ lọc |
 | **S03 — Buaa AI Workspace** (`/chat`) | Không gian kỹ thuật đen sâu, minimal chrome | Khung chat phẳng viền `#303030`, thẻ phim nhúng nhỏ gọn | **Restrained:** Streaming chữ dứt khoát, quầng sáng thở nhẹ | AI không bao giờ bịa đặt trạng thái vé khi Core chưa ký |
-| **S06 — Movie Details** (`/movies/:id`) | Poster tiêu điểm lớn, câu chuyện điện ảnh | Backdrop 100vw mờ đáy, bảng lịch chiếu 2 cột, thẻ diễn viên | **Expressive:** Tiêu đề trượt nhẹ, thông tin lịch chiếu trượt vào từ phải | Bảng giờ chiếu phải dễ đọc và chọn ngay lập tức |
+| **S06 — Movie Details** (`/movies/:id`) | Poster tiêu điểm lớn, câu chuyện điện ảnh | Backdrop 100vw mờ đáy, bảng lịch chiếu 2 cột, thẻ diễn viên | **Expressive:** Hé lộ tên phim | Bảng giờ chiếu và nút đặt vé sẵn sàng ngay |
 | **S08 — Seat Selection** (`/booking/:id/seats`) | Sơ đồ phòng chiếu sắc nét, hình học 0px | Ma trận ghế Standard, VIP, Sweetbox đôi; đồng hồ giữ vé 5 phút | **Restrained:** Bấm nảy nhẹ <50ms; đồng hồ TTL nhảy chính xác từng giây | TUYỆT ĐỐI KHÔNG làm trễ phản hồi chọn ghế hoặc đơ đồng hồ |
 | **S11 — Checkout** (`/checkout/:id`) | Tối giản, tập trung thông tin tài chính | Bảng dòng tiền sắc nét, nút tăng giảm combo cơ học, cổng MoMo/VNPAY | **Minimal:** Phản hồi bấm tức thì; không có hiệu ứng chuyển động thừa | Số tiền và mã đơn hiển thị minh bạch tuyệt đối |
 | **S12 — Payment Processing** (`/checkout/:id/processing`) | Trạng thái kỹ thuật nghiêm cẩn | Thanh tiến trình phẳng, không màu mè, hướng dẫn chờ đợi | **Minimal:** Nhịp đập vi mô ổn định; không dùng spinner xoay tròn generic | Xử lý timeout và thông báo lỗi rõ ràng nếu cổng ngắt |
@@ -298,7 +300,7 @@ Quy định chuyển động chi tiết xem tại chuẩn chất lượng [`docs
 | **S14 — Payment Failed** (`/checkout/:id/failed`) | Cảnh báo rõ ràng với Rosso Corsa `#da291c` | Thông báo nguyên nhân lỗi và nút hành động khắc phục | **Minimal:** Nút "Thử lại" và "Chọn lại suất" phản hồi nhanh | Giữ ghế nếu hold còn hạn hoặc giải phóng nếu hết |
 | **S16 — Electronic Ticket** (`/tickets/:id`) | Tấm thẻ kim loại đen đẳng cấp | Mã QR trắng tương phản tuyệt đối ở trung tâm, thông tin rạp và ghế | **Minimal:** Hiển thị tức thì, sắc nét; không làm méo mã QR | Mã QR đạt độ tương phản chuẩn để máy quét rạp đọc được |
 | **S20 — My Bookings / Tickets** (`/my-tickets`) | Danh sách vé theo dòng thời gian | Thẻ vé chia 3 trạng thái: Sắp xem, Đã xem, Đã hủy | **Restrained:** Danh sách xuất hiện so le nhẹ nhàng khi tải | Phân biệt rõ ràng vé còn hạn sử dụng với vé đã soát |
-| **S17 / S18 — Cinema Details** (`/cinemas`, `/cinemas/:id`) | Kiến trúc sảnh rạp sang trọng | Ảnh phòng chiếu IMAX màn hình vòm, danh sách phòng và tiện ích | **Restrained:** Ảnh phóng nhẹ khi hover, danh sách suất chiếu rõ ràng | Bản đồ và danh sách phòng chiếu dễ tra cứu |
+| **S17 / S18 — Cinema Directory & Details** (`/cinemas`, `/cinemas/:id`) | Kiến trúc sảnh rạp sang trọng | Ảnh phòng chiếu IMAX màn hình vòm, danh sách phòng và tiện ích | **Restrained:** Ảnh phóng nhẹ khi hover. Ở S18, phần giới thiệu và cụm ảnh hé lộ khi cuộn | Bản đồ và danh sách phòng chiếu dễ tra cứu. Lịch chiếu và điều hướng đặt vé sẵn sàng ngay |
 | **S22A / S22B — Trailers & Gallery** | Mosaic 5 cột bất đối xứng | Ảnh tĩnh 16:9 sắc cạnh, video player tối giản viền chrome | **Expressive:** Mở rộng ảnh mượt trong không gian phẳng | Không gây sụt giảm khung hình khi lướt qua 15 ảnh lớn |
 | **S27 — Profile & Preferences** (`/profile`) | Form quản trị cá nhân sắc gọn | Các chip chọn sở thích (IMAX, Sweetbox...), thông tin CineGold VIP | **Restrained:** Phản hồi lưu tức thì | Tùy chọn lưu chuẩn xác làm dữ liệu cho Buaa AI |
 | **S30 / S31 — Authentication** (`/auth/login`) | Phân đôi màn hình: Trái ảnh, Phải form | Nửa trái: Backdrop điện ảnh tĩnh; Nửa phải: Form đăng nhập tối giản | **Minimal:** Trường nhập liệu và OTP sắc bén, bảo mật | Hỗ trợ điều hướng bàn phím hoàn hảo |

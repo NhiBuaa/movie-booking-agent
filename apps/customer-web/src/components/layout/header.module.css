@@ -3,6 +3,10 @@
   flex-shrink: 0;
 }
 
+.headerSlot .sakugaWedges {
+  z-index: 151;
+}
+
 .scrollMarker {
   position: absolute;
   inset-block-start: 0;

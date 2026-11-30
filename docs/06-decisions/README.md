@@ -44,6 +44,7 @@ Nơi lưu trữ các văn bản ghi nhận quyết định kiến trúc quan tr�
 | [ADR-0034](0034-backend-orchestrated-external-embeddings.md) | Backend điều phối embedding, Typesense nhận vector ngoài | `Accepted` | 2026-11-17 |
 | [ADR-0035](0035-search-module-in-cinema-core.md) | Module Search trong Cinema Core, BullMQ indexing nền | `Accepted` | 2026-11-17 |
 | [ADR-0036](0036-nestjs-fastify-for-cinema-core.md) | NestJS và Fastify cho Cinema Core (mã 0002 ban đầu của PR #5) | `Accepted` | 2026-11-16 |
+| [ADR-0037](0037-sakuga-vfx-for-interface-motion.md) | Sakuga VFX cho hiệu ứng giao diện | `Accepted` | 2026-11-30 |
 
 ## Phạm vi của các lựa chọn
 

@@ -37,6 +37,7 @@ export const SearchBar: React.FC = () => {
           {query && (
             <button
               type="button"
+              data-sakuga-button
               className={styles.clearBtn}
               onClick={() => setQuery('')}
               aria-label="Xóa tìm kiếm"
