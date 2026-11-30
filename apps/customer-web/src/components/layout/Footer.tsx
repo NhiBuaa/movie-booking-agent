@@ -1,4 +1,5 @@
 import React from 'react';
+import Image from 'next/image';
 import Link from 'next/link';
 import { ShieldCheck, Clock, RotateCcw, Check, Lock, Phone } from 'lucide-react';
 import type { FooterVariant } from './layout-utils';
@@ -35,7 +36,14 @@ export const Footer: React.FC<FooterProps> = ({ variant = 'full' }) => {
           <div className={styles.mainFooter}>
             {/* Col 1 */}
             <div className={`${styles.col} ${styles.brandColumn}`}>
-              <div className={styles.brandWordmark}>CINORAGENT</div>
+              <Image
+                className={styles.brandLogo}
+                src="/brand/cinoragent-logo.png"
+                width={2080}
+                height={404}
+                alt="CinoraAgent"
+                unoptimized
+              />
               <p className={styles.brandDesc}>
                 Hệ thống đặt vé xem phim thông minh tích hợp Trợ lý Trí tuệ Nhân tạo Buaa.
               </p>

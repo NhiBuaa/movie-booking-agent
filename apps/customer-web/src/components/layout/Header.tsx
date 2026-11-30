@@ -1,9 +1,10 @@
 'use client';
 
 import React, { useEffect, useRef } from 'react';
+import Image from 'next/image';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Film, Compass, Bot, Building2, Ticket, Bell, User, LogIn } from 'lucide-react';
+import { Compass, Bot, Building2, Ticket, Bell, User, LogIn } from 'lucide-react';
 import { SakugaWedges } from '../motion/SakugaWedges';
 import { startSakugaButtons } from '../motion/sakuga-button';
 import sakugaStyles from '../motion/sakuga-button.module.css';
@@ -67,7 +68,7 @@ export const Header: React.FC<HeaderProps> = ({ activeTab = 'discovery' }) => {
         >
           {/* Brand */}
           <Link href="/" className={styles.brand} aria-label="CINORAGENT — Về trang chủ" data-sakuga-button>
-            <Film size={18} color="#ffffff" className={styles.brandIcon} aria-hidden="true" />
+            <Image src="/brand/cinoragent-mark.svg" width={20} height={20} alt="" />
             <span className={styles.brandName}>CINORAGENT</span>
           </Link>
 

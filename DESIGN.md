@@ -64,8 +64,8 @@ Hướng A — **Khung chiếu chữ C** là logo chính thức của CinoraAgen
 Khung chiếu góc vát mở bên phải tạo thành chữ C. Một lát cắt đỏ Rosso Corsa `#DA291C` tạo điểm nhấn.
 Bản ngang ghép biểu tượng với chữ trắng **CINORAGENT**.
 
-Bộ tệp đã duyệt gồm [logo ngang PNG nền trong suốt](docs/04-standards/assets/cinoragent/cinoragent-logo.png),
-[biểu tượng SVG đỏ–trắng](docs/04-standards/assets/cinoragent/cinoragent-mark.svg),
+Bộ tệp đã duyệt gồm [logo ngang PNG nền trong suốt](apps/customer-web/public/brand/cinoragent-logo.png),
+[biểu tượng SVG đỏ–trắng](apps/customer-web/public/brand/cinoragent-mark.svg),
 [SVG trắng](docs/04-standards/assets/cinoragent/cinoragent-mark-white.svg) và [SVG đen](docs/04-standards/assets/cinoragent/cinoragent-mark-black.svg).
 
 - Dùng bản đỏ–trắng trên nền tối, bản trắng khi cần đơn sắc trên nền tối và bản đen trên nền sáng.
