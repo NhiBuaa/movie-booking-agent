@@ -5,6 +5,10 @@ import {
   InternalRevocationWatermarkResponseSchema,
   RevocationHistoryPrunedErrorSchema,
 } from '@platform/contracts';
+import {
+  resolveIdentityMtlsFetch,
+  type TlsCertificateBundle,
+} from '@platform/contracts/server/mtls-transport';
 import type { CinemaCoreConfig } from '../config/env.ts';
 import {
   advanceContiguousAppliedSeq,
@@ -22,10 +26,17 @@ export function createHttpRevocationInternalClient(options: {
   identityInternalBaseUrl: string;
   internalServiceKey: string;
   servicePrincipal?: string;
+  tls?: TlsCertificateBundle;
   fetchImpl?: typeof fetch;
 }): RevocationInternalClient {
   const baseUrl = options.identityInternalBaseUrl.replace(/\/+$/, '');
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const resolveFetch = () =>
+    resolveIdentityMtlsFetch({
+      identityBaseUrl: baseUrl,
+      fetchImpl: options.fetchImpl,
+      tls: options.tls,
+      servicePrefix: 'CINEMA_CORE_MTLS',
+    });
   const headers = {
     'x-internal-service-key': options.internalServiceKey,
     'x-service-principal': options.servicePrincipal ?? 'cinema-core',
@@ -33,6 +44,7 @@ export function createHttpRevocationInternalClient(options: {
 
   return {
     async fetchWatermark() {
+      const fetchImpl = resolveFetch();
       const res = await fetchImpl(`${baseUrl}/api/v1/internal/revocations/watermark`, {
         method: 'GET',
         headers,
@@ -41,6 +53,7 @@ export function createHttpRevocationInternalClient(options: {
       return { httpStatus: res.status, body };
     },
     async fetchSince(afterSeq: number, limit = 100) {
+      const fetchImpl = resolveFetch();
       const url = `${baseUrl}/api/v1/internal/revocations/since?afterSeq=${afterSeq}&limit=${limit}`;
       const res = await fetchImpl(url, { method: 'GET', headers });
       const body = await res.json().catch(() => null);

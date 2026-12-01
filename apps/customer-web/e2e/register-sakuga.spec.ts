@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
+import { withObservedSakugaWedge } from './helpers/sakuga-wedge-observer.ts';
 
 const UNIFIED_MESSAGE =
   'Yêu cầu đăng ký đã được tiếp nhận. Nếu địa chỉ email hợp lệ và chưa có tài khoản, hướng dẫn xác minh tài khoản sẽ được gửi đến hộp thư của bạn. Nếu bạn đã có tài khoản từ trước, vui lòng đăng nhập hoặc sử dụng chức năng khôi phục mật khẩu.';
@@ -33,31 +34,34 @@ test('register secondary buttons & both password eye toggles stay aligned and pl
     confirmBox!.x + confirmBox!.width - 12
   );
 
-  if (isMobile) await googleBtn.tap();
-  else await googleBtn.click();
-
-  await expect(page.getByTestId('sso-placeholder-notice')).toBeVisible();
-  await expect(wedgePath).toHaveAttribute('d', /^M/, { timeout: 1500 });
+  const googleWedge = await withObservedSakugaWedge(wedgePath, async () => {
+    if (isMobile) await googleBtn.tap();
+    else await googleBtn.click();
+    await expect(page.getByTestId('sso-placeholder-notice')).toBeVisible();
+  });
+  expect(googleWedge).toMatch(/^M/);
   await expect(wedges).toBeHidden({ timeout: 1500 });
 
-  if (isMobile) await eyeBtnPwd.tap();
-  else await eyeBtnPwd.click();
-
-  await expect(pwdInput).toHaveAttribute('type', 'text');
+  const eye1Wedge = await withObservedSakugaWedge(wedgePath, async () => {
+    if (isMobile) await eyeBtnPwd.tap();
+    else await eyeBtnPwd.click();
+    await expect(pwdInput).toHaveAttribute('type', 'text');
+  });
   const eye1Pressed = card.getByRole('button', { name: 'Ẩn mật khẩu khởi tạo' });
   await expect(eye1Pressed).toHaveAttribute('aria-pressed', 'true');
-  await expect(wedgePath).toHaveAttribute('d', /^M/, { timeout: 1500 });
+  expect(eye1Wedge).toMatch(/^M/);
   const eye1After = await eye1Pressed.boundingBox();
   expect(Math.abs(eye1After!.x - eye1Before!.x)).toBeLessThan(6);
   await expect(wedges).toBeHidden({ timeout: 1500 });
 
-  if (isMobile) await eyeBtnConfirm.tap();
-  else await eyeBtnConfirm.click();
-
-  await expect(confirmInput).toHaveAttribute('type', 'text');
+  const eye2Wedge = await withObservedSakugaWedge(wedgePath, async () => {
+    if (isMobile) await eyeBtnConfirm.tap();
+    else await eyeBtnConfirm.click();
+    await expect(confirmInput).toHaveAttribute('type', 'text');
+  });
   const eye2Pressed = card.getByRole('button', { name: 'Ẩn mật khẩu xác nhận' });
   await expect(eye2Pressed).toHaveAttribute('aria-pressed', 'true');
-  await expect(wedgePath).toHaveAttribute('d', /^M/, { timeout: 1500 });
+  expect(eye2Wedge).toMatch(/^M/);
   const eye2After = await eye2Pressed.boundingBox();
   expect(Math.abs(eye2After!.x - eye2Before!.x)).toBeLessThan(6);
   await expect(wedges).toBeHidden({ timeout: 1500 });

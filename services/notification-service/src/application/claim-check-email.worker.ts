@@ -9,6 +9,10 @@ import {
   SecurityEmailDispatchRequestedEventSchema,
   type ClaimCheckSenderIdentity,
 } from '@platform/contracts';
+import {
+  resolveIdentityMtlsFetch,
+  type TlsCertificateBundle,
+} from '@platform/contracts/server/mtls-transport';
 import type { NotificationEnvConfig } from '../config/env.ts';
 import { runInPgTransaction } from '../infrastructure/db/pg-tx.ts';
 import {
@@ -33,12 +37,20 @@ export function createHttpClaimCheckFetchClient(options: {
   identityInternalBaseUrl: string;
   internalServiceKey: string;
   servicePrincipal?: string;
+  tls?: TlsCertificateBundle;
   fetchImpl?: typeof fetch;
 }): ClaimCheckFetchClient {
   const baseUrl = options.identityInternalBaseUrl.replace(/\/+$/, '');
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const resolveFetch = () =>
+    resolveIdentityMtlsFetch({
+      identityBaseUrl: baseUrl,
+      fetchImpl: options.fetchImpl,
+      tls: options.tls,
+      servicePrefix: 'NOTIFICATION_MTLS',
+    });
   return {
     async fetchPayload(claimId: string) {
+      const fetchImpl = resolveFetch();
       const response = await fetchImpl(`${baseUrl}/api/v1/internal/claim-check/${encodeURIComponent(claimId)}`, {
         method: 'GET',
         headers: {

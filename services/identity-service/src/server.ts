@@ -1,4 +1,5 @@
 import http, { type IncomingMessage, type RequestListener, type ServerResponse } from 'node:http';
+import https from 'node:https';
 import { pathToFileURL } from 'node:url';
 import { AuthErrorCode, InternalRevocationSinceQuerySchema } from '@platform/contracts';
 import { loadIdentityConfig, type IdentityConfig } from './config.ts';
@@ -7,15 +8,17 @@ import {
   checkOriginAndCsrf,
   createRedactedLogger,
   extractClientIp,
+  isAuthorizedMtlsPeer,
   mapCsrfRejectionToStatus,
   matchAllowedRoute,
   PayloadTooLargeError,
   readBoundedBody,
-  resolveRegistrationClientIp,
+  resolveForwardedClientIp,
   writeAuthErrorResponse,
   type AllowedRouteId,
   type AuthLogSink,
 } from './http-boundary.ts';
+import type { IdentityRecoveryConfig } from './recovery-config.ts';
 
 export interface IdentityRouteContext {
   request: Request;
@@ -52,6 +55,7 @@ export interface IdentityServerHandlers {
 
 export interface CreateIdentityListenerOptions {
   config: IdentityConfig;
+  recoveryConfig?: IdentityRecoveryConfig;
   handlers?: IdentityServerHandlers;
   logSink?: AuthLogSink;
 }
@@ -92,7 +96,7 @@ async function sendWebResponse(
 }
 
 export function createIdentityRequestListener(options: CreateIdentityListenerOptions): RequestListener {
-  const { config, handlers = {}, logSink } = options;
+  const { config, recoveryConfig, handlers = {}, logSink } = options;
   const logger = createRedactedLogger(logSink);
 
   return async (req: IncomingMessage, res: ServerResponse) => {
@@ -137,6 +141,25 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
       res.statusCode = 200;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.end(JSON.stringify({ status: 'ok' }));
+      return;
+    }
+
+    const isRecoveryOrInternalRoute =
+      routeId.startsWith('pwd_recovery_') || routeId.startsWith('internal_');
+
+    if (
+      config.requireMtls &&
+      !isRecoveryOrInternalRoute &&
+      !isAuthorizedMtlsPeer(req, ['web-bff', 'mobile-gateway'])
+    ) {
+      logger.record({
+        component: 'http-boundary',
+        step: 'mtls_peer_auth',
+        durationMs: performance.now() - startedAt,
+        code: 'UNAUTHORIZED_INTERNAL_CALL',
+        outcome: 'rejected',
+      });
+      writeAuthErrorResponse(res, 401, AuthErrorCode.UNAUTHENTICATED, 'Valid mTLS client certificate is required.');
       return;
     }
 
@@ -250,8 +273,15 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
     }
 
     let resolvedClientIp = extractClientIp(req, config);
-    if (routeId === 'register_v1') {
-      const ipResolution = resolveRegistrationClientIp(req, config);
+    if (
+      routeId === 'register_v1' ||
+      routeId === 'sign_in_identifier' ||
+      routeId === 'sign_in_email' ||
+      routeId === 'get_session' ||
+      routeId === 'session_touch' ||
+      routeId === 'logout_current'
+    ) {
+      const ipResolution = resolveForwardedClientIp(req, config, process.env, recoveryConfig);
       if (!ipResolution.ok) {
         logger.record({
           component: 'http-boundary',
@@ -309,14 +339,28 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
   };
 }
 
-export function createIdentityHttpServer(options: CreateIdentityListenerOptions): http.Server {
-  return http.createServer(createIdentityRequestListener(options));
+export function createIdentityHttpServer(options: CreateIdentityListenerOptions): http.Server | https.Server {
+  const listener = createIdentityRequestListener(options);
+  if (options.config.tls) {
+    return https.createServer(
+      {
+        cert: options.config.tls.cert,
+        key: options.config.tls.key,
+        ca: options.config.tls.ca,
+        requestCert: true,
+        rejectUnauthorized: false,
+        minVersion: 'TLSv1.2',
+      },
+      listener
+    );
+  }
+  return http.createServer(listener);
 }
 
 export async function startIdentityServer(
   env: NodeJS.ProcessEnv = process.env,
   handlers: IdentityServerHandlers = {}
-): Promise<http.Server> {
+): Promise<http.Server | https.Server> {
   const config = loadIdentityConfig(env);
   const server = createIdentityHttpServer({ config, handlers });
   await new Promise<void>((resolve) => {

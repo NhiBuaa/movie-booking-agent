@@ -4,6 +4,7 @@ import {
   EDGE_PROXY_SIGNATURE_HEADER,
   EDGE_PROXY_TIMESTAMP_HEADER,
   EDGE_PROXY_VERIFIED_CLIENT_IP_HEADER,
+  normalizeCanonicalIpLiteral,
   PUBLIC_RECOVERY_ERROR_MESSAGES,
   validateEdgeProxyProofMetadata,
 } from '@platform/contracts';
@@ -155,5 +156,104 @@ export function verifyRecoveryBffEdgeProof(
     internalServiceKey: config.internalServiceKey,
     identityBaseUrl: config.identityBaseUrl,
     requestId,
+  };
+}
+
+export type AuthBffClientForwardingResult =
+  | {
+      ok: true;
+      mode: 'edge_verified' | 'direct_non_edge';
+      clientIp: string | null;
+      internalServiceKey?: string;
+    }
+  | {
+      ok: false;
+      status: 503;
+      code: 'SERVICE_UNAVAILABLE';
+      message: string;
+    };
+
+function hasAnyEdgeProofHeader(headers: Headers): boolean {
+  return (
+    headers.has(EDGE_PROXY_VERIFIED_CLIENT_IP_HEADER) ||
+    headers.has(EDGE_PROXY_TIMESTAMP_HEADER) ||
+    headers.has(EDGE_PROXY_SIGNATURE_HEADER)
+  );
+}
+
+function extractDirectNonEdgeClientIp(request: Request): string | null {
+  const realIp = normalizeCanonicalIpLiteral(request.headers.get('x-real-ip') ?? '');
+  if (realIp) return realIp;
+
+  const xff = request.headers.get('x-forwarded-for');
+  if (xff) {
+    const firstHop = (xff.split(',')[0] ?? '').trim();
+    const canonical = normalizeCanonicalIpLiteral(firstHop);
+    if (canonical) return canonical;
+  }
+
+  return null;
+}
+
+/**
+ * Resolves the authoritative client IP and internal service key for A-01 / A-03 BFF routes.
+ * - Whenever EDGE_SIGNER_REQUIRED is active (always in NODE_ENV=production) OR any signed Edge header
+ *   is present, strictly enforces full HMAC Edge proof verification and fails closed 503 on error.
+ * - Never falls back to spoofable X-Forwarded-For / X-Real-IP when Edge verification fails or is required.
+ */
+export function resolveAuthBffClientForwarding(
+  request: Request,
+  options: { internalServiceKey?: string; identityBaseUrl?: string } = {},
+  env: Record<string, string | undefined> = process.env,
+  nowUtcSeconds = Math.floor(Date.now() / 1000)
+): AuthBffClientForwardingResult {
+  const nodeEnv = env.NODE_ENV ?? 'development';
+  const rawRequired = env.EDGE_SIGNER_REQUIRED?.trim();
+  if (nodeEnv === 'production' && (rawRequired === 'false' || rawRequired === '0')) {
+    return {
+      ok: false,
+      status: 503,
+      code: 'SERVICE_UNAVAILABLE',
+      message: PUBLIC_RECOVERY_ERROR_MESSAGES.SERVICE_UNAVAILABLE,
+    };
+  }
+  const edgeSignerRequired =
+    rawRequired !== undefined ? rawRequired === 'true' || rawRequired === '1' : nodeEnv === 'production';
+
+  const effectiveKey = (
+    options.internalServiceKey ??
+    env.WEB_BFF_INTERNAL_SERVICE_KEY ??
+    env.INTERNAL_SERVICE_KEY ??
+    ''
+  ).trim();
+
+  if (edgeSignerRequired || hasAnyEdgeProofHeader(request.headers)) {
+    const mergedEnv: Record<string, string | undefined> = {
+      ...env,
+      ...(effectiveKey ? { WEB_BFF_INTERNAL_SERVICE_KEY: effectiveKey } : {}),
+      ...(options.identityBaseUrl ? { IDENTITY_INTERNAL_BASE_URL: options.identityBaseUrl } : {}),
+    };
+    const verified = verifyRecoveryBffEdgeProof(request, mergedEnv, nowUtcSeconds);
+    if (!verified.ok) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'SERVICE_UNAVAILABLE',
+        message: PUBLIC_RECOVERY_ERROR_MESSAGES.SERVICE_UNAVAILABLE,
+      };
+    }
+    return {
+      ok: true,
+      mode: 'edge_verified',
+      clientIp: verified.canonicalClientIp,
+      internalServiceKey: effectiveKey || verified.internalServiceKey,
+    };
+  }
+
+  return {
+    ok: true,
+    mode: 'direct_non_edge',
+    clientIp: extractDirectNonEdgeClientIp(request),
+    ...(effectiveKey ? { internalServiceKey: effectiveKey } : {}),
   };
 }

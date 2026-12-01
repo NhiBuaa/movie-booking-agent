@@ -5,10 +5,28 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   plugins: [react()],
   resolve: {
-    alias: {
-      '@': fileURLToPath(new URL('./src', import.meta.url)),
-      '@platform/contracts': fileURLToPath(new URL('../../packages/contracts/src/index.ts', import.meta.url)),
-    },
+    alias: [
+      {
+        find: '@',
+        replacement: fileURLToPath(new URL('./src', import.meta.url)),
+      },
+      {
+        find: /^@platform\/contracts\/server\/mtls-transport$/,
+        replacement: fileURLToPath(
+          new URL('../../packages/contracts/src/server/mtls-transport.ts', import.meta.url)
+        ),
+      },
+      {
+        find: /^@platform\/contracts\/server\/local-mtls-pki$/,
+        replacement: fileURLToPath(
+          new URL('../../packages/contracts/src/server/local-mtls-pki.ts', import.meta.url)
+        ),
+      },
+      {
+        find: /^@platform\/contracts$/,
+        replacement: fileURLToPath(new URL('../../packages/contracts/src/index.ts', import.meta.url)),
+      },
+    ],
   },
   test: {
     environment: 'jsdom',

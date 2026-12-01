@@ -98,7 +98,19 @@ test('auth tab switcher stays mounted across /auth/login and /auth/register whil
   const loginTab = nav.getByRole('link', { name: 'Đăng nhập' });
 
   await nav.evaluate((node) => {
-    (node as HTMLElement & { __sakugaPersistentNav?: boolean }).__sakugaPersistentNav = true;
+    const el = node as HTMLElement & {
+      __sakugaPersistentNav?: boolean;
+      __sakugaSawPlaying?: boolean;
+    };
+    el.__sakugaPersistentNav = true;
+    el.__sakugaSawPlaying = false;
+    const obs = new MutationObserver(() => {
+      if (el.hasAttribute('data-sakuga-playing')) {
+        el.__sakugaSawPlaying = true;
+      }
+    });
+    obs.observe(el, { attributes: true, attributeFilter: ['data-sakuga-playing'] });
+    (el as HTMLElement & { __sakugaObserver?: MutationObserver }).__sakugaObserver = obs;
   });
 
   if (isMobile) await registerTab.tap();
@@ -111,9 +123,22 @@ test('auth tab switcher stays mounted across /auth/login and /auth/register whil
       (node) => (node as HTMLElement & { __sakugaPersistentNav?: boolean }).__sakugaPersistentNav === true,
     ),
   ).toBe(true);
-  await expect(nav).toHaveAttribute('data-sakuga-playing', '');
+  await expect
+    .poll(() =>
+      nav.evaluate(
+        (node) =>
+          (node as HTMLElement & { __sakugaSawPlaying?: boolean }).__sakugaSawPlaying === true ||
+          node.hasAttribute('data-sakuga-playing'),
+      ),
+    )
+    .toBe(true);
   await expect(nav).not.toHaveAttribute('data-sakuga-playing', { timeout: 2500 });
   await expect(page.getByTestId('subnav-back-btn')).toContainText('Quay lại Đăng nhập');
+
+  await nav.evaluate((node) => {
+    const el = node as HTMLElement & { __sakugaSawPlaying?: boolean };
+    el.__sakugaSawPlaying = false;
+  });
 
   if (isMobile) await loginTab.tap();
   else await loginTab.click();
@@ -125,8 +150,19 @@ test('auth tab switcher stays mounted across /auth/login and /auth/register whil
       (node) => (node as HTMLElement & { __sakugaPersistentNav?: boolean }).__sakugaPersistentNav === true,
     ),
   ).toBe(true);
-  await expect(nav).toHaveAttribute('data-sakuga-playing', '');
+  await expect
+    .poll(() =>
+      nav.evaluate(
+        (node) =>
+          (node as HTMLElement & { __sakugaSawPlaying?: boolean }).__sakugaSawPlaying === true ||
+          node.hasAttribute('data-sakuga-playing'),
+      ),
+    )
+    .toBe(true);
   await expect(nav).not.toHaveAttribute('data-sakuga-playing', { timeout: 2500 });
+  await nav.evaluate((node) => {
+    (node as HTMLElement & { __sakugaObserver?: MutationObserver }).__sakugaObserver?.disconnect();
+  });
 });
 
 test('login page binds Sakuga Input & Primary CTA, keeps exit links plain, zero overflow, and passes WCAG axe audit', async ({

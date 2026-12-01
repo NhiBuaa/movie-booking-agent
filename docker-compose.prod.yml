@@ -59,7 +59,7 @@ services:
       IDENTITY_TEST_MODE: "false"
       IDENTITY_BIND_HOST: "0.0.0.0"
       IDENTITY_PORT: "4010"
-      IDENTITY_TRUST_PROXY: "true"
+      IDENTITY_TRUST_PROXY: "false"
       IDENTITY_BASE_URL: ${IDENTITY_BASE_URL:?Set https:// IDENTITY_BASE_URL in .env.prod}
       IDENTITY_DATABASE_URL: postgresql://${POSTGRES_USER:-cinema_identity}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.prod}@postgres:5432/${POSTGRES_DB:-cinema_identity}
       IDENTITY_REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env.prod}@redis:6379/0
@@ -76,10 +76,21 @@ services:
       IDENTITY_GRANT_HMAC_KEY: ${IDENTITY_GRANT_HMAC_KEY:?Set IDENTITY_GRANT_HMAC_KEY in .env.prod}
       EDGE_PROXY_HMAC_SECRET: ${EDGE_PROXY_HMAC_SECRET:?Set EDGE_PROXY_HMAC_SECRET in .env.prod}
       INTERNAL_SERVICE_KEYS: ${INTERNAL_SERVICE_KEYS:?Set INTERNAL_SERVICE_KEYS in .env.prod}
-      INTERNAL_NETWORK_CIDRS: ${INTERNAL_NETWORK_CIDRS:-172.16.0.0/12,10.0.0.0/8,192.168.0.0/16}
+      INTERNAL_NETWORK_CIDRS: ${INTERNAL_NETWORK_CIDRS:-172.29.30.0/24}
       IDENTITY_REQUIRE_MTLS: ${IDENTITY_REQUIRE_MTLS:-true}
+      IDENTITY_TLS_CERT_FILE: ${IDENTITY_TLS_CERT_FILE:-/run/secrets/identity-mtls/identity-service.crt}
+      IDENTITY_TLS_KEY_FILE: ${IDENTITY_TLS_KEY_FILE:-/run/secrets/identity-mtls/identity-service.key}
+      IDENTITY_TLS_CA_FILE: ${IDENTITY_TLS_CA_FILE:-/run/secrets/identity-mtls/ca.crt}
       CORE_ASSERTION_SIGNING_SECRET: ${CORE_ASSERTION_SIGNING_SECRET:?Set CORE_ASSERTION_SIGNING_SECRET in .env.prod}
       ARGON2_PARALLELISM: ${ARGON2_PARALLELISM:-4}
+    volumes:
+      - ${IDENTITY_MTLS_CERTS_DIR:-./infra/certs/prod}:/run/secrets/identity-mtls:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "const fs=require('node:fs'),https=require('node:https'); const ca=fs.readFileSync(process.env.IDENTITY_TLS_CA_FILE); const req=https.request({host:'127.0.0.1',port:Number(process.env.IDENTITY_PORT||4010),path:'/health',ca,rejectUnauthorized:true},(r)=>process.exit(r.statusCode===200?0:1)); req.on('error',()=>process.exit(1)); req.end();"]
+      interval: 10s
+      timeout: 3s
+      start_period: 15s
+      retries: 5
     networks:
       - internal
     depends_on:
@@ -101,8 +112,12 @@ services:
       PORT: "3000"
       HOSTNAME: "0.0.0.0"
       NEXT_TELEMETRY_DISABLED: "1"
-      IDENTITY_SERVICE_URL: http://identity-service:4010
-      IDENTITY_INTERNAL_BASE_URL: http://identity-service:4010
+      IDENTITY_SERVICE_URL: ${IDENTITY_SERVICE_URL:-https://identity-service:4010}
+      IDENTITY_INTERNAL_BASE_URL: ${IDENTITY_INTERNAL_BASE_URL:-https://identity-service:4010}
+      IDENTITY_MTLS_REQUIRED: ${IDENTITY_MTLS_REQUIRED:-true}
+      IDENTITY_MTLS_CERT_FILE: ${WEB_BFF_MTLS_CERT_FILE:-/run/secrets/identity-mtls/web-bff.crt}
+      IDENTITY_MTLS_KEY_FILE: ${WEB_BFF_MTLS_KEY_FILE:-/run/secrets/identity-mtls/web-bff.key}
+      IDENTITY_MTLS_CA_FILE: ${IDENTITY_TLS_CA_FILE:-/run/secrets/identity-mtls/ca.crt}
       WEB_ALLOWED_ORIGINS: ${WEB_ALLOWED_ORIGINS:?Set https:// WEB_ALLOWED_ORIGINS in .env.prod}
       IDENTITY_TRUSTED_WEB_ORIGINS: ${IDENTITY_TRUSTED_WEB_ORIGINS:?Set https:// IDENTITY_TRUSTED_WEB_ORIGINS in .env.prod}
       INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:-}
@@ -111,7 +126,10 @@ services:
       EDGE_SIGNER_REQUIRED: "true"
       CINEMA_CORE_WEBHOOK_SECRET: ${CINEMA_CORE_WEBHOOK_SECRET:?Set CINEMA_CORE_WEBHOOK_SECRET in .env.prod}
       CINEMA_CORE_TICKET_SECRET: ${CINEMA_CORE_TICKET_SECRET:?Set CINEMA_CORE_TICKET_SECRET in .env.prod}
+    volumes:
+      - ${IDENTITY_MTLS_CERTS_DIR:-./infra/certs/prod}:/run/secrets/identity-mtls:ro
     networks:
+      - bff_edge
       - internal
     depends_on:
       identity-service:
@@ -129,10 +147,12 @@ services:
       EDGE_SIGNER_BIND_HOST: "0.0.0.0"
       EDGE_SIGNER_UPSTREAM_URL: http://customer-web:3000
       EDGE_SIGNER_TRUST_CADDY_HEADER: "true"
-      EDGE_SIGNER_ALLOWED_PEER_CIDRS: ${EDGE_SIGNER_ALLOWED_PEER_CIDRS:-172.16.0.0/12,10.0.0.0/8,192.168.0.0/16}
+      EDGE_SIGNER_ALLOWED_PEER_CIDRS: ${EDGE_SIGNER_ALLOWED_PEER_CIDRS:-172.29.10.2/32}
       EDGE_PROXY_HMAC_SECRET: ${EDGE_PROXY_HMAC_SECRET:?Set EDGE_PROXY_HMAC_SECRET in .env.prod}
     networks:
-      - internal
+      edge_ingress:
+        ipv4_address: ${EDGE_SIGNER_INGRESS_IP:-172.29.10.3}
+      bff_edge:
     depends_on:
       customer-web:
         condition: service_healthy
@@ -152,14 +172,34 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     networks:
-      - internal
+      edge_public:
+      edge_ingress:
+        ipv4_address: ${CADDY_INGRESS_IP:-172.29.10.2}
     depends_on:
       edge-signer:
         condition: service_healthy
 
 networks:
+  edge_public:
+    driver: bridge
+  edge_ingress:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: ${EDGE_INGRESS_SUBNET:-172.29.10.0/29}
+  bff_edge:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: ${BFF_EDGE_SUBNET:-172.29.20.0/29}
   internal:
     driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: ${INTERNAL_BACKEND_SUBNET:-172.29.30.0/24}
 
 volumes:
   prd_pg_data:

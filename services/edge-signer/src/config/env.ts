@@ -57,6 +57,44 @@ function parseAllowedPeerCidrs(rawEntries: string[]): net.BlockList {
   return blockList;
 }
 
+function assertNarrowProductionPeerCidrs(rawEntries: string[]): void {
+  const parsed = rawEntries.map((entry) => {
+    const slashIndex = entry.indexOf('/');
+    if (slashIndex === -1) {
+      return { net: normalizeCanonicalIpLiteral(entry), prefix: entry.includes(':') ? 128 : 32 };
+    }
+    return {
+      net: normalizeCanonicalIpLiteral(entry.slice(0, slashIndex)),
+      prefix: Number.parseInt(entry.slice(slashIndex + 1), 10),
+    };
+  });
+
+  const broadPrivateBlocks = new Set(['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16']);
+  const matchedBroad = parsed.filter(
+    (item) => item.net !== null && broadPrivateBlocks.has(`${item.net}/${item.prefix}`)
+  );
+  if (matchedBroad.length >= 2) {
+    throw new Error(
+      'EDGE_SIGNER_ALLOWED_PEER_CIDRS in production must scope to authorized ingress peers rather than multiple broad RFC1918 ranges.'
+    );
+  }
+
+  for (const item of parsed) {
+    if (!item.net) continue;
+    const isV4 = !item.net.includes(':');
+    if (isV4 && item.prefix < 12) {
+      throw new Error(
+        `EDGE_SIGNER_ALLOWED_PEER_CIDRS IPv4 CIDR "${item.net}/${item.prefix}" is too broad for production ingress trust.`
+      );
+    }
+    if (!isV4 && item.prefix < 32) {
+      throw new Error(
+        `EDGE_SIGNER_ALLOWED_PEER_CIDRS IPv6 CIDR "${item.net}/${item.prefix}" is too broad for production ingress trust.`
+      );
+    }
+  }
+}
+
 export function isEdgeSignerPeerAllowed(
   rawPeerIp: string | undefined,
   blockList: net.BlockList
@@ -96,6 +134,9 @@ export function loadEdgeSignerConfig(
   }
 
   const allowedPeerBlockList = parseAllowedPeerCidrs(allowedPeerCidrs);
+  if (parsed.NODE_ENV === 'production' && trustCaddyHeader) {
+    assertNarrowProductionPeerCidrs(allowedPeerCidrs);
+  }
 
   return {
     nodeEnv: parsed.NODE_ENV,

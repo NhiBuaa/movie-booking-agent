@@ -1,4 +1,5 @@
 import type http from 'node:http';
+import type https from 'node:https';
 import { pathToFileURL } from 'node:url';
 import Redis from 'ioredis';
 import type pg from 'pg';
@@ -32,7 +33,7 @@ export interface StartedIdentityRuntime {
   recoveryConfig?: IdentityRecoveryConfig;
   pool: pg.Pool;
   redis: Redis;
-  server: http.Server;
+  server: http.Server | https.Server;
   baseUrl: string;
   intakeProcessor?: IdentityIntakeProcessor;
   heartbeatWorker?: IdentityOutboxHeartbeatWorker;
@@ -169,6 +170,7 @@ export async function startConfiguredIdentityRuntime(
 
   const server = createIdentityHttpServer({
     config,
+    recoveryConfig,
     handlers: {
       ...authService.handlers,
       ...extraHandlers,
@@ -185,13 +187,15 @@ export async function startConfiguredIdentityRuntime(
     throw new Error('Identity server did not bind to an expected TCP port.');
   }
 
+  const protocol = config.tls ? 'https' : 'http';
+
   return {
     config,
     recoveryConfig,
     pool,
     redis,
     server,
-    baseUrl: config.bindHost === '0.0.0.0' ? `http://127.0.0.1:${addr.port}` : `http://${config.bindHost}:${addr.port}`,
+    baseUrl: config.bindHost === '0.0.0.0' ? `${protocol}://127.0.0.1:${addr.port}` : `${protocol}://${config.bindHost}:${addr.port}`,
     intakeProcessor,
     heartbeatWorker,
     claimCheckCleanupWorker,

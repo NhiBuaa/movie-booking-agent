@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { withObservedSakugaWedge } from './helpers/sakuga-wedge-observer.ts';
 
 const OTP_CODE = '012345';
 const GRANT_TOKEN = 'rgt_e2e_sakuga_grant_token_001';
@@ -79,11 +80,12 @@ test.describe('S31 — Forgot Password Sakuga Motion Alignment', () => {
     await expect(main.locator('[data-sakuga-button]')).toHaveCount(1);
 
     // Clicking/tapping returns to Step 1 immediately while wizard-level wedges continue playing
-    if (isMobile) await changeEmailBtn.tap();
-    else await changeEmailBtn.click();
-
-    await expect(page.getByTestId('recovery-email-input')).toBeVisible();
-    await expect(wedgePath).toHaveAttribute('d', /^M/, { timeout: 1500 });
+    const changeEmailWedge = await withObservedSakugaWedge(wedgePath, async () => {
+      if (isMobile) await changeEmailBtn.tap();
+      else await changeEmailBtn.click();
+      await expect(page.getByTestId('recovery-email-input')).toBeVisible();
+    });
+    expect(changeEmailWedge).toMatch(/^M/);
     await expect(wedges).toBeHidden({ timeout: 1500 });
 
     // Re-enter Step 2 to test keyboard Enter + reduced motion
@@ -167,12 +169,13 @@ test.describe('S31 — Forgot Password Sakuga Motion Alignment', () => {
     await expect(resendBtn).toHaveAttribute('data-sakuga-button', '');
     await expect(main.locator('[data-sakuga-button]')).toHaveCount(2);
 
-    if (isMobile) await resendBtn.tap();
-    else await resendBtn.click();
-
-    expect(resendCalls).toBe(1);
-    await expect(page.getByTestId('recovery-resend-cooldown')).toBeVisible();
-    await expect(wedgePath).toHaveAttribute('d', /^M/, { timeout: 1500 });
+    const resendWedge = await withObservedSakugaWedge(wedgePath, async () => {
+      if (isMobile) await resendBtn.tap();
+      else await resendBtn.click();
+      expect(resendCalls).toBe(1);
+      await expect(page.getByTestId('recovery-resend-cooldown')).toBeVisible();
+    });
+    expect(resendWedge).toMatch(/^M/);
     await expect(wedges).toBeHidden({ timeout: 2500 });
   });
 
@@ -239,14 +242,18 @@ test.describe('S31 — Forgot Password Sakuga Motion Alignment', () => {
     await expect(eyeConfirm).toHaveAttribute('data-sakuga-button', '');
 
     if (isMobile) {
-      await eyeNew.tap();
-      await expect(page.getByTestId('recovery-new-password-input')).toHaveAttribute('type', 'text');
-      await expect(wedgePath).toHaveAttribute('d', /^M/, { timeout: 1500 });
+      const wedgeNew = await withObservedSakugaWedge(wedgePath, async () => {
+        await eyeNew.tap();
+        await expect(page.getByTestId('recovery-new-password-input')).toHaveAttribute('type', 'text');
+      });
+      expect(wedgeNew).toMatch(/^M/);
       await expect(wedges).toBeHidden({ timeout: 1500 });
 
-      await eyeConfirm.tap();
-      await expect(page.getByTestId('recovery-confirm-password-input')).toHaveAttribute('type', 'text');
-      await expect(wedgePath).toHaveAttribute('d', /^M/, { timeout: 1500 });
+      const wedgeConfirm = await withObservedSakugaWedge(wedgePath, async () => {
+        await eyeConfirm.tap();
+        await expect(page.getByTestId('recovery-confirm-password-input')).toHaveAttribute('type', 'text');
+      });
+      expect(wedgeConfirm).toMatch(/^M/);
       await expect(wedges).toBeHidden({ timeout: 1500 });
     } else {
       // Hold pointer down briefly to verify sakugaStyles.scope actually applies transform scale + will-change
@@ -259,10 +266,11 @@ test.describe('S31 — Forgot Password Sakuga Motion Alignment', () => {
       await expect
         .poll(() => eyeNew.evaluate((el) => getComputedStyle(el).transform))
         .not.toBe('none');
-      await page.mouse.up();
-
-      await expect(page.getByTestId('recovery-new-password-input')).toHaveAttribute('type', 'text');
-      await expect(wedgePath).toHaveAttribute('d', /^M/, { timeout: 1500 });
+      const wedgeEye = await withObservedSakugaWedge(wedgePath, async () => {
+        await page.mouse.up();
+        await expect(page.getByTestId('recovery-new-password-input')).toHaveAttribute('type', 'text');
+      });
+      expect(wedgeEye).toMatch(/^M/);
       await expect(wedges).toBeHidden({ timeout: 1500 });
     }
 

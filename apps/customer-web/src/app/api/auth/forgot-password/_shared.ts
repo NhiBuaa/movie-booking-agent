@@ -8,9 +8,13 @@ import {
   AUTH_BODY_CAP_BYTES,
   checkWebCsrf,
   resolveStrictWebOrigins,
-} from '@/server/identity-client';
-import { verifyRecoveryBffEdgeProof } from '@/server/recovery-bff-guard';
-import { emitSafeBffDiagnostic } from '@/server/telemetry-sanitizer';
+} from '../../../../server/identity-client.ts';
+import {
+  resolveIdentityTransportFetch,
+  type IdentityClientTlsCredentials,
+} from '../../../../server/identity-mtls-fetch.ts';
+import { verifyRecoveryBffEdgeProof } from '../../../../server/recovery-bff-guard.ts';
+import { emitSafeBffDiagnostic } from '../../../../server/telemetry-sanitizer.ts';
 
 const ALLOWED_FETCH_METADATA_SITES = new Set(['same-origin', 'same-site', 'none']);
 
@@ -71,9 +75,9 @@ export async function forwardRecoveryBffRequest(params: {
   env?: Record<string, string | undefined>;
   trustedWebOrigins?: string[];
   fetchImpl?: typeof fetch;
+  tls?: IdentityClientTlsCredentials;
 }): Promise<NextResponse> {
   const runtimeEnv = params.env ?? process.env;
-  const fetchImpl = params.fetchImpl ?? fetch;
 
   const edge = verifyRecoveryBffEdgeProof(params.request, runtimeEnv);
   if (!edge.ok) {
@@ -217,6 +221,28 @@ export async function forwardRecoveryBffRequest(params: {
     if (cookieHdr) upstreamHeaders.cookie = cookieHdr;
     const authHdr = params.request.headers.get('authorization');
     if (authHdr) upstreamHeaders.authorization = authHdr;
+  }
+
+  let fetchImpl: typeof fetch;
+  try {
+    fetchImpl = resolveIdentityTransportFetch({
+      identityBaseUrl: edge.identityBaseUrl,
+      fetchImpl: params.fetchImpl,
+      tls: params.tls,
+      env: runtimeEnv,
+    });
+  } catch (err) {
+    emitSafeBffDiagnostic('error', `bff_mtls_transport_invalid:${params.identityPath}`, {
+      error: err instanceof Error ? err.message : 'mtls_config_error',
+    });
+    return NextResponse.json(
+      {
+        success: false,
+        code: 'SERVICE_UNAVAILABLE',
+        message: PUBLIC_RECOVERY_ERROR_MESSAGES.SERVICE_UNAVAILABLE,
+      },
+      { status: 503, headers: buildNoStoreBffHeaders() }
+    );
   }
 
   let upstreamRes: Response;

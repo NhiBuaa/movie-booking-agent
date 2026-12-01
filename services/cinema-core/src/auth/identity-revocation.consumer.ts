@@ -4,6 +4,10 @@ import {
   IdentityRevocationStreamEventSchema,
   RevocationStreamHeartbeatEventSchema,
 } from '@platform/contracts';
+import {
+  resolveIdentityMtlsFetch,
+  type TlsCertificateBundle,
+} from '@platform/contracts/server/mtls-transport';
 import type { CinemaCoreConfig } from '../config/env.ts';
 import { acquireUserRevocationAdvisoryLock } from './advisory-lock.ts';
 
@@ -44,13 +48,19 @@ export function createHttpRevocationAckClient(options: {
   identityInternalBaseUrl: string;
   internalServiceKey: string;
   servicePrincipal?: string;
+  tls?: TlsCertificateBundle;
   fetchImpl?: typeof fetch;
 }): AckClient {
   const baseUrl = options.identityInternalBaseUrl.replace(/\/+$/, '');
-  const fetchImpl = options.fetchImpl ?? fetch;
   return {
     async sendAck(consumerId: string, ackedContiguousSeq: number) {
       try {
+        const fetchImpl = resolveIdentityMtlsFetch({
+          identityBaseUrl: baseUrl,
+          fetchImpl: options.fetchImpl,
+          tls: options.tls,
+          servicePrefix: 'CINEMA_CORE_MTLS',
+        });
         const res = await fetchImpl(`${baseUrl}/api/v1/internal/revocations/ack`, {
           method: 'POST',
           headers: {

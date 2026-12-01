@@ -65,10 +65,14 @@ async function waitForHttpReady(url: string, timeoutMs = 20_000): Promise<void> 
 
 export async function startRealAuthE2EStack(): Promise<RealE2EStack> {
   const nextPort = await allocateFreePort();
-  const webBaseUrl = `http://127.0.0.1:${nextPort}`;
+  const edgePort = await allocateFreePort();
+  const webBaseUrl = `http://127.0.0.1:${edgePort}`;
+  const e2eEdgeSecret = 'e2e_test_edge_proxy_hmac_secret_32_characters_ok';
+  const e2eInternalKey = 'e2e_test_web_bff_internal_service_key_32_chars_ok';
 
   const tsxCli = path.join(REPO_ROOT, 'node_modules/tsx/dist/cli.mjs');
   const nextCli = require.resolve('next/dist/bin/next');
+  const edgeSignerScript = path.join(REPO_ROOT, 'services/edge-signer/src/proxy-server.ts');
   const runnerScript = path.join(
     REPO_ROOT,
     'services/identity-service/tests/helpers/e2e-identity-runner.ts'
@@ -79,6 +83,7 @@ export async function startRealAuthE2EStack(): Promise<RealE2EStack> {
     env: {
       ...process.env,
       E2E_WEB_ORIGIN: webBaseUrl,
+      INTERNAL_SERVICE_KEY: e2eInternalKey,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -123,6 +128,10 @@ export async function startRealAuthE2EStack(): Promise<RealE2EStack> {
         IDENTITY_SERVICE_URL: readyInfo.identityBaseUrl,
         WEB_ALLOWED_ORIGINS: webBaseUrl,
         IDENTITY_TRUSTED_WEB_ORIGINS: webBaseUrl,
+        EDGE_SIGNER_REQUIRED: 'true',
+        EDGE_PROXY_HMAC_SECRET: e2eEdgeSecret,
+        WEB_BFF_INTERNAL_SERVICE_KEY: e2eInternalKey,
+        INTERNAL_SERVICE_KEY: e2eInternalKey,
         CINEMA_CORE_WEBHOOK_SECRET: 'e2e_test_webhook_secret_min_32_characters',
         CINEMA_CORE_TICKET_SECRET: 'e2e_test_ticket_secret_min_32_characters',
       },
@@ -131,8 +140,31 @@ export async function startRealAuthE2EStack(): Promise<RealE2EStack> {
   );
 
   try {
-    await waitForHttpReady(`${webBaseUrl}/api/movies`, 25_000);
+    await waitForHttpReady(`http://127.0.0.1:${nextPort}/api/movies`, 25_000);
   } catch (err) {
+    nextProc.kill('SIGKILL');
+    await fetch(`${readyInfo.controlUrl}/shutdown`, { method: 'POST' }).catch(() => undefined);
+    throw err;
+  }
+
+  const edgeProc: ChildProcess = spawn(process.execPath, [edgeSignerScript], {
+    cwd: path.join(REPO_ROOT, 'services/edge-signer'),
+    env: {
+      ...process.env,
+      NODE_ENV: 'development',
+      EDGE_SIGNER_PORT: String(edgePort),
+      EDGE_SIGNER_BIND_HOST: '127.0.0.1',
+      EDGE_SIGNER_UPSTREAM_URL: `http://127.0.0.1:${nextPort}`,
+      EDGE_SIGNER_TRUST_CADDY_HEADER: 'false',
+      EDGE_PROXY_HMAC_SECRET: e2eEdgeSecret,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  try {
+    await waitForHttpReady(`${webBaseUrl}/_edge-signer/health`, 15_000);
+  } catch (err) {
+    edgeProc.kill('SIGKILL');
     nextProc.kill('SIGKILL');
     await fetch(`${readyInfo.controlUrl}/shutdown`, { method: 'POST' }).catch(() => undefined);
     throw err;
@@ -192,17 +224,23 @@ export async function startRealAuthE2EStack(): Promise<RealE2EStack> {
       return r.session;
     },
     async close() {
-      nextProc.kill('SIGTERM');
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(() => {
-          nextProc.kill('SIGKILL');
-          resolve();
-        }, 3000);
-        nextProc.once('exit', () => {
-          clearTimeout(timer);
-          resolve();
+      const stopProc = (proc: ChildProcess) =>
+        new Promise<void>((resolve) => {
+          if (proc.killed || proc.exitCode !== null) {
+            resolve();
+            return;
+          }
+          proc.kill('SIGTERM');
+          const timer = setTimeout(() => {
+            proc.kill('SIGKILL');
+            resolve();
+          }, 3000);
+          proc.once('exit', () => {
+            clearTimeout(timer);
+            resolve();
+          });
         });
-      });
+      await Promise.all([stopProc(edgeProc), stopProc(nextProc)]);
       await fetch(`${readyInfo.controlUrl}/shutdown`, { method: 'POST' }).catch(() => undefined);
     },
   };

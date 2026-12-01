@@ -10,6 +10,10 @@ const CustomerWebServerEnvSchema = z.object({
     .string()
     .optional()
     .transform((v) => (v === undefined ? undefined : v === 'true' || v === '1')),
+  IDENTITY_MTLS_REQUIRED: z
+    .string()
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v === 'true' || v === '1')),
 });
 
 export interface CustomerWebRecoveryEnv {
@@ -18,6 +22,7 @@ export interface CustomerWebRecoveryEnv {
   internalServiceKey?: string;
   edgeProxyHmacSecret?: string;
   edgeSignerRequired: boolean;
+  identityMtlsRequired: boolean;
 }
 
 export function loadCustomerWebRecoveryEnv(
@@ -38,11 +43,22 @@ export function loadCustomerWebRecoveryEnv(
     throw new Error('WEB_BFF_INTERNAL_SERVICE_KEY and EDGE_PROXY_HMAC_SECRET are required when EDGE_SIGNER_REQUIRED is active.');
   }
 
+  let isLoopback = false;
+  try {
+    const host = new URL(identityBaseUrl).hostname.toLowerCase();
+    isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  } catch {
+    isLoopback = false;
+  }
+  const identityMtlsRequired =
+    parsed.IDENTITY_MTLS_REQUIRED ?? (parsed.NODE_ENV === 'production' && !isLoopback);
+
   return {
     nodeEnv: parsed.NODE_ENV,
     identityBaseUrl,
     internalServiceKey: parsed.WEB_BFF_INTERNAL_SERVICE_KEY,
     edgeProxyHmacSecret: parsed.EDGE_PROXY_HMAC_SECRET,
     edgeSignerRequired,
+    identityMtlsRequired,
   };
 }

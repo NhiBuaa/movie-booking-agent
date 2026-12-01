@@ -7,6 +7,10 @@ import {
   type CoreWriteAction,
   type InternalCoreSessionAssertionClaims,
 } from '@platform/contracts';
+import {
+  resolveIdentityMtlsFetch,
+  type TlsCertificateBundle,
+} from '@platform/contracts/server/mtls-transport';
 import type { CinemaCoreConfig } from '../config/env.ts';
 import { acquireUserRevocationAdvisoryLock, type DbQueryExecutor } from './advisory-lock.ts';
 
@@ -24,10 +28,10 @@ export function createHttpIdentityAuthorizeClient(options: {
   internalServiceKey: string;
   servicePrincipal?: string;
   timeoutMs?: number;
+  tls?: TlsCertificateBundle;
   fetchImpl?: typeof fetch;
 }): IdentityAuthorizeActionClient {
   const baseUrl = options.identityInternalBaseUrl.replace(/\/+$/, '');
-  const fetchImpl = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? 1500;
 
   return {
@@ -35,6 +39,12 @@ export function createHttpIdentityAuthorizeClient(options: {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
+        const fetchImpl = resolveIdentityMtlsFetch({
+          identityBaseUrl: baseUrl,
+          fetchImpl: options.fetchImpl,
+          tls: options.tls,
+          servicePrefix: 'CINEMA_CORE_MTLS',
+        });
         const res = await fetchImpl(`${baseUrl}/api/v1/internal/auth/authorize-core-action`, {
           method: 'POST',
           signal: controller.signal,

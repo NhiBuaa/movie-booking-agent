@@ -1,8 +1,10 @@
 import crypto from 'node:crypto';
 import net from 'node:net';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { AuthErrorCode } from '@platform/contracts';
+import type { TLSSocket } from 'node:tls';
+import { AuthErrorCode, normalizeCanonicalIpLiteral } from '@platform/contracts';
 import type { IdentityConfig } from './config.ts';
+import type { IdentityRecoveryConfig } from './recovery-config.ts';
 
 export interface SafeAuthLogEntry {
   ts: string;
@@ -326,10 +328,35 @@ export function extractClientIp(req: IncomingMessage, config: IdentityConfig): s
     const xff = req.headers['x-forwarded-for'];
     if (typeof xff === 'string' && xff.trim().length > 0) {
       const first = xff.split(',')[0]?.trim();
-      if (first) return first;
+      if (first) {
+        return normalizeCanonicalIpLiteral(first) ?? first;
+      }
     }
   }
-  return req.socket.remoteAddress ?? 'unknown';
+  const rawRemote = req.socket.remoteAddress ?? 'unknown';
+  return normalizeCanonicalIpLiteral(rawRemote) ?? rawRemote;
+}
+
+export function isAuthorizedMtlsPeer(
+  req: IncomingMessage,
+  allowedPrincipals?: readonly string[]
+): boolean {
+  const socket = req.socket as TLSSocket | undefined;
+  if (
+    !socket ||
+    typeof socket.authorized !== 'boolean' ||
+    !socket.authorized ||
+    typeof socket.getPeerCertificate !== 'function'
+  ) {
+    return false;
+  }
+  const cert = socket.getPeerCertificate();
+  const cn = typeof cert?.subject?.CN === 'string' ? cert.subject.CN.trim() : '';
+  if (!cn) return false;
+  if (allowedPrincipals && allowedPrincipals.length > 0) {
+    return allowedPrincipals.includes(cn);
+  }
+  return true;
 }
 
 const TRUSTED_FORWARDING_CIDRS = (() => {
@@ -370,17 +397,18 @@ export type RegistrationIpResolution =
   | { ok: true; clientIp: string }
   | { ok: false; status: 400 | 401; code: 'UNAUTHORIZED_INTERNAL_CALL' | 'MALFORMED_FORWARDED_IP'; message: string };
 
-export function resolveRegistrationClientIp(
+export function resolveForwardedClientIp(
   req: IncomingMessage,
   config: IdentityConfig,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  recoveryConfig?: IdentityRecoveryConfig
 ): RegistrationIpResolution {
   if (config.nodeEnv === 'test' && env.ENABLE_TEST_IP_OVERRIDE === 'true') {
     const rawTestIp = req.headers['x-test-client-ip'];
     if (typeof rawTestIp === 'string' && rawTestIp.trim().length > 0 && !rawTestIp.includes(',')) {
-      const candidate = rawTestIp.trim();
-      if (net.isIP(candidate) !== 0) {
-        return { ok: true, clientIp: candidate };
+      const canonicalTestIp = normalizeCanonicalIpLiteral(rawTestIp.trim());
+      if (canonicalTestIp) {
+        return { ok: true, clientIp: canonicalTestIp };
       }
     }
   }
@@ -389,14 +417,28 @@ export function resolveRegistrationClientIp(
   const rawInternalKey = req.headers['x-internal-service-key'];
   const hasForwardingAttempt = rawForwardedIp !== undefined || rawInternalKey !== undefined;
 
-  if (hasForwardingAttempt && isPeerInTrustedCidr(req.socket.remoteAddress)) {
-    const expectedSecret = config.internalServiceKey;
-    if (
-      !expectedSecret ||
-      typeof rawInternalKey !== 'string' ||
-      rawInternalKey.trim().length === 0 ||
-      !constantTimeSecretEqual(rawInternalKey, expectedSecret)
-    ) {
+  if (hasForwardingAttempt) {
+    if (!isPeerInTrustedCidr(req.socket.remoteAddress)) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'UNAUTHORIZED_INTERNAL_CALL',
+        message: 'Khóa dịch vụ nội bộ không hợp lệ hoặc ngoài dải mạng tin cậy.',
+      };
+    }
+
+    const acceptedKeys = [
+      config.internalServiceKey,
+      recoveryConfig?.internalServiceKeys['web-bff'],
+      recoveryConfig?.internalServiceKeys['mobile-gateway'],
+    ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+
+    const keyMatches =
+      typeof rawInternalKey === 'string' &&
+      rawInternalKey.trim().length > 0 &&
+      acceptedKeys.some((expected) => constantTimeSecretEqual(rawInternalKey.trim(), expected));
+
+    if (!keyMatches) {
       return {
         ok: false,
         status: 401,
@@ -415,7 +457,8 @@ export function resolveRegistrationClientIp(
         };
       }
       const trimmedIp = rawForwardedIp.trim();
-      if (trimmedIp.length === 0 || net.isIP(trimmedIp) === 0) {
+      const canonicalIp = normalizeCanonicalIpLiteral(trimmedIp);
+      if (!trimmedIp || !canonicalIp) {
         return {
           ok: false,
           status: 400,
@@ -423,12 +466,14 @@ export function resolveRegistrationClientIp(
           message: 'Địa chỉ IP chuyển tiếp không đúng định dạng đơn trị IPv4 hoặc IPv6.',
         };
       }
-      return { ok: true, clientIp: trimmedIp };
+      return { ok: true, clientIp: canonicalIp };
     }
   }
 
   return { ok: true, clientIp: extractClientIp(req, config) };
 }
+
+export const resolveRegistrationClientIp = resolveForwardedClientIp;
 
 export function mapCsrfRejectionToStatus(reason: string | undefined): {
   status: number;

@@ -74,16 +74,20 @@ Script [`seed-cli.ts`](../../services/identity-service/tests/helpers/seed-cli.ts
 
 ## 3. Chạy stack đánh giá kiểu production (`docker-compose.prod.yml`)
 
-Stack `prd` dùng build đa tầng tối giản ([`services/identity-service/Dockerfile`](../../services/identity-service/Dockerfile), [`services/edge-signer/Dockerfile`](../../services/edge-signer/Dockerfile) và [`apps/customer-web/Dockerfile`](../../apps/customer-web/Dockerfile) với target `prd`), tắt `IDENTITY_TEST_MODE`, đặt các service backend cùng `edge-signer` và `customer-web` trong mạng nội bộ `internal` (`0` mở port dịch vụ nội bộ ra host), và public duy nhất qua reverse proxy TLS Caddy (`80`/`443` theo [`infra/caddy/Caddyfile`](../../infra/caddy/Caddyfile) -> `edge-signer:3010` -> `customer-web:3000`).
+Stack `prd` dùng build đa tầng tối giản ([`services/identity-service/Dockerfile`](../../services/identity-service/Dockerfile), [`services/edge-signer/Dockerfile`](../../services/edge-signer/Dockerfile) và [`apps/customer-web/Dockerfile`](../../apps/customer-web/Dockerfile) với target `prd`), tắt `IDENTITY_TEST_MODE`, phân tách mạng cô lập (`edge_public` cho Caddy -> `edge_ingress` nội bộ chỉ chứa `caddy` và `edge-signer` với peer allowlist hẹp `EDGE_SIGNER_ALLOWED_PEER_CIDRS=172.29.10.2/32` -> `bff_edge` -> `internal` chỉ chứa `customer-web`, `identity-service`, `postgres`, `redis`), bật **`IDENTITY_REQUIRE_MTLS=true` + HTTPS mTLS (`https://identity-service:4010`)**, và public duy nhất qua reverse proxy TLS Caddy (`80`/`443` theo [`infra/caddy/Caddyfile`](../../infra/caddy/Caddyfile)).
 
 1. Tạo `.env.prod` từ [`.env.prod.example`](../../.env.prod.example).
 2. Điền đầy đủ toàn bộ mật khẩu và secret ngẫu nhiên tối thiểu 32 ký tự (ví dụ `openssl rand -hex 32`); Compose sẽ fail-closed nếu thiếu biến bắt buộc.
+3. Tạo bộ chứng chỉ mTLS đánh giá cục bộ vào `infra/certs/prod/` (đã gitignore, không commit khóa bí mật):
 
 ```powershell
+node scripts/tls/generate-local-mtls-certs.mjs infra/certs/prod
 docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
 ```
 
-Không dùng seed dev cho database production (`seed-cli.ts` từ chối khi `NODE_ENV=production` hoặc tên DB không phải test/ephemeral). Cấu hình này phục vụ dựng/kiểm chứng container cục bộ hoặc môi trường đánh giá; hosting, CD và registry GHCR vẫn tách riêng theo quyết định hoãn triển khai.
+Không tắt `IDENTITY_REQUIRE_MTLS=false` để đánh giá `docker-compose.prod.yml`. Nếu thiếu chứng chỉ trong thư mục mount `/run/secrets/identity-mtls`, cả `identity-service` và `customer-web` BFF sẽ tự từ chối an toàn (fail-closed). Cấu hình này phục vụ **đánh giá cục bộ giống production (`prod-like local evaluation`)** với mTLS thật; việc phát hành bằng PKI/secret manager công cộng, hosting, CD, registry GHCR, webhook Svix công khai và luồng Kafka/Debezium thật vẫn thuộc danh mục hoãn triển khai.
+
+Không dùng seed dev cho database production (`seed-cli.ts` từ chối khi `NODE_ENV=production` hoặc tên DB không phải test/ephemeral).
 
 ## 4. Chạy các bộ kiểm thử liên quan
 

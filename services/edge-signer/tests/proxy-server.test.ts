@@ -180,6 +180,25 @@ describe('edge-signer direct dev mode & trusted Caddy fail-closed boundaries (PR
         EDGE_SIGNER_ALLOWED_PEER_CIDRS: '0.0.0.0/0',
       })
     ).toThrow();
+
+    expect(() =>
+      loadEdgeSignerConfig({
+        NODE_ENV: 'production',
+        EDGE_PROXY_HMAC_SECRET: EDGE_SECRET,
+        EDGE_SIGNER_ALLOWED_PEER_CIDRS: '172.16.0.0/12,10.0.0.0/8,192.168.0.0/16',
+      })
+    ).toThrow(/too broad|RFC1918/);
+
+    const narrowIngress = loadEdgeSignerConfig({
+      NODE_ENV: 'production',
+      EDGE_PROXY_HMAC_SECRET: EDGE_SECRET,
+      EDGE_SIGNER_ALLOWED_PEER_CIDRS: '172.29.10.2/32',
+    });
+    expect(isEdgeSignerPeerAllowed('172.29.10.2', narrowIngress.allowedPeerBlockList)).toBe(true);
+    // Reject unauthorized peer even on the exact same private ingress subnet or backend bridge subnet
+    expect(isEdgeSignerPeerAllowed('172.29.10.4', narrowIngress.allowedPeerBlockList)).toBe(false);
+    expect(isEdgeSignerPeerAllowed('172.29.20.2', narrowIngress.allowedPeerBlockList)).toBe(false);
+    expect(isEdgeSignerPeerAllowed('172.29.30.5', narrowIngress.allowedPeerBlockList)).toBe(false);
   });
 
   it('trusted Caddy mode accepts valid CIDR peer + single X-Caddy-Verified-Client-IP and signs canonical IP', async () => {

@@ -170,9 +170,13 @@ export function createSakugaFxStage(canvas: HTMLCanvasElement): SakugaFxStage {
 
     stepping = true;
     try {
-      const dt = Math.min(0.034, Math.max(0, (now - lastFrameAt) / 1000));
+      const rawDt = Math.max(0, (now - lastFrameAt) / 1000);
+      // Keep spring sub-stepping tight (<=34ms) while advancing particle lifetimes against real elapsed time
+      // so lower software-rendered frame rates do not stretch finite bursts past their intended wall duration.
+      const clockDt = Math.min(0.25, rawDt);
+      const dt = Math.min(0.034, rawDt);
       lastFrameAt = now;
-      clock += dt;
+      clock += clockDt;
 
       if (timers.length > 0) {
         const due = timers.filter((item) => item.at <= clock).sort((a, b) => a.at - b.at);
@@ -204,7 +208,7 @@ export function createSakugaFxStage(canvas: HTMLCanvasElement): SakugaFxStage {
       }
 
       particles = particles.filter((p) => {
-        p.t += dt;
+        p.t += clockDt;
         return p.t < p.life;
       });
 

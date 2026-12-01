@@ -1,6 +1,14 @@
+// @vitest-environment node
 import crypto from 'node:crypto';
+import https from 'node:https';
+import type { AddressInfo } from 'node:net';
+import { UNIFIED_REGISTRATION_SUCCESS_MESSAGE } from '@platform/contracts';
 import { describe, expect, it } from 'vitest';
+import { generateMtlsBundleInMemory } from '@platform/contracts/server/local-mtls-pki';
+import { createAuthFacadeHandler } from '../src/server/identity-client.ts';
+import { resolveIdentityTransportFetch } from '../src/server/identity-mtls-fetch.ts';
 import { verifyRecoveryBffEdgeProof } from '../src/server/recovery-bff-guard.ts';
+import { createRegisterBffHandler } from '../src/server/register-bff.ts';
 
 const EDGE_SECRET = 'test_edge_proxy_hmac_secret_at_least_32_chars_ok';
 const BASE_ENV: Record<string, string> = {
@@ -160,5 +168,223 @@ describe('T038 — Edge Ingress HMAC Client IP Trust & Method/Path Binding (PR-2
     expect(
       verifyRecoveryBffEdgeProof({ headers: injectedEmptyTs, method: 'POST', pathname }, BASE_ENV, nowSec)
     ).toMatchObject({ ok: false, status: 503 });
+  });
+
+  it('propagates verified canonical IP in A-01 & A-03 BFFs, ignores spoofed XFF/X-Real-IP, and fails closed 503 without Edge proof in Edge mode', async () => {
+    const prevRequired = process.env.EDGE_SIGNER_REQUIRED;
+    const prevSecret = process.env.EDGE_PROXY_HMAC_SECRET;
+    const prevKey = process.env.WEB_BFF_INTERNAL_SERVICE_KEY;
+    const prevUrl = process.env.IDENTITY_INTERNAL_BASE_URL;
+
+    process.env.EDGE_SIGNER_REQUIRED = 'true';
+    process.env.EDGE_PROXY_HMAC_SECRET = EDGE_SECRET;
+    process.env.WEB_BFF_INTERNAL_SERVICE_KEY = BASE_ENV.WEB_BFF_INTERNAL_SERVICE_KEY;
+    process.env.IDENTITY_INTERNAL_BASE_URL = 'http://127.0.0.1:4010';
+
+    const capturedCalls: Array<{ url: string; headers: Headers }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const headers = new Headers(init?.headers);
+      const url = String(input);
+      capturedCalls.push({ url, headers });
+      if (url.endsWith('/api/v1/identity/register')) {
+        return Response.json({ success: true, message: UNIFIED_REGISTRATION_SUCCESS_MESSAGE }, { status: 200 });
+      }
+      return Response.json(
+        {
+          code: 'INVALID_CREDENTIALS',
+          message: 'Email hoặc mật khẩu không đúng.',
+        },
+        { status: 401 }
+      );
+    };
+
+    try {
+      const regHandler = createRegisterBffHandler({
+        identityBaseUrl: 'http://127.0.0.1:4010',
+        trustedWebOrigins: ['https://cinora.vn'],
+        fetchImpl: mockFetch,
+      });
+      const authHandler = createAuthFacadeHandler({
+        identityBaseUrl: 'http://127.0.0.1:4010',
+        trustedWebOrigins: ['https://cinora.vn'],
+        fetchImpl: mockFetch,
+      });
+
+      const nowSec = Math.floor(Date.now() / 1000);
+
+      // 1. Missing Edge proof direct to A-01 & A-03 -> 503 SERVICE_UNAVAILABLE, ZERO upstream calls
+      const unverifiedReg = await regHandler(
+        new Request('https://cinora.vn/api/auth/register', {
+          method: 'POST',
+          headers: {
+            origin: 'https://cinora.vn',
+            'content-type': 'application/json',
+            'x-forwarded-for': '198.51.100.200',
+            'x-real-ip': '198.51.100.201',
+          },
+          body: JSON.stringify({
+            fullName: 'Nguyen Van A',
+            email: 'a@example.com',
+            password: 'CinoraPassphrase2026!',
+          }),
+        })
+      );
+      expect(unverifiedReg.status).toBe(503);
+
+      const unverifiedLogin = await authHandler(
+        new Request('https://cinora.vn/api/auth/sign-in/email', {
+          method: 'POST',
+          headers: {
+            origin: 'https://cinora.vn',
+            'content-type': 'application/json',
+            'x-forwarded-for': '198.51.100.200',
+          },
+          body: JSON.stringify({
+            email: 'a@example.com',
+            password: 'CinoraPassphrase2026!',
+            rememberMe: false,
+          }),
+        }),
+        ['sign-in', 'email']
+      );
+      expect(unverifiedLogin.status).toBe(503);
+      expect(capturedCalls).toHaveLength(0);
+
+      // 2. Signed Edge proof -> forwards canonical X-Original-Client-IP & drops X-Forwarded-For across both A-01 and A-03
+      const regSigned = signEdgeHeaders({
+        canonicalIp: '203.0.113.70',
+        tsSec: nowSec,
+        method: 'POST',
+        pathname: '/api/auth/register',
+      });
+      const okReg = await regHandler(
+        new Request('https://cinora.vn/api/auth/register', {
+          method: 'POST',
+          headers: {
+            origin: 'https://cinora.vn',
+            'content-type': 'application/json',
+            'x-forwarded-for': '198.51.100.99',
+            'x-real-ip': '198.51.100.88',
+            ...regSigned,
+          },
+          body: JSON.stringify({
+            fullName: 'Nguyen Van A',
+            email: 'a@example.com',
+            password: 'CinoraPassphrase2026!',
+          }),
+        })
+      );
+      expect(okReg.status).toBe(200);
+      expect(capturedCalls[0]!.headers.get('x-original-client-ip')).toBe('203.0.113.70');
+      expect(capturedCalls[0]!.headers.get('x-internal-service-key')).toBe(BASE_ENV.WEB_BFF_INTERNAL_SERVICE_KEY);
+      expect(capturedCalls[0]!.headers.get('x-forwarded-for')).toBeNull();
+
+      const loginSigned = signEdgeHeaders({
+        canonicalIp: '2001:db8::42',
+        tsSec: nowSec,
+        method: 'POST',
+        pathname: '/api/auth/sign-in/email',
+      });
+      const loginRes = await authHandler(
+        new Request('https://cinora.vn/api/auth/sign-in/email', {
+          method: 'POST',
+          headers: {
+            origin: 'https://cinora.vn',
+            'content-type': 'application/json',
+            'x-forwarded-for': '198.51.100.99',
+            ...loginSigned,
+          },
+          body: JSON.stringify({
+            email: 'a@example.com',
+            password: 'CinoraPassphrase2026!',
+            rememberMe: false,
+          }),
+        }),
+        ['sign-in', 'email']
+      );
+      expect(loginRes.status).toBe(401);
+      expect(capturedCalls[1]!.headers.get('x-original-client-ip')).toBe('2001:db8::42');
+      expect(capturedCalls[1]!.headers.get('x-internal-service-key')).toBe(BASE_ENV.WEB_BFF_INTERNAL_SERVICE_KEY);
+      expect(capturedCalls[1]!.headers.get('x-forwarded-for')).toBeNull();
+    } finally {
+      if (prevRequired === undefined) delete process.env.EDGE_SIGNER_REQUIRED;
+      else process.env.EDGE_SIGNER_REQUIRED = prevRequired;
+      if (prevSecret === undefined) delete process.env.EDGE_PROXY_HMAC_SECRET;
+      else process.env.EDGE_PROXY_HMAC_SECRET = prevSecret;
+      if (prevKey === undefined) delete process.env.WEB_BFF_INTERNAL_SERVICE_KEY;
+      else process.env.WEB_BFF_INTERNAL_SERVICE_KEY = prevKey;
+      if (prevUrl === undefined) delete process.env.IDENTITY_INTERNAL_BASE_URL;
+      else process.env.IDENTITY_INTERNAL_BASE_URL = prevUrl;
+    }
+  });
+
+  it('enforces real HTTPS+mTLS transport in production and rejects plain HTTP or missing client certs (PR-25-R03)', async () => {
+    const pki = generateMtlsBundleInMemory();
+    const seenCerts: Array<{ authorized: boolean; cn?: string }> = [];
+    const srv = https.createServer(
+      {
+        cert: pki['identity-service'].certPem,
+        key: pki['identity-service'].keyPem,
+        ca: pki.ca.certPem,
+        requestCert: true,
+        rejectUnauthorized: false,
+      },
+      (req, res) => {
+        const sock = req.socket as import('node:tls').TLSSocket;
+        const rawCn = sock.getPeerCertificate()?.subject?.CN;
+        seenCerts.push({ authorized: sock.authorized, cn: Array.isArray(rawCn) ? rawCn[0] : rawCn });
+        if (!sock.authorized) {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ code: 'UNAUTHORIZED_INTERNAL_CALL' }));
+          return;
+        }
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'set-cookie': ['a=1; HttpOnly', 'b=2; Secure'],
+        });
+        res.end(JSON.stringify({ ok: true }));
+      }
+    );
+
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const port = (srv.address() as AddressInfo).port;
+    try {
+      // Production non-loopback plain http:// fails closed
+      expect(() =>
+        resolveIdentityTransportFetch({
+          identityBaseUrl: 'http://identity-service:4010',
+          env: { NODE_ENV: 'production' },
+        })
+      ).toThrow(/https:\/\//);
+
+      // Required mTLS without certs fails closed
+      expect(() =>
+        resolveIdentityTransportFetch({
+          identityBaseUrl: `https://127.0.0.1:${port}`,
+          env: { NODE_ENV: 'production', IDENTITY_MTLS_REQUIRED: 'true' },
+        })
+      ).toThrow(/IDENTITY_MTLS_CERT_FILE/);
+
+      // Real mTLS fetch succeeds with CN=web-bff and preserves multiple Set-Cookie headers
+      const mtlsFetch = resolveIdentityTransportFetch({
+        identityBaseUrl: `https://127.0.0.1:${port}`,
+        env: { NODE_ENV: 'production', IDENTITY_MTLS_REQUIRED: 'true' },
+        tls: {
+          cert: pki['web-bff'].certPem,
+          key: pki['web-bff'].keyPem,
+          ca: pki.ca.certPem,
+        },
+      });
+      const res = await mtlsFetch(`https://127.0.0.1:${port}/api/auth/sign-in/email`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.getSetCookie()).toEqual(['a=1; HttpOnly', 'b=2; Secure']);
+      expect(seenCerts[0]).toEqual({ authorized: true, cn: 'web-bff' });
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
   });
 });

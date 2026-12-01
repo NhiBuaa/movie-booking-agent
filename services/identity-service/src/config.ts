@@ -1,3 +1,7 @@
+import { loadTlsBundleFromEnv, type TlsCertificateBundle } from '@platform/contracts/server/mtls-transport';
+
+export type IdentityTlsConfig = TlsCertificateBundle;
+
 export interface IdentityConfig {
   nodeEnv: 'development' | 'test' | 'production';
   port: number;
@@ -11,6 +15,8 @@ export interface IdentityConfig {
   trustedNativeSchemes: string[];
   trustProxy: boolean;
   internalServiceKey?: string;
+  requireMtls: boolean;
+  tls?: IdentityTlsConfig;
   isTestMode: boolean;
   bodyLimitBytes: number;
   argon2MaxConcurrency: number;
@@ -126,6 +132,19 @@ export function loadIdentityConfig(env: NodeJS.ProcessEnv = process.env): Identi
     }
   }
 
+  const rawRequireMtls = env.IDENTITY_REQUIRE_MTLS?.trim();
+  const requireMtls =
+    rawRequireMtls !== undefined
+      ? rawRequireMtls === 'true' || rawRequireMtls === '1'
+      : nodeEnv === 'production';
+
+  const tls = loadTlsBundleFromEnv(env, ['IDENTITY_TLS']);
+  if (requireMtls && !tls) {
+    throw new Error(
+      'IDENTITY_TLS_CERT_FILE, IDENTITY_TLS_KEY_FILE, and IDENTITY_TLS_CA_FILE (or *_PEM equivalents) are required when IDENTITY_REQUIRE_MTLS=true.'
+    );
+  }
+
   const databaseUrl = requireUrl(env.IDENTITY_DATABASE_URL, 'IDENTITY_DATABASE_URL', ['postgres:', 'postgresql:']);
   const redisUrl = requireUrl(env.IDENTITY_REDIS_URL, 'IDENTITY_REDIS_URL', ['redis:', 'rediss:']);
   const betterAuthSecret = requireSecret(env.BETTER_AUTH_SECRET, 'BETTER_AUTH_SECRET');
@@ -163,6 +182,8 @@ export function loadIdentityConfig(env: NodeJS.ProcessEnv = process.env): Identi
     trustedNativeSchemes,
     trustProxy: env.IDENTITY_TRUST_PROXY === 'true',
     internalServiceKey,
+    requireMtls,
+    tls,
     isTestMode,
     bodyLimitBytes: FIXED_BODY_LIMIT_BYTES,
     argon2MaxConcurrency: FIXED_ARGON2_MAX_CONCURRENCY,
