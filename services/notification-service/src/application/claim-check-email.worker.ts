@@ -308,6 +308,8 @@ export class ClaimCheckEmailWorker {
       senderIdentity,
       userName: payload.userName,
       otpCode: payload.otpCode,
+      issuedAt: payload.issuedAt,
+      expiresAt: payload.expiresAt,
     });
 
     const canonicalStr = buildCanonicalNotificationDispatchString({

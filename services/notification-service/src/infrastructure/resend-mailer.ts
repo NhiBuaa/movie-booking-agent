@@ -1,24 +1,11 @@
 import type { ClaimCheckSenderIdentity } from '@platform/contracts';
+import type { RenderedOtpEmail } from './otp-email-template.ts';
 
-export interface RenderedOtpEmail {
-  subject: string;
-  html: string;
-  text: string;
-}
-
-export function renderPasswordResetOtpEmail(params: {
-  senderIdentity: ClaimCheckSenderIdentity;
-  userName: string;
-  otpCode: string;
-}): RenderedOtpEmail {
-  const brand = params.senderIdentity.brandName;
-  const escapedName = params.userName.replace(/[<>&"']/g, '');
-  return {
-    subject: `[${brand}] Mã xác thực OTP khôi phục mật khẩu`,
-    html: `<p>Xin chào ${escapedName || 'Quý khách'},</p><p>Mã OTP xác thực đặt lại mật khẩu của bạn là: <strong>${params.otpCode}</strong> (hiệu lực 15 phút).</p><p>Không chia sẻ mã này với bất kỳ ai, kể cả nhân viên ${brand}.</p>`,
-    text: `Xin chào ${escapedName || 'Quý khách'}, mã OTP đặt lại mật khẩu ${brand} của bạn là ${params.otpCode} (hiệu lực 15 phút). Không chia sẻ mã này với bất kỳ ai.`,
-  };
-}
+export {
+  renderPasswordResetOtpEmail,
+  type PasswordResetOtpEmailInput,
+  type RenderedOtpEmail,
+} from './otp-email-template.ts';
 
 export type ResendSendOutcome =
   | { kind: 'OK'; providerMessageId: string; idempotentReplayed: boolean }
