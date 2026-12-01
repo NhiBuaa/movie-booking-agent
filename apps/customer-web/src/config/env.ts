@@ -30,9 +30,12 @@ export function loadCustomerWebRecoveryEnv(
     'http://127.0.0.1:4010'
   ).replace(/\/+$/, '');
 
+  if (parsed.NODE_ENV === 'production' && parsed.EDGE_SIGNER_REQUIRED === false) {
+    throw new Error('EDGE_SIGNER_REQUIRED cannot be disabled in production.');
+  }
   const edgeSignerRequired = parsed.EDGE_SIGNER_REQUIRED ?? parsed.NODE_ENV === 'production';
-  if (parsed.NODE_ENV === 'production' && (!parsed.WEB_BFF_INTERNAL_SERVICE_KEY || !parsed.EDGE_PROXY_HMAC_SECRET)) {
-    throw new Error('WEB_BFF_INTERNAL_SERVICE_KEY and EDGE_PROXY_HMAC_SECRET are required in production.');
+  if (edgeSignerRequired && (!parsed.WEB_BFF_INTERNAL_SERVICE_KEY || !parsed.EDGE_PROXY_HMAC_SECRET)) {
+    throw new Error('WEB_BFF_INTERNAL_SERVICE_KEY and EDGE_PROXY_HMAC_SECRET are required when EDGE_SIGNER_REQUIRED is active.');
   }
 
   return {

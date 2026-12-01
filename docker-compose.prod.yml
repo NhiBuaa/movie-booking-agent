@@ -68,6 +68,18 @@ services:
       INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:-}
       IDENTITY_TRUSTED_WEB_ORIGINS: ${IDENTITY_TRUSTED_WEB_ORIGINS:?Set https:// IDENTITY_TRUSTED_WEB_ORIGINS in .env.prod}
       IDENTITY_TRUSTED_NATIVE_SCHEMES: ${IDENTITY_TRUSTED_NATIVE_SCHEMES:-cinora-customer://}
+      PASSWORD_RECOVERY_OTP_HMAC_KEYS: ${PASSWORD_RECOVERY_OTP_HMAC_KEYS:?Set PASSWORD_RECOVERY_OTP_HMAC_KEYS in .env.prod}
+      PASSWORD_RECOVERY_OTP_ACTIVE_KEY_ID: ${PASSWORD_RECOVERY_OTP_ACTIVE_KEY_ID:?Set PASSWORD_RECOVERY_OTP_ACTIVE_KEY_ID in .env.prod}
+      CLAIM_CHECK_ENCRYPTION_KEYS: ${CLAIM_CHECK_ENCRYPTION_KEYS:?Set CLAIM_CHECK_ENCRYPTION_KEYS in .env.prod}
+      CLAIM_CHECK_ACTIVE_KEY_VERSION: ${CLAIM_CHECK_ACTIVE_KEY_VERSION:?Set CLAIM_CHECK_ACTIVE_KEY_VERSION in .env.prod}
+      IDENTITY_EMAIL_HMAC_KEY: ${IDENTITY_EMAIL_HMAC_KEY:?Set IDENTITY_EMAIL_HMAC_KEY in .env.prod}
+      IDENTITY_GRANT_HMAC_KEY: ${IDENTITY_GRANT_HMAC_KEY:?Set IDENTITY_GRANT_HMAC_KEY in .env.prod}
+      EDGE_PROXY_HMAC_SECRET: ${EDGE_PROXY_HMAC_SECRET:?Set EDGE_PROXY_HMAC_SECRET in .env.prod}
+      INTERNAL_SERVICE_KEYS: ${INTERNAL_SERVICE_KEYS:?Set INTERNAL_SERVICE_KEYS in .env.prod}
+      INTERNAL_NETWORK_CIDRS: ${INTERNAL_NETWORK_CIDRS:-172.16.0.0/12,10.0.0.0/8,192.168.0.0/16}
+      IDENTITY_REQUIRE_MTLS: ${IDENTITY_REQUIRE_MTLS:-true}
+      CORE_ASSERTION_SIGNING_SECRET: ${CORE_ASSERTION_SIGNING_SECRET:?Set CORE_ASSERTION_SIGNING_SECRET in .env.prod}
+      ARGON2_PARALLELISM: ${ARGON2_PARALLELISM:-4}
     networks:
       - internal
     depends_on:
@@ -90,9 +102,13 @@ services:
       HOSTNAME: "0.0.0.0"
       NEXT_TELEMETRY_DISABLED: "1"
       IDENTITY_SERVICE_URL: http://identity-service:4010
+      IDENTITY_INTERNAL_BASE_URL: http://identity-service:4010
       WEB_ALLOWED_ORIGINS: ${WEB_ALLOWED_ORIGINS:?Set https:// WEB_ALLOWED_ORIGINS in .env.prod}
       IDENTITY_TRUSTED_WEB_ORIGINS: ${IDENTITY_TRUSTED_WEB_ORIGINS:?Set https:// IDENTITY_TRUSTED_WEB_ORIGINS in .env.prod}
       INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:-}
+      WEB_BFF_INTERNAL_SERVICE_KEY: ${WEB_BFF_INTERNAL_SERVICE_KEY:?Set WEB_BFF_INTERNAL_SERVICE_KEY in .env.prod}
+      EDGE_PROXY_HMAC_SECRET: ${EDGE_PROXY_HMAC_SECRET:?Set EDGE_PROXY_HMAC_SECRET in .env.prod}
+      EDGE_SIGNER_REQUIRED: "true"
       CINEMA_CORE_WEBHOOK_SECRET: ${CINEMA_CORE_WEBHOOK_SECRET:?Set CINEMA_CORE_WEBHOOK_SECRET in .env.prod}
       CINEMA_CORE_TICKET_SECRET: ${CINEMA_CORE_TICKET_SECRET:?Set CINEMA_CORE_TICKET_SECRET in .env.prod}
     networks:
@@ -101,11 +117,33 @@ services:
       identity-service:
         condition: service_healthy
 
+  edge-signer:
+    build:
+      context: .
+      dockerfile: services/edge-signer/Dockerfile
+      target: prd
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      EDGE_SIGNER_PORT: "3010"
+      EDGE_SIGNER_BIND_HOST: "0.0.0.0"
+      EDGE_SIGNER_UPSTREAM_URL: http://customer-web:3000
+      EDGE_SIGNER_TRUST_CADDY_HEADER: "true"
+      EDGE_SIGNER_ALLOWED_PEER_CIDRS: ${EDGE_SIGNER_ALLOWED_PEER_CIDRS:-172.16.0.0/12,10.0.0.0/8,192.168.0.0/16}
+      EDGE_PROXY_HMAC_SECRET: ${EDGE_PROXY_HMAC_SECRET:?Set EDGE_PROXY_HMAC_SECRET in .env.prod}
+    networks:
+      - internal
+    depends_on:
+      customer-web:
+        condition: service_healthy
+
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+      TRUSTED_EDGE_PROXY_CIDRS: ${TRUSTED_EDGE_PROXY_CIDRS:-127.0.0.1/32 ::1/128}
+      CADDY_UPSTREAM: edge-signer:3010
     ports:
       - "${PRD_HTTP_PORT:-80}:80"
       - "${PRD_HTTPS_PORT:-443}:443"
@@ -116,7 +154,7 @@ services:
     networks:
       - internal
     depends_on:
-      customer-web:
+      edge-signer:
         condition: service_healthy
 
 networks:

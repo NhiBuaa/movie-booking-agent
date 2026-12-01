@@ -1,7 +1,7 @@
 # Hướng dẫn chạy cục bộ Identity, Customer Web và Docker
 
 Hướng dẫn thao tác chạy, migrate/seed dữ liệu thử và kiểm thử các luồng **đăng ký (`A-01` / `007`)**, **đăng nhập (`A-03`)** và **khôi phục mật khẩu (`A-05` / `008`)** trên checkout hiện hành.
-Lưu ý: stack `dev` ([`docker-compose.dev.yml`](../../docker-compose.dev.yml)) khởi chạy trọn luồng kiểm thử cục bộ cho `A-01`, `A-03` & `008` (PostgreSQL, Redis, `identity-migrate`, `identity-service`, `notification-migrate`, `notification-service`, `identity-dev-outbox-relay`, `dev-mailbox` giả lập Resend tại cổng `8025` hoặc gửi live khi cấu hình `RESEND_API_KEY`, `customer-web` và reverse proxy `edge-signer` tại cổng `3000`); stack `prd` ([`docker-compose.prod.yml`](../../docker-compose.prod.yml)) hiện giữ nguyên cấu hình nền `A-01`/`A-03`, chưa nối Resend live hay Kafka/Debezium thật. Cinema Core (mới có bảng/guard thu hồi phiên, thiếu 3 handler đặt vé thật `R5`), Agent Service và Customer Mobile vẫn chưa có runtime; các route hold/đơn/thanh toán/vé ở `apps/customer-web` vẫn dùng adapter bộ nhớ tiến trình.
+Lưu ý: stack `dev` ([`docker-compose.dev.yml`](../../docker-compose.dev.yml)) khởi chạy trọn luồng kiểm thử cục bộ cho `A-01`, `A-03` & `008` (PostgreSQL, Redis, `identity-migrate`, `identity-service`, `notification-migrate`, `notification-service`, `identity-dev-outbox-relay`, `dev-mailbox` giả lập Resend tại cổng `8025` hoặc gửi live khi cấu hình `RESEND_API_KEY`, `customer-web` và reverse proxy `edge-signer` tại cổng `3000`); stack `prd` ([`docker-compose.prod.yml`](../../docker-compose.prod.yml)) đã nối ingress `caddy` ([`infra/caddy/Caddyfile`](../../infra/caddy/Caddyfile)) -> `edge-signer` (target `prd`) -> `customer-web` -> `identity-service` (`A-01`/`A-03`/`008`), chưa nối Resend live hay Kafka/Debezium thật. Cinema Core (mới có bảng/guard thu hồi phiên, thiếu 3 handler đặt vé thật `R5`), Agent Service và Customer Mobile vẫn chưa có runtime; các route hold/đơn/thanh toán/vé ở `apps/customer-web` vẫn dùng adapter bộ nhớ tiến trình.
 
 ## 1. Điều kiện tiên quyết
 
@@ -74,7 +74,7 @@ Script [`seed-cli.ts`](../../services/identity-service/tests/helpers/seed-cli.ts
 
 ## 3. Chạy stack đánh giá kiểu production (`docker-compose.prod.yml`)
 
-Stack `prd` dùng build đa tầng tối giản ([`services/identity-service/Dockerfile`](../../services/identity-service/Dockerfile) và [`apps/customer-web/Dockerfile`](../../apps/customer-web/Dockerfile) với target `prd`), tắt `IDENTITY_TEST_MODE`, đặt các service backend trong mạng nội bộ `internal`, và public qua reverse proxy TLS Caddy (`80`/`443` theo [`infra/caddy/Caddyfile`](../../infra/caddy/Caddyfile)).
+Stack `prd` dùng build đa tầng tối giản ([`services/identity-service/Dockerfile`](../../services/identity-service/Dockerfile), [`services/edge-signer/Dockerfile`](../../services/edge-signer/Dockerfile) và [`apps/customer-web/Dockerfile`](../../apps/customer-web/Dockerfile) với target `prd`), tắt `IDENTITY_TEST_MODE`, đặt các service backend cùng `edge-signer` và `customer-web` trong mạng nội bộ `internal` (`0` mở port dịch vụ nội bộ ra host), và public duy nhất qua reverse proxy TLS Caddy (`80`/`443` theo [`infra/caddy/Caddyfile`](../../infra/caddy/Caddyfile) -> `edge-signer:3010` -> `customer-web:3000`).
 
 1. Tạo `.env.prod` từ [`.env.prod.example`](../../.env.prod.example).
 2. Điền đầy đủ toàn bộ mật khẩu và secret ngẫu nhiên tối thiểu 32 ký tự (ví dụ `openssl rand -hex 32`); Compose sẽ fail-closed nếu thiếu biến bắt buộc.

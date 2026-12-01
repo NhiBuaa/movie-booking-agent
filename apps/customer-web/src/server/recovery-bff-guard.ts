@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
 import {
-  EDGE_PROXY_CADDY_VERIFIED_IP_HEADER,
+  buildEdgeProxySigningMessage,
+  EDGE_PROXY_SIGNATURE_HEADER,
+  EDGE_PROXY_TIMESTAMP_HEADER,
+  EDGE_PROXY_VERIFIED_CLIENT_IP_HEADER,
   PUBLIC_RECOVERY_ERROR_MESSAGES,
   validateEdgeProxyProofMetadata,
 } from '@platform/contracts';
@@ -8,18 +11,26 @@ import { loadCustomerWebRecoveryEnv } from '../config/env.ts';
 
 function readSingleOrMultiHeaderValues(headers: Headers, name: string): string[] {
   const raw = headers.get(name);
-  if (raw === null) return [];
-  // HTTP/1.1 duplicate headers are comma-joined by Headers API; split to reject multi-value injection
-  return raw
-    .split(',')
-    .map((v) => v.trim())
-    .filter((v) => v.length > 0);
+  if (raw === null || raw.length === 0) return [];
+  if (raw.includes(',')) {
+    // Reject HTTP/1.1 comma-joined duplicate or injected header values without discarding empty segments.
+    return raw.split(',').map((v) => v.trim());
+  }
+  return [raw];
 }
 
 function timingSafeHexEqual(aHex: string, bHex: string): boolean {
   if (aHex.length !== bHex.length) return false;
   return crypto.timingSafeEqual(Buffer.from(aHex, 'hex'), Buffer.from(bHex, 'hex'));
 }
+
+export type RecoveryBffEdgeProofInput =
+  | Request
+  | {
+      headers: Headers;
+      method: string;
+      pathname: string;
+    };
 
 export type RecoveryBffEdgeVerificationResult =
   | {
@@ -39,8 +50,34 @@ export type RecoveryBffEdgeVerificationResult =
       };
     };
 
+function resolveProofContext(input: RecoveryBffEdgeProofInput): {
+  headers: Headers;
+  method: string;
+  pathname: string;
+} | null {
+  if ('url' in input) {
+    let pathname = '';
+    const maybeNextUrl = (input as { nextUrl?: { pathname?: unknown } }).nextUrl;
+    if (maybeNextUrl && typeof maybeNextUrl.pathname === 'string') {
+      pathname = maybeNextUrl.pathname;
+    } else {
+      try {
+        pathname = new URL(input.url).pathname;
+      } catch {
+        return null;
+      }
+    }
+    return {
+      headers: input.headers,
+      method: input.method,
+      pathname,
+    };
+  }
+  return input;
+}
+
 export function verifyRecoveryBffEdgeProof(
-  headers: Headers,
+  input: RecoveryBffEdgeProofInput,
   env: Record<string, string | undefined> = process.env,
   nowUtcSeconds = Math.floor(Date.now() / 1000)
 ): RecoveryBffEdgeVerificationResult {
@@ -54,6 +91,11 @@ export function verifyRecoveryBffEdgeProof(
     },
   });
 
+  const ctx = resolveProofContext(input);
+  if (!ctx) {
+    return fail503();
+  }
+
   let config;
   try {
     config = loadCustomerWebRecoveryEnv(env);
@@ -66,11 +108,11 @@ export function verifyRecoveryBffEdgeProof(
   }
 
   const verifiedClientIpValues = readSingleOrMultiHeaderValues(
-    headers,
-    EDGE_PROXY_CADDY_VERIFIED_IP_HEADER
+    ctx.headers,
+    EDGE_PROXY_VERIFIED_CLIENT_IP_HEADER
   );
-  const timestampValues = readSingleOrMultiHeaderValues(headers, 'x-edge-client-ip-ts');
-  const signatureValues = readSingleOrMultiHeaderValues(headers, 'x-edge-client-ip-sig');
+  const timestampValues = readSingleOrMultiHeaderValues(ctx.headers, EDGE_PROXY_TIMESTAMP_HEADER);
+  const signatureValues = readSingleOrMultiHeaderValues(ctx.headers, EDGE_PROXY_SIGNATURE_HEADER);
 
   const meta = validateEdgeProxyProofMetadata({
     verifiedClientIpValues,
@@ -82,17 +124,26 @@ export function verifyRecoveryBffEdgeProof(
     return fail503();
   }
 
-  const signingMessage = `edge-ip-v1:${meta.timestampSec}:${meta.verifiedClientIp}`;
+  const signingMessage = buildEdgeProxySigningMessage({
+    timestampUtcSeconds: meta.timestampSec,
+    canonicalIp: meta.verifiedClientIp,
+    method: ctx.method,
+    pathname: ctx.pathname,
+  });
+  if (!signingMessage) {
+    return fail503();
+  }
+
   const expectedSig = crypto
     .createHmac('sha256', config.edgeProxyHmacSecret)
     .update(signingMessage, 'utf8')
     .digest('hex');
 
-  if (!timingSafeHexEqual(meta.signatureHex.toLowerCase(), expectedSig)) {
+  if (!timingSafeHexEqual(meta.signatureHex, expectedSig)) {
     return fail503();
   }
 
-  const rawReqId = headers.get('x-request-id')?.trim();
+  const rawReqId = ctx.headers.get('x-request-id')?.trim();
   const requestId =
     rawReqId && /^[A-Za-z0-9_-]{8,64}$/.test(rawReqId)
       ? rawReqId

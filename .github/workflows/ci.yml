@@ -93,6 +93,16 @@ jobs:
           IDENTITY_RATE_LIMIT_HMAC_SECRET="ci_dummy_hmac_secret_min_32_characters" \
           CINEMA_CORE_WEBHOOK_SECRET="ci_dummy_webhook_secret_min_32_characters" \
           CINEMA_CORE_TICKET_SECRET="ci_dummy_ticket_secret_min_32_characters_ok" \
+          EDGE_PROXY_HMAC_SECRET="ci_dummy_edge_proxy_hmac_secret_32_characters_ok" \
+          WEB_BFF_INTERNAL_SERVICE_KEY="ci_dummy_web_bff_service_key_32_characters_ok" \
+          INTERNAL_SERVICE_KEYS="web-bff:ci_dummy_web_bff_service_key_32_characters_ok" \
+          PASSWORD_RECOVERY_OTP_HMAC_KEYS="otp-v1:ci_dummy_otp_hmac_secret_min_32_characters_01" \
+          PASSWORD_RECOVERY_OTP_ACTIVE_KEY_ID="otp-v1" \
+          CLAIM_CHECK_ENCRYPTION_KEYS="cc-v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" \
+          CLAIM_CHECK_ACTIVE_KEY_VERSION="cc-v1" \
+          IDENTITY_EMAIL_HMAC_KEY="ci_dummy_email_hmac_key_32_characters_ok" \
+          IDENTITY_GRANT_HMAC_KEY="ci_dummy_grant_hmac_key_32_characters_ok" \
+          CORE_ASSERTION_SIGNING_SECRET="ci_dummy_core_assertion_signing_secret_32_ok" \
           docker compose -f docker-compose.prod.yml config --quiet
 
       - name: Build dev Docker images

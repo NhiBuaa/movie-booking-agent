@@ -5,7 +5,12 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   buildCanonicalNotificationDispatchString,
+  buildEdgeProxySigningMessage,
   detectForbiddenOtpOrUnkeyedHashExposure,
+  EDGE_PROXY_SIGNATURE_HEADER,
+  EDGE_PROXY_SIGNING_VERSION,
+  EDGE_PROXY_TIMESTAMP_HEADER,
+  EDGE_PROXY_VERIFIED_CLIENT_IP_HEADER,
   evaluateCoreAccountEntitlement,
   evaluateCoreGuardPrecedence,
   evaluateCoreSyncHealthRecovery,
@@ -232,6 +237,35 @@ describe('@platform/contracts — 008 Password Recovery schemas, JSON Schema exp
       timestampSec: 1764400000,
       signatureHex: 'a'.repeat(64),
     });
+
+    expect(EDGE_PROXY_VERIFIED_CLIENT_IP_HEADER).toBe('X-Verified-Client-IP');
+    expect(EDGE_PROXY_TIMESTAMP_HEADER).toBe('X-Edge-Proxy-Timestamp');
+    expect(EDGE_PROXY_SIGNATURE_HEADER).toBe('X-Edge-Proxy-Signature');
+    expect(EDGE_PROXY_SIGNING_VERSION).toBe('v1');
+    expect(
+      buildEdgeProxySigningMessage({
+        timestampUtcSeconds: 1764400000,
+        canonicalIp: '203.0.113.10',
+        method: 'post',
+        pathname: '/api/auth/forgot-password/request',
+      })
+    ).toBe('v1\n1764400000\n203.0.113.10\nPOST\n/api/auth/forgot-password/request');
+    expect(
+      buildEdgeProxySigningMessage({
+        timestampUtcSeconds: 1764400000,
+        canonicalIp: '203.0.113.10',
+        method: 'POST',
+        pathname: '/api/auth/forgot-password/request?foo=1',
+      })
+    ).toBeNull();
+    expect(
+      buildEdgeProxySigningMessage({
+        timestampUtcSeconds: 1764400000,
+        canonicalIp: '203.0.113.10',
+        method: 'POST\nGET',
+        pathname: '/api/auth/forgot-password/request',
+      })
+    ).toBeNull();
 
     const macString = buildCanonicalNotificationDispatchString(PASSWORD_RECOVERY_NOTIFICATION_MAC_SAMPLE);
     expect(macString).toContain(PASSWORD_RECOVERY_NOTIFICATION_MAC_SAMPLE.idempotencyKey);

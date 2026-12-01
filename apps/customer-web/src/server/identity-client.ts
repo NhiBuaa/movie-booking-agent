@@ -81,6 +81,24 @@ export function resolveTrustedOrigins(request: Request, explicit?: string[]): st
   return Array.from(new Set(combined.filter(Boolean)));
 }
 
+export function resolveStrictWebOrigins(
+  request: Request,
+  env: Record<string, string | undefined> = process.env,
+  explicit?: string[]
+): string[] {
+  if (explicit && explicit.length > 0) {
+    return explicit;
+  }
+  const envOrigins = parseOriginList(env.WEB_ALLOWED_ORIGINS ?? env.IDENTITY_TRUSTED_WEB_ORIGINS);
+  if (envOrigins.length > 0) {
+    return envOrigins;
+  }
+  if ((env.NODE_ENV ?? process.env.NODE_ENV) === 'production') {
+    return [];
+  }
+  return resolveTrustedOrigins(request);
+}
+
 export function buildSecurityHeaders(extra?: HeadersInit): Headers {
   const headers = new Headers(extra);
   headers.set('Cache-Control', 'no-store, private');

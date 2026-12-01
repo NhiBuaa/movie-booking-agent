@@ -1018,6 +1018,10 @@ export type InternalCoreAuthorizeActionResponse = z.infer<
 
 /** Hằng số và validator ranh giới Caddy Ingress -> Edge Signer -> Web BFF (`H6`, dùng duy nhất EDGE_PROXY_HMAC_SECRET) */
 export const EDGE_PROXY_CADDY_VERIFIED_IP_HEADER = 'X-Caddy-Verified-Client-IP' as const;
+export const EDGE_PROXY_VERIFIED_CLIENT_IP_HEADER = 'X-Verified-Client-IP' as const;
+export const EDGE_PROXY_TIMESTAMP_HEADER = 'X-Edge-Proxy-Timestamp' as const;
+export const EDGE_PROXY_SIGNATURE_HEADER = 'X-Edge-Proxy-Signature' as const;
+export const EDGE_PROXY_SIGNING_VERSION = 'v1' as const;
 export const EDGE_PROXY_HMAC_SECRET_ENV_NAME = 'EDGE_PROXY_HMAC_SECRET' as const;
 export const EDGE_PROXY_TIMESTAMP_MIN_AGE_SECONDS = 0 as const;
 export const EDGE_PROXY_TIMESTAMP_MAX_AGE_SECONDS = 30 as const;
@@ -1195,6 +1199,43 @@ export function validateEdgeProxyProofMetadata(params: {
     return { ok: false, status: 503, reason: 'MALFORMED_SIGNATURE_SHAPE' };
   }
   return { ok: true, verifiedClientIp: canonicalIp, timestampSec, signatureHex };
+}
+
+/**
+ * Dựng payload ký HMAC-SHA256 chuẩn cho ranh giới Edge Signer -> Web BFF (`endpoints.md` §1.1):
+ * `"v1\n${timestamp}\n${canonicalIp}\n${method}\n${pathname}"`.
+ */
+export function buildEdgeProxySigningMessage(params: {
+  timestampUtcSeconds: number;
+  canonicalIp: string;
+  method: string;
+  pathname: string;
+}): string | null {
+  const canonicalIp = normalizeCanonicalIpLiteral(params.canonicalIp);
+  if (!canonicalIp || params.canonicalIp !== canonicalIp) {
+    return null;
+  }
+  if (
+    !Number.isSafeInteger(params.timestampUtcSeconds) ||
+    !EDGE_PROXY_TIMESTAMP_UTC_SECONDS_REGEX.test(String(params.timestampUtcSeconds))
+  ) {
+    return null;
+  }
+  if (/[\r\n\s]/.test(params.method)) {
+    return null;
+  }
+  const normalizedMethod = params.method.toUpperCase();
+  if (!/^[A-Z]+$/.test(normalizedMethod)) {
+    return null;
+  }
+  if (
+    !params.pathname.startsWith('/') ||
+    params.pathname.startsWith('//') ||
+    /[\s\r\n?#\\]/.test(params.pathname)
+  ) {
+    return null;
+  }
+  return `${EDGE_PROXY_SIGNING_VERSION}\n${params.timestampUtcSeconds}\n${canonicalIp}\n${normalizedMethod}\n${params.pathname}`;
 }
 
 /** Claims tối thiểu trên JWT/Short-lived Assertion gửi từ Identity / Cầu nối 006 sang Core (ADR-0008, BR-02, BR-38) */

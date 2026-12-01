@@ -2,13 +2,19 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import net from 'node:net';
 import { pathToFileURL } from 'node:url';
-import { normalizeCanonicalIpLiteral } from '@platform/contracts';
 import {
-  EDGE_CLIENT_IP_SIGNATURE_HEADER,
-  EDGE_CLIENT_IP_TIMESTAMP_HEADER,
-  signVerifiedClientIpHeaders,
-} from './client-ip-signer.ts';
-import { loadEdgeSignerConfig, type EdgeSignerConfig } from './config/env.ts';
+  EDGE_PROXY_CADDY_VERIFIED_IP_HEADER,
+  EDGE_PROXY_SIGNATURE_HEADER,
+  EDGE_PROXY_TIMESTAMP_HEADER,
+  EDGE_PROXY_VERIFIED_CLIENT_IP_HEADER,
+  normalizeCanonicalIpLiteral,
+} from '@platform/contracts';
+import { signVerifiedClientIpHeaders } from './client-ip-signer.ts';
+import {
+  isEdgeSignerPeerAllowed,
+  loadEdgeSignerConfig,
+  type EdgeSignerConfig,
+} from './config/env.ts';
 
 const BLOCKED_LEGACY_PATHS = [
   '/reset-password',
@@ -20,12 +26,18 @@ const BLOCKED_LEGACY_PATHS = [
 ];
 
 const SPOOFABLE_IP_HEADERS = new Set([
-  'x-caddy-verified-client-ip',
-  EDGE_CLIENT_IP_TIMESTAMP_HEADER,
-  EDGE_CLIENT_IP_SIGNATURE_HEADER,
+  EDGE_PROXY_CADDY_VERIFIED_IP_HEADER.toLowerCase(),
+  EDGE_PROXY_VERIFIED_CLIENT_IP_HEADER.toLowerCase(),
+  EDGE_PROXY_TIMESTAMP_HEADER.toLowerCase(),
+  EDGE_PROXY_SIGNATURE_HEADER.toLowerCase(),
+  'x-edge-client-ip-ts',
+  'x-edge-client-ip-sig',
+  'x-original-client-ip',
   'x-forwarded-for',
   'x-real-ip',
   'forwarded',
+  'cf-connecting-ip',
+  'true-client-ip',
   'connection',
   'keep-alive',
   'proxy-authenticate',
@@ -40,7 +52,6 @@ export interface EdgeProxyRuntimeConfig extends EdgeSignerConfig {
   port: number;
   bindHost: string;
   upstreamUrl: URL;
-  trustCaddyHeader: boolean;
 }
 
 export function isBlockedLegacyPath(rawUrlPath: string): boolean {
@@ -60,40 +71,108 @@ export function loadEdgeProxyRuntimeConfig(
   if (upstreamUrl.protocol !== 'http:') {
     throw new Error('EDGE_SIGNER_UPSTREAM_URL must use http:// inside the Compose/local network.');
   }
-  const port = Number.parseInt(env.EDGE_SIGNER_PORT ?? '3000', 10);
+  const defaultPort = base.nodeEnv === 'production' ? '3010' : '3000';
+  const port = Number.parseInt(env.EDGE_SIGNER_PORT ?? defaultPort, 10);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error('EDGE_SIGNER_PORT must be an integer between 0 and 65535.');
   }
   const bindHost = env.EDGE_SIGNER_BIND_HOST?.trim() || '0.0.0.0';
-  const trustCaddyHeader = env.EDGE_SIGNER_TRUST_CADDY_HEADER === 'true';
 
   return {
     ...base,
     port,
     bindHost,
     upstreamUrl,
-    trustCaddyHeader,
   };
 }
 
-function resolveRawClientIp(req: IncomingMessage, config: EdgeProxyRuntimeConfig): string {
-  const socketIp = normalizeCanonicalIpLiteral(req.socket.remoteAddress ?? '');
-  if (
-    config.trustCaddyHeader &&
-    socketIp &&
-    config.trustedProxyPeers.includes(socketIp)
-  ) {
-    const caddyHdr = req.headers['x-caddy-verified-client-ip'];
-    if (typeof caddyHdr === 'string' && caddyHdr.trim().length > 0) {
-      return caddyHdr.trim();
+function readRawHeaderValues(req: IncomingMessage, lowerHeaderName: string): string[] {
+  const values: string[] = [];
+  if (Array.isArray(req.rawHeaders) && req.rawHeaders.length >= 2) {
+    for (let i = 0; i < req.rawHeaders.length; i += 2) {
+      const name = req.rawHeaders[i];
+      if (typeof name === 'string' && name.toLowerCase() === lowerHeaderName) {
+        values.push(req.rawHeaders[i + 1] ?? '');
+      }
     }
+    return values;
   }
-  return req.socket.remoteAddress ?? '';
+
+  const fallback = req.headers[lowerHeaderName];
+  if (fallback === undefined) return [];
+  return Array.isArray(fallback) ? fallback : [fallback];
+}
+
+function resolveVerifiedClientIpForProxy(
+  req: IncomingMessage,
+  config: EdgeProxyRuntimeConfig
+):
+  | { ok: true; clientIp: string }
+  | {
+      ok: false;
+      code:
+        | 'UNTRUSTED_EDGE_PROXY_PEER'
+        | 'MISSING_OR_MULTIVALUE_CADDY_IP_HEADER'
+        | 'INVALID_CADDY_CLIENT_IP';
+    } {
+  const socketIp = normalizeCanonicalIpLiteral(req.socket.remoteAddress ?? '');
+  if (!socketIp) {
+    return { ok: false, code: 'UNTRUSTED_EDGE_PROXY_PEER' };
+  }
+
+  if (!config.trustCaddyHeader) {
+    // Explicit non-production direct dev mode binds identity strictly to the raw TCP peer IP.
+    return { ok: true, clientIp: socketIp };
+  }
+
+  if (!isEdgeSignerPeerAllowed(socketIp, config.allowedPeerBlockList)) {
+    return { ok: false, code: 'UNTRUSTED_EDGE_PROXY_PEER' };
+  }
+
+  const caddyHeaderName = EDGE_PROXY_CADDY_VERIFIED_IP_HEADER.toLowerCase();
+  const headerValues = readRawHeaderValues(req, caddyHeaderName);
+  if (headerValues.length !== 1) {
+    return { ok: false, code: 'MISSING_OR_MULTIVALUE_CADDY_IP_HEADER' };
+  }
+
+  const rawHeaderVal = headerValues[0]!;
+  if (rawHeaderVal.includes(',') || rawHeaderVal !== rawHeaderVal.trim() || rawHeaderVal.length === 0) {
+    return {
+      ok: false,
+      code: rawHeaderVal.includes(',') ? 'MISSING_OR_MULTIVALUE_CADDY_IP_HEADER' : 'INVALID_CADDY_CLIENT_IP',
+    };
+  }
+
+  const canonicalClientIp = normalizeCanonicalIpLiteral(rawHeaderVal);
+  if (!canonicalClientIp) {
+    return { ok: false, code: 'INVALID_CADDY_CLIENT_IP' };
+  }
+
+  return { ok: true, clientIp: canonicalClientIp };
+}
+
+function extractOriginFormPathname(rawUrl: string): string | null {
+  if (!rawUrl.startsWith('/') || rawUrl.startsWith('//') || /[\r\n\0\\]/.test(rawUrl)) {
+    return null;
+  }
+  try {
+    const parsed = new URL(rawUrl, 'http://edge-signer.internal');
+    if (parsed.origin !== 'http://edge-signer.internal') {
+      return null;
+    }
+    return parsed.pathname;
+  } catch {
+    return null;
+  }
 }
 
 function buildUpstreamHeaders(
   req: IncomingMessage,
-  signedHeaders: Record<string, string>
+  signedHeaders: {
+    'x-verified-client-ip': string;
+    'x-edge-proxy-timestamp': string;
+    'x-edge-proxy-signature': string;
+  }
 ): http.OutgoingHttpHeaders {
   const headers: http.OutgoingHttpHeaders = {};
   for (const [key, value] of Object.entries(req.headers)) {
@@ -101,9 +180,9 @@ function buildUpstreamHeaders(
     if (value === undefined || SPOOFABLE_IP_HEADERS.has(lower)) continue;
     headers[key] = value;
   }
-  headers['x-caddy-verified-client-ip'] = signedHeaders['x-caddy-verified-client-ip'];
-  headers['x-edge-client-ip-ts'] = signedHeaders['x-edge-client-ip-ts'];
-  headers['x-edge-client-ip-sig'] = signedHeaders['x-edge-client-ip-sig'];
+  headers['x-verified-client-ip'] = signedHeaders['x-verified-client-ip'];
+  headers['x-edge-proxy-timestamp'] = signedHeaders['x-edge-proxy-timestamp'];
+  headers['x-edge-proxy-signature'] = signedHeaders['x-edge-proxy-signature'];
   return headers;
 }
 
@@ -132,14 +211,14 @@ export async function startEdgeProxyServer(
 
   const server = http.createServer((req, res) => {
     const rawUrl = req.url ?? '/';
-    const reqPath = rawUrl.split('?')[0] ?? '/';
+    const reqPath = extractOriginFormPathname(rawUrl);
 
     if (req.method === 'GET' && reqPath === '/_edge-signer/health') {
       writeJsonResponse(res, 200, { status: 'ok', service: 'edge-signer' });
       return;
     }
 
-    if (isBlockedLegacyPath(rawUrl)) {
+    if (reqPath !== null && isBlockedLegacyPath(reqPath)) {
       writeJsonResponse(res, 404, {
         success: false,
         code: 'NOT_FOUND',
@@ -148,14 +227,30 @@ export async function startEdgeProxyServer(
       return;
     }
 
-    const signed = signVerifiedClientIpHeaders({
-      rawClientIp: resolveRawClientIp(req, config),
-      hmacSecret: config.edgeProxyHmacSecret,
-    });
+    const clientResolution = resolveVerifiedClientIpForProxy(req, config);
+    if (!clientResolution.ok) {
+      writeJsonResponse(res, 503, {
+        success: false,
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Hệ thống tạm thời không thể xác minh nguồn truy cập.',
+      });
+      return;
+    }
+
+    const method = (req.method ?? '').trim().toUpperCase();
+    const signed =
+      reqPath === null
+        ? ({ ok: false, status: 503, code: 'INVALID_REQUEST_TARGET_FOR_EDGE_SIGNER' } as const)
+        : signVerifiedClientIpHeaders({
+            rawClientIp: clientResolution.clientIp,
+            method,
+            pathname: reqPath,
+            hmacSecret: config.edgeProxyHmacSecret,
+          });
     if (!signed.ok) {
       writeJsonResponse(res, 503, {
         success: false,
-        code: signed.code,
+        code: 'SERVICE_UNAVAILABLE',
         message: 'Hệ thống tạm thời không thể xác minh nguồn truy cập.',
       });
       return;
@@ -166,7 +261,7 @@ export async function startEdgeProxyServer(
         hostname: upstreamHost,
         port: upstreamPort,
         path: rawUrl,
-        method: req.method,
+        method,
         headers: buildUpstreamHeaders(req, signed.headers),
       },
       (upstreamRes) => {
@@ -192,12 +287,21 @@ export async function startEdgeProxyServer(
 
   // Forward Next.js dev HMR WebSocket upgrades transparently
   server.on('upgrade', (req, socket, head) => {
+    if (
+      config.trustCaddyHeader &&
+      !isEdgeSignerPeerAllowed(req.socket.remoteAddress, config.allowedPeerBlockList)
+    ) {
+      socket.destroy();
+      return;
+    }
+
     const upstreamSocket = net.connect(upstreamPort, upstreamHost, () => {
       const headerLines = [`${req.method ?? 'GET'} ${req.url ?? '/'} HTTP/${req.httpVersion}`];
       for (let i = 0; i < req.rawHeaders.length; i += 2) {
         const name = req.rawHeaders[i]!;
         const val = req.rawHeaders[i + 1] ?? '';
-        if (SPOOFABLE_IP_HEADERS.has(name.toLowerCase()) && name.toLowerCase() !== 'connection' && name.toLowerCase() !== 'upgrade') {
+        const lower = name.toLowerCase();
+        if (SPOOFABLE_IP_HEADERS.has(lower) && lower !== 'connection' && lower !== 'upgrade') {
           continue;
         }
         headerLines.push(`${name}: ${val}`);

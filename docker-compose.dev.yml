@@ -249,6 +249,7 @@ services:
       EDGE_SIGNER_UPSTREAM_URL: http://customer-web:3000
       EDGE_PROXY_HMAC_SECRET: ${DEV_EDGE_PROXY_HMAC_SECRET:-dev_only_edge_proxy_hmac_secret_32_chars_ok}
       EDGE_SIGNER_TRUST_CADDY_HEADER: "false"
+      EDGE_SIGNER_ALLOWED_PEER_CIDRS: ${EDGE_SIGNER_ALLOWED_PEER_CIDRS:-127.0.0.1/32,::1/128}
     ports:
       - "${DEV_WEB_PORT:-3000}:3000"
     volumes:

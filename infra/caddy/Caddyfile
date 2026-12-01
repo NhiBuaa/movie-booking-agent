@@ -1,5 +1,6 @@
 {
 	servers {
+		trusted_proxies static {$TRUSTED_EDGE_PROXY_CIDRS:127.0.0.1/32 ::1/128}
 		trusted_proxies_strict
 	}
 }
@@ -8,11 +9,31 @@
 	encode gzip
 
 	@blockedResetPaths {
-		path /auth/forgot-password/reset* /api/auth/reset-password* /api/auth/forget-password* /api/auth/request-password-reset* /api/auth/sign-up*
+		path /reset-password* /auth/forgot-password/reset* /api/auth/reset-password* /api/auth/forget-password* /api/auth/request-password-reset* /api/auth/sign-up* /_edge-signer*
 	}
-	respond @blockedResetPaths 404
+	handle @blockedResetPaths {
+		header Referrer-Policy "no-referrer"
+		header Cache-Control "no-store, no-cache, must-revalidate"
+		header Pragma "no-cache"
+		respond 404
+	}
 
-	reverse_proxy customer-web:3000 {
-		header_up X-Caddy-Verified-Client-IP {remote_host}
+	# Strip incoming client-supplied X-Caddy-Verified-Client-IP before reverse_proxy sets {client_ip}
+	# (In Caddy reverse_proxy, header_up deletions apply after sets.)
+	request_header -X-Caddy-Verified-Client-IP
+
+	reverse_proxy {$CADDY_UPSTREAM:edge-signer:3010} {
+		header_up -X-Verified-Client-IP
+		header_up -X-Edge-Proxy-Timestamp
+		header_up -X-Edge-Proxy-Signature
+		header_up -X-Edge-Client-Ip-Ts
+		header_up -X-Edge-Client-Ip-Sig
+		header_up -X-Original-Client-IP
+		header_up -X-Forwarded-For
+		header_up -X-Real-IP
+		header_up -Forwarded
+		header_up -CF-Connecting-IP
+		header_up -True-Client-IP
+		header_up X-Caddy-Verified-Client-IP {client_ip}
 	}
 }
