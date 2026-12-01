@@ -13,6 +13,7 @@ import {
   resolveIdentityBaseUrl,
   resolveTrustedOrigins,
 } from './identity-client.ts';
+import { fetchIdentity } from './identity-transport.ts';
 
 export interface RegisterBffOptions {
   identityBaseUrl?: string;
@@ -98,7 +99,7 @@ function emitSafeBffErrorLog(
  * and strict zero Set-Cookie forwarding on both new and duplicate registrations.
  */
 export function createRegisterBffHandler(options: RegisterBffOptions = {}) {
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = options.fetchImpl ?? fetchIdentity;
   const timeoutMs = options.timeoutMs ?? DEFAULT_IDENTITY_TIMEOUT_MS;
   const logger = options.logger ?? ((line: string) => console.error(line));
 

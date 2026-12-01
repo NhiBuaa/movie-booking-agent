@@ -17,7 +17,7 @@ interface BookingOrderBarProps {
   maxSeats?: number;
   onRemoveSeat: (seatId: string) => void;
   checkoutUrl?: string;
-  onConfirm?: () => void;
+  onConfirm?: (event: React.MouseEvent<HTMLAnchorElement>) => void;
   isDocked?: boolean;
 }
 

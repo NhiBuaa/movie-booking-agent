@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { MailCheck } from 'lucide-react';
 import { UNIFIED_REGISTRATION_SUCCESS_MESSAGE } from '@platform/contracts';
@@ -10,10 +10,12 @@ export interface RegistrationSuccessViewProps {
   message?: string;
   /**
    * Aligns with 007 spec Sec. 166 Case 1/2/3 when integrated with A-02 verification email service.
-   * Defaults to 'unavailable' while A-02 is outside Stage 1 scope.
    */
   resendCapability?: 'unavailable' | 'available' | 'cooldown';
   cooldownSeconds?: number;
+  isResending?: boolean;
+  resendStatusMessage?: string | null;
+  resendErrorMessage?: string | null;
   onResendClick?: () => void;
 }
 
@@ -21,9 +23,15 @@ export const RegistrationSuccessView: React.FC<RegistrationSuccessViewProps> = (
   message,
   resendCapability = 'unavailable',
   cooldownSeconds = 0,
+  isResending = false,
+  resendStatusMessage = null,
+  resendErrorMessage = null,
   onResendClick,
 }) => {
+  const headingRef = useRef<HTMLHeadingElement>(null);
+
   useEffect(() => {
+    headingRef.current?.focus();
     if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
       try {
         window.scrollTo({ top: 0, behavior: 'auto' });
@@ -40,13 +48,17 @@ export const RegistrationSuccessView: React.FC<RegistrationSuccessViewProps> = (
       className={styles.successPanel}
       data-testid="registration-success-view"
       aria-labelledby="registration-success-heading"
-      aria-live="polite"
     >
       <div className={styles.successIconWrap} aria-hidden="true">
         <MailCheck size={28} />
       </div>
 
-      <h1 id="registration-success-heading" className={styles.successTitle}>
+      <h1
+        id="registration-success-heading"
+        ref={headingRef}
+        tabIndex={-1}
+        className={styles.successTitle}
+      >
         Yêu cầu đăng ký đã được tiếp nhận
       </h1>
 
@@ -55,7 +67,11 @@ export const RegistrationSuccessView: React.FC<RegistrationSuccessViewProps> = (
       </p>
 
       <div className={styles.successActions}>
-        <Link href="/auth/login" className={styles.submitBtn}>
+        <Link href="/auth/verify-email" className={styles.submitBtn} data-testid="go-verify-email-link">
+          Nhập mã OTP xác minh email
+        </Link>
+
+        <Link href="/auth/login" className={styles.secondaryActionLink}>
           Quay về đăng nhập
         </Link>
 
@@ -70,8 +86,9 @@ export const RegistrationSuccessView: React.FC<RegistrationSuccessViewProps> = (
             data-testid="resend-verification-btn"
             className={styles.secondaryActionBtn}
             onClick={onResendClick}
+            disabled={isResending}
           >
-            Gửi lại email xác minh
+            {isResending ? 'Đang gửi lại email xác minh...' : 'Gửi lại email xác minh'}
           </button>
         ) : (
           <button
@@ -86,6 +103,18 @@ export const RegistrationSuccessView: React.FC<RegistrationSuccessViewProps> = (
           </button>
         )}
       </div>
+
+      {resendErrorMessage && (
+        <p className={styles.errorAlert} role="alert" data-testid="resend-error-message">
+          {resendErrorMessage}
+        </p>
+      )}
+
+      {resendStatusMessage && (
+        <p className={styles.infoNotice} role="status" data-testid="resend-status-message">
+          {resendStatusMessage}
+        </p>
+      )}
 
       {resendCapability === 'unavailable' && (
         <p className={styles.resendNote} data-testid="resend-unavailable-notice" role="status">

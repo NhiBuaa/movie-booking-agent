@@ -1,8 +1,12 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
+import { mkdtempSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { AccountStatus, SessionMode, type AuthSnapshot } from '@platform/contracts';
+import { createTestIdentityCertificate } from '../../../services/identity-service/tests/helpers/tls-certificate.ts';
 import { GET as getMovies } from '../src/app/api/movies/route.ts';
 import { GET as getMovieById } from '../src/app/api/movies/[id]/route.ts';
 import { GET as getCinemas } from '../src/app/api/cinemas/route.ts';
@@ -21,11 +25,12 @@ import {
   getCinemaCoreWebhookSecret,
   getCinemaCoreTicketSecret,
 } from '../src/server/crypto-utils.ts';
-import type { TicketQrPayload } from '@platform/contracts';
+import type { DayScheduleDto, SeatMapDto, TicketQrPayload } from '@platform/contracts';
 
 const testSessionsByToken = new Map<string, AuthSnapshot>();
 let testIdentityClose: (() => Promise<void>) | undefined;
 let prevIdentityServiceUrl: string | undefined;
+let prevIdentityCaFile: string | undefined;
 
 function tokenForEmail(email: string): string {
   const normalized = email.trim().toLowerCase();
@@ -67,7 +72,11 @@ function authGetHeaders(email: string): Record<string, string> {
 
 describe('BFF Route Handlers — Integration & Contract Validation', () => {
   before(async () => {
-    const server = createServer((req, res) => {
+    const fixture = createTestIdentityCertificate();
+    const tlsDir = mkdtempSync(join(tmpdir(), 'cinora-route-test-tls-'));
+    const caFile = join(tlsDir, 'ca.pem');
+    writeFileSync(caFile, fixture.cert);
+    const server = createServer(fixture, (req, res) => {
       if (req.url === '/api/auth/get-session' && req.method === 'GET') {
         const cookieHeader = req.headers.cookie ?? '';
         const match = /better-auth\.session_token=([^;\s]+)/.exec(cookieHeader);
@@ -81,8 +90,14 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const port = (server.address() as AddressInfo).port;
     prevIdentityServiceUrl = process.env.IDENTITY_SERVICE_URL;
-    process.env.IDENTITY_SERVICE_URL = `http://127.0.0.1:${port}`;
-    testIdentityClose = () => new Promise<void>((resolve) => server.close(() => resolve()));
+    prevIdentityCaFile = process.env.IDENTITY_INTERNAL_CA_FILE;
+    process.env.IDENTITY_SERVICE_URL = `https://127.0.0.1:${port}`;
+    process.env.IDENTITY_INTERNAL_CA_FILE = caFile;
+    testIdentityClose = async () => {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(caFile, { force: true });
+      rmdirSync(tlsDir);
+    };
   });
 
   after(async () => {
@@ -90,6 +105,11 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
       delete process.env.IDENTITY_SERVICE_URL;
     } else {
       process.env.IDENTITY_SERVICE_URL = prevIdentityServiceUrl;
+    }
+    if (prevIdentityCaFile === undefined) {
+      delete process.env.IDENTITY_INTERNAL_CA_FILE;
+    } else {
+      process.env.IDENTITY_INTERNAL_CA_FILE = prevIdentityCaFile;
     }
     await testIdentityClose?.();
   });
@@ -252,6 +272,41 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     const reqNonexistent = new Request('http://localhost:3000/api/seats?showtimeId=nonexistent-slot-999');
     const resNonexistent = await getSeats(reqNonexistent);
     assert.equal(resNonexistent.status, 404);
+  });
+
+  it('resolves the published second-movie schedule into its own canonical seat inventory', async () => {
+    const schedules = await getShowtimes(new Request(
+      'http://localhost:3000/api/showtimes?movieId=movie-2&cinemaId=cgv-vincom-landmark-81&date=04/11'
+    ));
+    const { data: days } = await schedules.json() as { data: DayScheduleDto[] };
+    assert.equal(days.length, 1);
+    const [slot] = days[0].cinemas[0].slots;
+    assert.equal(slot.showtimeId, 'cgv-landmark-slot-tp-04-3');
+    assert.equal(slot.time, '19:30');
+
+    const seats = await getSeats(new Request(
+      `http://localhost:3000/api/seats?showtimeId=${slot.showtimeId}`
+    ));
+    assert.equal(seats.status, 200);
+    assert.match(seats.headers.get('content-type') ?? '', /json/);
+    const { data } = await seats.json() as { data: SeatMapDto };
+    assert.equal(data.showtimeId, slot.showtimeId);
+    assert.equal(data.movieId, 'thanh-pho-khong-ngu');
+    assert.equal(data.showTime, slot.time);
+    assert.equal(data.seats.find(seat => seat.id === 'C5')?.price, slot.pricing.standardPrice);
+
+    const movieWithoutSchedule = await getShowtimes(new Request(
+      'http://localhost:3000/api/showtimes?movieId=mot-ngay-o-da-lat'
+    ));
+    assert.equal(movieWithoutSchedule.status, 200);
+    const { data: unpublishedSlots } = await movieWithoutSchedule.json() as { data: DayScheduleDto[] };
+    assert.deepEqual(unpublishedSlots, []);
+    const unpublishedMovie = await getMovieById(
+      new Request('http://localhost:3000/api/movies/mot-ngay-o-da-lat'),
+      { params: Promise.resolve({ id: 'mot-ngay-o-da-lat' }) },
+    );
+    const { data: details } = await unpublishedMovie.json();
+    assert.equal(details.totalShowtimesCount, 0);
   });
 
   it('Canonical showtime: Aliases share single inventory and block duplicate holds', async () => {
@@ -1193,8 +1248,9 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     const resValidAliasMovies = await getMovies(reqValidAliasMovies);
     assert.equal(resValidAliasMovies.status, 200);
     const bodyValidAliasMovies = (await resValidAliasMovies.json()) as any;
-    assert.equal(bodyValidAliasMovies.data.length, 1);
-    assert.equal(bodyValidAliasMovies.data[0].slug, 'chuyen-tau-cuoi-he');
+    assert.deepEqual(bodyValidAliasMovies.data.map((movie: { slug: string }) => movie.slug), [
+      'chuyen-tau-cuoi-he', 'thanh-pho-khong-ngu',
+    ]);
 
     const reqValidAliasShowtimes = new Request('http://localhost:3000/api/showtimes?movieId=chuyen-tau-cuoi-he&cinemaId=cgv-vincom-dong-khoi');
     const resValidAliasShowtimes = await getShowtimes(reqValidAliasShowtimes);

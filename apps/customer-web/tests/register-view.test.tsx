@@ -140,11 +140,14 @@ describe('A-01 (007) RegisterView, PasswordGuideIndicator, Sakuga gating & Regis
       '/auth/forgot-password'
     );
     const resendBtn = screen.getByTestId('resend-verification-btn');
-    expect(resendBtn).toBeDisabled();
-    expect(resendBtn).not.toHaveAttribute('data-sakuga-button');
-    expect(screen.getByTestId('resend-unavailable-notice')).toHaveTextContent(
-      /Tính năng gửi lại đang chuẩn bị/i
-    );
+    expect(resendBtn).not.toBeDisabled();
+    expect(resendBtn).toHaveAttribute('data-sakuga-button');
+    expect(screen.getByTestId('go-verify-email-link')).toHaveAttribute('href', '/auth/verify-email');
+    expect(screen.queryByTestId('resend-unavailable-notice')).toBeNull();
+    expect(screen.getByTestId('registration-success-view')).not.toHaveAttribute('aria-live');
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: /Yêu cầu đăng ký đã được tiếp nhận/i })).toHaveFocus();
+    });
   });
 
   it('keeps form active and displays honest errors on 503 outage, 400 blocklist, or 429 rate-limit', async () => {

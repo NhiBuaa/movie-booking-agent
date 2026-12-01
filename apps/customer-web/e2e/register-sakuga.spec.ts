@@ -1,8 +1,18 @@
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
 
 const UNIFIED_MESSAGE =
   'Yêu cầu đăng ký đã được tiếp nhận. Nếu địa chỉ email hợp lệ và chưa có tài khoản, hướng dẫn xác minh tài khoản sẽ được gửi đến hộp thư của bạn. Nếu bạn đã có tài khoản từ trước, vui lòng đăng nhập hoặc sử dụng chức năng khôi phục mật khẩu.';
+
+async function activateVisibleControl(control: Locator, isMobile: boolean) {
+  await control.scrollIntoViewIfNeeded();
+  // Scroll events reset the effect. Let Playwright's automatic scroll settle before clicking.
+  await control.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
+  if (isMobile) await control.tap();
+  else await control.click();
+}
 
 test('register secondary buttons & both password eye toggles stay aligned and play Sakuga wedges', async ({
   page,
@@ -33,15 +43,13 @@ test('register secondary buttons & both password eye toggles stay aligned and pl
     confirmBox!.x + confirmBox!.width - 12
   );
 
-  if (isMobile) await googleBtn.tap();
-  else await googleBtn.click();
+  await activateVisibleControl(googleBtn, isMobile);
 
   await expect(page.getByTestId('sso-placeholder-notice')).toBeVisible();
   await expect(wedgePath).toHaveAttribute('d', /^M/, { timeout: 1500 });
   await expect(wedges).toBeHidden({ timeout: 1500 });
 
-  if (isMobile) await eyeBtnPwd.tap();
-  else await eyeBtnPwd.click();
+  await activateVisibleControl(eyeBtnPwd, isMobile);
 
   await expect(pwdInput).toHaveAttribute('type', 'text');
   const eye1Pressed = card.getByRole('button', { name: 'Ẩn mật khẩu khởi tạo' });
@@ -51,8 +59,7 @@ test('register secondary buttons & both password eye toggles stay aligned and pl
   expect(Math.abs(eye1After!.x - eye1Before!.x)).toBeLessThan(6);
   await expect(wedges).toBeHidden({ timeout: 1500 });
 
-  if (isMobile) await eyeBtnConfirm.tap();
-  else await eyeBtnConfirm.click();
+  await activateVisibleControl(eyeBtnConfirm, isMobile);
 
   await expect(confirmInput).toHaveAttribute('type', 'text');
   const eye2Pressed = card.getByRole('button', { name: 'Ẩn mật khẩu xác nhận' });
@@ -78,12 +85,11 @@ test('terms checkbox plays Sakuga VFX on pointer/tap and stays instant on keyboa
   await expect(termsCheckbox).not.toBeChecked();
   await expect(fxCanvas).not.toHaveAttribute('data-playing');
 
-  if (isMobile) await termsLabel.tap();
-  else await termsLabel.click();
+  await activateVisibleControl(termsLabel, isMobile);
 
   await expect(termsCheckbox).toBeChecked();
   await expect(fxCanvas).toHaveAttribute('data-playing', '');
-  expect(await fxCanvas.evaluate((node) => (node as HTMLCanvasElement).width)).toBeGreaterThan(0);
+  await expect.poll(() => fxCanvas.evaluate((node) => (node as HTMLCanvasElement).width)).toBeGreaterThan(0);
   await expect(fxCanvas).not.toHaveAttribute('data-playing', { timeout: 2500 });
 
   await termsCheckbox.focus();
@@ -163,8 +169,9 @@ test('register page keeps plain inputs/CTA/links, submits into neutral success v
   await expect(page.getByTestId('registration-success-view')).toBeVisible();
   await expect(page.getByTestId('registration-success-message')).toContainText(UNIFIED_MESSAGE);
   const resendBtn = page.getByTestId('resend-verification-btn');
-  await expect(resendBtn).toBeDisabled();
-  await expect(resendBtn).not.toHaveAttribute('data-sakuga-button');
+  await expect(resendBtn).toBeEnabled();
+  await expect(resendBtn).toHaveAttribute('data-sakuga-button', 'true');
+  await expect(page.getByTestId('go-verify-email-link')).toHaveAttribute('href', '/auth/verify-email');
 
   // Zero session cookie issued after registration
   expect(await page.evaluate(() => document.cookie)).toBe('');

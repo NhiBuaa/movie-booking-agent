@@ -20,6 +20,14 @@ import { hashForTimingEqualization, hashRawArgon2id } from '../password-hash.ts'
 import type { RegisterRateLimiter } from '../register-limiter.ts';
 import type { IdentityRouteContext, IdentityRouteHandler } from '../server.ts';
 import { generateUUIDv7 } from '../utils/uuid.ts';
+import type { VerificationLimiter } from '../verification-limiter.ts';
+import {
+  forwardPendingAuditEvents,
+  issueEmailVerificationChallengeDrizzleTx,
+  resolveDbNow,
+  type AuditCollectorForwarder,
+  type SourceAuditEventInput,
+} from './email-verification.ts';
 
 const PWD2_NFC_PREFIX = 'pwd2-nfc:';
 
@@ -28,6 +36,7 @@ export interface CreateRegisterCustomerHandlerOptions {
   pool: pg.Pool;
   now?: () => Date;
   rateLimiter?: RegisterRateLimiter;
+  verificationLimiter?: VerificationLimiter;
   loadBlocklist?: () => Promise<ReadonlySet<string>>;
   withHashConcurrencySlot?: <T>(
     fn: () => Promise<T>
@@ -37,6 +46,8 @@ export interface CreateRegisterCustomerHandlerOptions {
    * to verify atomic 4-table rollback semantics under failure injection.
    */
   beforeOutboxInsertHook?: (ctx: { userId: string }) => Promise<void> | void;
+  auditForwarder?: AuditCollectorForwarder;
+  mandatoryAuditWriter?: (event: SourceAuditEventInput) => Promise<void>;
 }
 
 function jsonResponse(
@@ -75,7 +86,15 @@ function extractFieldErrors(issues: ReadonlyArray<{ path: PropertyKey[]; message
 export function createRegisterCustomerHandler(
   options: CreateRegisterCustomerHandlerOptions
 ): IdentityRouteHandler {
-  const { pool, rateLimiter, beforeOutboxInsertHook } = options;
+  const {
+    config,
+    pool,
+    rateLimiter,
+    verificationLimiter,
+    beforeOutboxInsertHook,
+    auditForwarder,
+    mandatoryAuditWriter,
+  } = options;
   const now = options.now ?? (() => new Date());
   const db = drizzle(pool, { schema });
   const loadBlocklist = options.loadBlocklist ?? (() => loadRegistrationBlocklist());
@@ -305,7 +324,7 @@ export function createRegisterCustomerHandler(
           },
         };
 
-        await db.transaction(async (tx) => {
+        const issuance = await db.transaction(async (tx) => {
           await tx.insert(schema.users).values({
             id: userId,
             name: normalized.fullName,
@@ -349,7 +368,32 @@ export function createRegisterCustomerHandler(
             retryCount: 0,
             createdAt: currentNow,
           });
+
+          return issueEmailVerificationChallengeDrizzleTx({
+            tx,
+            userId,
+            email: normalized.email,
+            emailVersion: 1,
+            now: options.now,
+            config,
+            correlationId: outboxId,
+            actorType: 'GUEST',
+            reasonCode: 'CUSTOMER_REGISTRATION_A01',
+            auditWriter: mandatoryAuditWriter,
+          });
         });
+
+        if (verificationLimiter?.setResendCooldownFromIssuedAt) {
+          try {
+            const afterCommit = await resolveDbNow(pool, options.now);
+            await verificationLimiter.setResendCooldownFromIssuedAt(normalized.email, issuance.issuedAt, afterCommit);
+          } catch {
+            // The durable challenge enforces the cooldown even if its mirror is unavailable.
+            ctx.logStep('register_verification_cooldown', performance.now() - started, 'COOLDOWN_SYNC_FAILED', 'error');
+          }
+        }
+
+        await forwardPendingAuditEvents(pool, auditForwarder, issuance.auditIds);
 
         ctx.logStep('register_created', performance.now() - started, 'REGISTER_CREATED', 'ok');
         return jsonResponse(

@@ -3,7 +3,7 @@
 import React, { useState, useMemo } from 'react';
 import { Minus, Plus, X } from 'lucide-react';
 import type { Seat } from '../model/types.ts';
-import { groupSeatsByRow, formatCurrency } from '../model/booking-logic.ts';
+import { groupSeatsByRow, formatCurrency, isSeatUnavailable } from '../model/booking-logic.ts';
 import { ScreenCurve } from './ScreenCurve.tsx';
 import styles from '../styles/seat-grid.module.css';
 
@@ -28,6 +28,15 @@ export const SeatGrid: React.FC<SeatGridProps> = ({
   const rowKeys = useMemo(() => {
     return Object.keys(rowsMap).sort();
   }, [rowsMap]);
+
+  const columnGroups = useMemo(() => {
+    const columns = [...new Set(seats.map((seat) => seat.number))].sort((a, b) => a - b);
+    return [
+      columns.filter((column) => column <= 2),
+      columns.filter((column) => column > 2 && column <= 10),
+      columns.filter((column) => column > 10),
+    ].filter((group) => group.length > 0);
+  }, [seats]);
 
   // Find currently hovered seat and its pair (if Sweetbox)
   const hoveredSeat = useMemo(() => {
@@ -60,26 +69,26 @@ export const SeatGrid: React.FC<SeatGridProps> = ({
     return `Ghế thường ${seat.label} · ${formatCurrency(seat.price)} · ${statusText}`;
   };
 
-  // Helper to split row into 3 standard theater groups
   const renderSeatGroups = (rowSeats: Seat[]) => {
-    const group1 = rowSeats.filter((s) => s.number >= 1 && s.number <= 2);
-    const group2 = rowSeats.filter((s) => s.number >= 3 && s.number <= 10);
-    const group3 = rowSeats.filter((s) => s.number >= 11 && s.number <= 12);
-
-    const renderGroup = (group: Seat[]) => (
+    const seatsByColumn = new Map(rowSeats.map((seat) => [seat.number, seat]));
+    const renderGroup = (columns: number[]) => (
       <div className={styles.seatGroup}>
-        {group.map((seat) => {
+        {columns.map((column) => {
+          const seat = seatsByColumn.get(column);
+          if (!seat) {
+            return <span key={column} className={styles.colNumberItem} aria-hidden="true" />;
+          }
           const isSelected = selectedSeatIds.includes(seat.id);
-          const isSold = seat.status === 'reserved' || seat.status === 'held';
+          const unavailable = isSeatUnavailable(seat);
           const isSweetbox = seat.type === 'sweetbox';
           const isPairHovered =
-            !isSold &&
+            !unavailable &&
             !isSelected &&
             isSweetbox &&
             Boolean(hoveredPairId && seat.pairId === hoveredPairId);
 
           let seatClass = styles.seat;
-          if (isSold) {
+          if (unavailable) {
             seatClass += ` ${styles.seatSold}`;
           } else if (isSelected) {
             seatClass += ` ${styles.seatSelected}`;
@@ -94,18 +103,20 @@ export const SeatGrid: React.FC<SeatGridProps> = ({
             seatClass += ` ${styles.seatAvailable}`;
           }
 
-          const statusText = isSold
-            ? 'Đã bán'
-            : isSelected
-            ? 'Đang chọn'
-            : 'Còn trống';
+          const statusText = {
+            available: isSelected ? 'Đang chọn' : 'Còn trống',
+            selected: 'Đang chọn',
+            held: 'Đang giữ',
+            reserved: 'Đã bán',
+            maintenance: 'Đang bảo trì',
+          }[seat.status] ?? 'Không khả dụng';
 
           return (
             <button
               key={seat.id}
               type="button"
               className={seatClass}
-              disabled={isSold}
+              disabled={unavailable}
               onClick={() => onToggleSeat(seat.id)}
               onMouseEnter={() => setHoveredSeatId(seat.id)}
               onMouseLeave={() => setHoveredSeatId(null)}
@@ -118,7 +129,7 @@ export const SeatGrid: React.FC<SeatGridProps> = ({
               data-pair-id={seat.pairId}
             >
               <span>{seat.label}</span>
-              {isSold && (
+              {unavailable && (
                 <span className={styles.soldMark}>
                   <X size={10} strokeWidth={2} aria-hidden="true" />
                 </span>
@@ -129,15 +140,12 @@ export const SeatGrid: React.FC<SeatGridProps> = ({
       </div>
     );
 
-    return (
-      <>
-        {renderGroup(group1)}
-        <div className={styles.aisleGap} aria-hidden="true" />
-        {renderGroup(group2)}
-        <div className={styles.aisleGap} aria-hidden="true" />
-        {renderGroup(group3)}
-      </>
-    );
+    return columnGroups.map((columns, index) => (
+      <React.Fragment key={columns[0]}>
+        {index > 0 && <div className={styles.aisleGap} aria-hidden="true" />}
+        {renderGroup(columns)}
+      </React.Fragment>
+    ));
   };
 
   return (
@@ -154,26 +162,16 @@ export const SeatGrid: React.FC<SeatGridProps> = ({
           {/* 2. Column Number Indicator Row */}
           <div className={styles.colNumbersRow} aria-hidden="true">
             <div className={styles.rowLetter} />
-            <div className={styles.colNumberGroup}>
-              <div className={styles.colNumberItem}>1</div>
-              <div className={styles.colNumberItem}>2</div>
-            </div>
-            <div className={styles.colNumberAisle} />
-            <div className={styles.colNumberGroup}>
-              <div className={styles.colNumberItem}>3</div>
-              <div className={styles.colNumberItem}>4</div>
-              <div className={styles.colNumberItem}>5</div>
-              <div className={styles.colNumberItem}>6</div>
-              <div className={styles.colNumberItem}>7</div>
-              <div className={styles.colNumberItem}>8</div>
-              <div className={styles.colNumberItem}>9</div>
-              <div className={styles.colNumberItem}>10</div>
-            </div>
-            <div className={styles.colNumberAisle} />
-            <div className={styles.colNumberGroup}>
-              <div className={styles.colNumberItem}>11</div>
-              <div className={styles.colNumberItem}>12</div>
-            </div>
+            {columnGroups.map((columns, index) => (
+              <React.Fragment key={columns[0]}>
+                {index > 0 && <div className={styles.colNumberAisle} />}
+                <div className={styles.colNumberGroup}>
+                  {columns.map((column) => (
+                    <div key={column} className={styles.colNumberItem}>{column}</div>
+                  ))}
+                </div>
+              </React.Fragment>
+            ))}
             <div className={styles.rowLetter} />
           </div>
 

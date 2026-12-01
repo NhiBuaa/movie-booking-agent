@@ -86,8 +86,8 @@ bên ngoài hoặc quyền sử dụng tài sản của họ.
 - [CONTEXT.md](../../CONTEXT.md), [đặc tả BFF](../../docs/05-specs/002-web-bff-routes/spec.md),
   [đặc tả A-03](../../docs/05-specs/006-customer-login/spec.md) và
   [đặc tả A-01](../../docs/05-specs/007-customer-registration/spec.md) phân biệt phần đã xác thực thật với phần còn mô phỏng:
-  đăng nhập (`/auth/login`) và đăng ký (`/auth/register`, `POST /api/auth/register`) khách hàng Web đã nối tới `services/identity-service` cùng `AuthContext` kiểm tra phía máy chủ,
-  trong khi gửi lại email xác minh (`A-02`), `loyalty_members` phía Core và adapter hold/đơn/thanh toán vẫn chưa kích hoạt runtime hoặc dùng bộ nhớ tiến trình.
+  đăng nhập (`/auth/login`) và đăng ký (`/auth/register`, `POST /api/auth/register`) khách hàng Web đã nối tới `services/identity-service` cùng `AuthContext` kiểm tra phía máy chủ.
+  [A-02 Giai đoạn 1](../../docs/05-specs/009-email-verification/spec.md) trên checkout tính năng thêm gửi lại sau đăng ký, xác minh tại `/auth/verify-email` và từ Hồ sơ, cùng bước quay lại chọn ghế sau xác minh. Cổng xác minh tại API Web dùng phiên Identity. Adapter hold/đơn/thanh toán vẫn dùng bộ nhớ tiến trình và đồng bộ `loyalty_members` phía Core còn mở.
 - Màn hình, dữ liệu/ảnh mẫu và hợp đồng không chứng minh đối tác rạp, quyền nội dung,
   lời chứng thực của khách hàng, hiệu năng hay giao dịch thật. Init không tái kiểm chứng runtime.
 

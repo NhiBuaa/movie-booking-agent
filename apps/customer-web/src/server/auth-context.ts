@@ -5,6 +5,7 @@ import {
   type AuthContext,
 } from '@platform/contracts';
 import { resolveIdentityBaseUrl } from './identity-client.ts';
+import { fetchIdentity } from './identity-transport.ts';
 
 export type CustomerAuthAction = 'mutate' | 'read_or_cancel';
 
@@ -174,7 +175,7 @@ export async function resolveServerAuthContext(
     };
   }
 
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = options.fetchImpl ?? fetchIdentity;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
