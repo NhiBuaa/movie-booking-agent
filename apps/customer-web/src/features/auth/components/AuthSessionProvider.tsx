@@ -158,7 +158,8 @@ export const AuthSessionProvider: React.FC<{ children: React.ReactNode }> = ({ c
         getState: () => store.getState(),
         runWithAuthLock: (fn) => store.runWithAuthLock(fn),
         clearSessionIfMatches: (expected) => store.clearSessionIfMatches(expected),
-        adoptSessionFromFence: (snap) => store.adoptSessionFromFence(snap),
+        lockUnverifiedSessionIfMatches: (expected) => store.lockUnverifiedSessionIfMatches(expected),
+        adoptSessionFromFence: (snap, expected) => store.adoptSessionFromFence(snap, expected),
       },
     }),
     [store, storeState]

@@ -99,6 +99,8 @@ function drawShadedShape(
 
 export function createSakugaFxStage(canvas: HTMLCanvasElement): SakugaFxStage {
   let frame = 0;
+  let stepToken = 0;
+  let stepping = false;
   let lastFrameAt = 0;
   let clock = 0;
   let disposed = false;
@@ -127,9 +129,28 @@ export function createSakugaFxStage(canvas: HTMLCanvasElement): SakugaFxStage {
     canvas.height = 0;
   };
 
+  const hasPendingWork = () =>
+    particles.length > 0 || timers.length > 0 || frameRunners.size > 0;
+
+  const cancelScheduledFrame = () => {
+    stepToken += 1;
+    if (frame) {
+      cancelAnimationFrame(frame);
+      frame = 0;
+    }
+  };
+
+  const scheduleNextFrame = () => {
+    if (disposed || preference?.matches || stepping || frame !== 0 || !hasPendingWork()) {
+      return;
+    }
+    const token = stepToken;
+    lastFrameAt = typeof performance !== 'undefined' ? performance.now() : 0;
+    frame = requestAnimationFrame((now) => step(now, token));
+  };
+
   const reset = () => {
-    cancelAnimationFrame(frame);
-    frame = 0;
+    cancelScheduledFrame();
     particles = [];
     timers = [];
     frameRunners.clear();
@@ -138,69 +159,87 @@ export function createSakugaFxStage(canvas: HTMLCanvasElement): SakugaFxStage {
   };
 
   const ensureRunning = () => {
-    if (frame || disposed) return;
-    lastFrameAt = typeof performance !== 'undefined' ? performance.now() : 0;
-    frame = requestAnimationFrame(step);
+    scheduleNextFrame();
   };
 
-  const step = (now: number) => {
+  const step = (now: number, token: number) => {
     frame = 0;
-    if (disposed) return;
-
-    const dt = Math.min(0.034, Math.max(0, (now - lastFrameAt) / 1000));
-    lastFrameAt = now;
-    clock += dt;
-
-    if (timers.length > 0) {
-      const due = timers.filter((item) => item.at <= clock).sort((a, b) => a.at - b.at);
-      if (due.length > 0) {
-        timers = timers.filter((item) => item.at > clock);
-        due.forEach((item) => item.fire());
-      }
-    }
-
-    for (const runner of [...frameRunners]) {
-      if (!runner(dt)) {
-        frameRunners.delete(runner);
-      }
-    }
-
-    particles = particles.filter((p) => {
-      p.t += dt;
-      return p.t < p.life;
-    });
-
-    if (particles.length > 0 && canRenderCanvas()) {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      const targetWidth = Math.round(vw * dpr);
-      const targetHeight = Math.round(vh * dpr);
-      if (canvas.width !== targetWidth) canvas.width = targetWidth;
-      if (canvas.height !== targetHeight) canvas.height = targetHeight;
-
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        canvas.setAttribute('data-playing', '');
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.clearRect(0, 0, vw, vh);
-        ctx.translate(-window.scrollX, -window.scrollY);
-        ctx.lineJoin = ctx.lineCap = 'round';
-        for (const p of particles) {
-          ctx.save();
-          p.draw(ctx, p.t / p.life, p.t);
-          ctx.restore();
-        }
-      }
-    } else if (particles.length === 0) {
-      clearCanvas();
-    }
-
-    if (particles.length === 0 && timers.length === 0 && frameRunners.size === 0) {
+    if (token !== stepToken || disposed || preference?.matches) {
       return;
     }
 
-    frame = requestAnimationFrame(step);
+    stepping = true;
+    try {
+      const dt = Math.min(0.034, Math.max(0, (now - lastFrameAt) / 1000));
+      lastFrameAt = now;
+      clock += dt;
+
+      if (timers.length > 0) {
+        const due = timers.filter((item) => item.at <= clock).sort((a, b) => a.at - b.at);
+        if (due.length > 0) {
+          timers = timers.filter((item) => item.at > clock);
+          due.forEach((item) => {
+            if (token === stepToken && !disposed && !preference?.matches) {
+              item.fire();
+            }
+          });
+        }
+      }
+
+      if (token !== stepToken || disposed || preference?.matches) {
+        return;
+      }
+
+      for (const runner of [...frameRunners]) {
+        if (token !== stepToken || disposed || preference?.matches) {
+          return;
+        }
+        if (!runner(dt)) {
+          frameRunners.delete(runner);
+        }
+      }
+
+      if (token !== stepToken || disposed || preference?.matches) {
+        return;
+      }
+
+      particles = particles.filter((p) => {
+        p.t += dt;
+        return p.t < p.life;
+      });
+
+      if (particles.length > 0 && canRenderCanvas()) {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const targetWidth = Math.round(vw * dpr);
+        const targetHeight = Math.round(vh * dpr);
+        if (canvas.width !== targetWidth) canvas.width = targetWidth;
+        if (canvas.height !== targetHeight) canvas.height = targetHeight;
+
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          canvas.setAttribute('data-playing', '');
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, vw, vh);
+          ctx.translate(-window.scrollX, -window.scrollY);
+          ctx.lineJoin = ctx.lineCap = 'round';
+          for (const p of particles) {
+            ctx.save();
+            p.draw(ctx, p.t / p.life, p.t);
+            ctx.restore();
+          }
+        }
+      } else if (particles.length === 0) {
+        clearCanvas();
+      }
+    } finally {
+      stepping = false;
+    }
+
+    if (token === stepToken) {
+      scheduleNextFrame();
+    }
   };
 
   const handlePreferenceChange = () => {

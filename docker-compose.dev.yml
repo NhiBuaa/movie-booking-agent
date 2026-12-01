@@ -123,7 +123,7 @@ services:
       - ./infra/dev-mailbox:/app/dev-mailbox:ro
     command: ["node", "/app/dev-mailbox/server.ts"]
     ports:
-      - "${DEV_MAILBOX_PORT:-8025}:4025"
+      - "127.0.0.1:${DEV_MAILBOX_PORT:-8025}:4025"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4025/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 5s

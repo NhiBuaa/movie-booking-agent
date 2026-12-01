@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type pg from 'pg';
 import { z } from 'zod';
+import { runInPgTransaction } from '../infrastructure/db/pg-tx.ts';
 import { DELIVERY_OUTCOME_ORDER } from './claim-check-email.worker.ts';
 
 export const ResendWebhookEventTypeSchema = z.enum([
@@ -131,21 +132,17 @@ export class WebhookReconciliationUseCase {
     const intentRefTag = extractIntentRefTagFromWebhook(ev.data.tags);
     const targetOutcome = EVENT_TO_DELIVERY_OUTCOME[ev.type];
 
-    const client = await this.pool.connect();
-    try {
-      await client.query('BEGIN');
-
+    return await runInPgTransaction(this.pool, async (client) => {
       // Check dedup first via email_webhook_events
       const dupCheck = await client.query<{ svix_id: string }>(
         `SELECT svix_id FROM email_webhook_events WHERE svix_id = $1::varchar FOR UPDATE`,
         [params.svixId]
       );
       if (dupCheck.rows.length > 0) {
-        await client.query('COMMIT');
         return { duplicate: true, matched: true, intentId: null, linkedAttemptId: null };
       }
 
-      // Match by tags.intent_ref OR intent.provider_message_id
+      // Unified lock order: intent FOR UPDATE -> attempt FOR UPDATE
       const intentRes = await client.query<{
         id: string;
         status: string;
@@ -171,7 +168,6 @@ export class WebhookReconciliationUseCase {
            ON CONFLICT (svix_id) DO NOTHING`,
           [crypto.randomUUID(), params.svixId, providerMessageId, ev.type]
         );
-        await client.query('COMMIT');
         return { duplicate: false, matched: false, intentId: null, linkedAttemptId: null };
       }
 
@@ -232,14 +228,17 @@ export class WebhookReconciliationUseCase {
         }
       }
 
+      const clearLease = nextStatus !== 'SENDING';
       await client.query(
         `UPDATE email_dispatch_intents
          SET delivery_outcome = $2::varchar,
              status = $3::varchar,
              provider_message_id = COALESCE(provider_message_id, $4::varchar),
+             lease_owner = CASE WHEN $5::boolean THEN NULL ELSE lease_owner END,
+             lease_expires_at = CASE WHEN $5::boolean THEN NULL ELSE lease_expires_at END,
              updated_at = clock_timestamp()
          WHERE id = $1::uuid`,
-        [intent.id, nextOutcome, nextStatus, providerMessageId]
+        [intent.id, nextOutcome, nextStatus, providerMessageId, clearLease]
       );
 
       await client.query(
@@ -251,7 +250,6 @@ export class WebhookReconciliationUseCase {
         [params.svixId, intent.id, linkedAttemptId, providerMessageId, ev.type, ev.created_at]
       );
 
-      await client.query('COMMIT');
       return {
         duplicate: false,
         matched: true,
@@ -260,11 +258,6 @@ export class WebhookReconciliationUseCase {
         deliveryOutcome: nextOutcome,
         intentStatus: nextStatus,
       };
-    } catch (err) {
-      await client.query('ROLLBACK').catch(() => undefined);
-      throw err;
-    } finally {
-      client.release();
-    }
+    });
   }
 }

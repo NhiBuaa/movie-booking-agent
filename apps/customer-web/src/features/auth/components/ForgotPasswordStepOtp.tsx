@@ -18,6 +18,7 @@ export interface ForgotPasswordStepOtpProps {
   estimatedExpired: boolean;
   errorMessage: string | null;
   statusAnnouncement: string;
+  showTryLoginLink?: boolean;
 }
 
 export const ForgotPasswordStepOtp: React.FC<ForgotPasswordStepOtpProps> = ({
@@ -33,6 +34,7 @@ export const ForgotPasswordStepOtp: React.FC<ForgotPasswordStepOtpProps> = ({
   estimatedExpired,
   errorMessage,
   statusAnnouncement,
+  showTryLoginLink = false,
 }) => {
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
 
@@ -88,7 +90,7 @@ export const ForgotPasswordStepOtp: React.FC<ForgotPasswordStepOtpProps> = ({
   };
 
   const otpJoined = digits.join('');
-  const canSubmitOtp = /^\d{6}$/.test(otpJoined) && !submitting;
+  const canSubmitOtp = /^\d{6}$/.test(otpJoined) && !submitting && !resending;
 
   return (
     <form className={styles.form} onSubmit={onSubmitOtp} noValidate>
@@ -120,7 +122,20 @@ export const ForgotPasswordStepOtp: React.FC<ForgotPasswordStepOtpProps> = ({
       {errorMessage ? (
         <div className={styles.errorAlert} role="alert" data-testid="recovery-step2-error">
           <AlertCircle size={18} color="#da291c" style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
-          <span>{errorMessage}</span>
+          <div>
+            <span>{errorMessage}</span>
+            {showTryLoginLink ? (
+              <div style={{ marginTop: 8 }}>
+                <Link
+                  href="/auth/login"
+                  className={styles.resendBtn}
+                  data-testid="recovery-try-login-link"
+                >
+                  Thử đăng nhập với mật khẩu mới
+                </Link>
+              </div>
+            ) : null}
+          </div>
         </div>
       ) : null}
 

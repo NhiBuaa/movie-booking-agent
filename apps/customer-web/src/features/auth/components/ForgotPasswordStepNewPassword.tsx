@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import Link from 'next/link';
 import { AlertCircle, CheckCircle2, Eye, EyeOff, Lock, ShieldAlert } from 'lucide-react';
 import { validateResetPasswordPairClient } from '@platform/contracts';
 import { calculatePasswordStrength } from '../model/auth-state';
@@ -10,12 +11,14 @@ export interface ForgotPasswordStepNewPasswordProps {
   onSubmitNewPassword: (newPassword: string, confirmPassword: string) => void;
   submitting: boolean;
   errorMessage: string | null;
+  showTryLoginLink?: boolean;
 }
 
 export const ForgotPasswordStepNewPassword: React.FC<ForgotPasswordStepNewPasswordProps> = ({
   onSubmitNewPassword,
   submitting,
   errorMessage,
+  showTryLoginLink = false,
 }) => {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -63,7 +66,20 @@ export const ForgotPasswordStepNewPassword: React.FC<ForgotPasswordStepNewPasswo
       {errorMessage ? (
         <div className={styles.errorAlert} role="alert" data-testid="recovery-step3-error">
           <AlertCircle size={18} color="#da291c" style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
-          <span>{errorMessage}</span>
+          <div>
+            <span>{errorMessage}</span>
+            {showTryLoginLink ? (
+              <div style={{ marginTop: 8 }}>
+                <Link
+                  href="/auth/login"
+                  className={styles.resendBtn}
+                  data-testid="recovery-try-login-link"
+                >
+                  Thử đăng nhập với mật khẩu mới
+                </Link>
+              </div>
+            ) : null}
+          </div>
         </div>
       ) : null}
 

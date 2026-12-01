@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import { runInPgTransaction } from '../infrastructure/db/pg-tx.ts';
 
 export interface ReapStaleLeasesReport {
   requeuedToFailedCount: number;
@@ -7,9 +8,10 @@ export interface ReapStaleLeasesReport {
 
 /**
  * T033 — Reaps expired SENDING worker leases (lease_expires_at <= clock_timestamp()):
- * - Marks the in-flight ATTEMPTING row as AMBIGUOUS_TIMEOUT.
- * - Moves intent either to FAILED (for remaining retries <= max_attempts) or
- *   DELIVERY_UNCERTAIN (when exhausted with unresolved ambiguous timeout — NEVER EXHAUSTED).
+ * - Uses strict lock order: intent (FOR UPDATE SKIP LOCKED) -> attempt (FOR UPDATE).
+ * - Marks the in-flight ATTEMPTING row as AMBIGUOUS_TIMEOUT BEFORE evaluating retry budget.
+ * - Moves intent either to FAILED (for remaining retries < max_attempts) or
+ *   DELIVERY_UNCERTAIN (when exhausted with unresolved ambiguous timeout — NEVER EXHAUSTED / NEVER attempt 6).
  */
 export class StaleLeaseReaperWorker {
   private readonly pool: pg.Pool;
@@ -27,21 +29,21 @@ export class StaleLeaseReaperWorker {
       return { requeuedToFailedCount: 0, movedToUncertainCount: 0 };
     }
     this.running = true;
-    let requeuedToFailedCount = 0;
-    let movedToUncertainCount = 0;
 
     try {
-      const client = await this.pool.connect();
-      try {
-        await client.query('BEGIN');
+      return await runInPgTransaction(this.pool, async (client) => {
+        let requeuedToFailedCount = 0;
+        let movedToUncertainCount = 0;
 
         const staleIntents = await client.query<{
           id: string;
           attempt_count: number;
           max_attempts: number;
           worker_epoch: number;
+          claim_expired: boolean;
         }>(
-          `SELECT id, attempt_count, max_attempts, worker_epoch
+          `SELECT id, attempt_count, max_attempts, worker_epoch,
+                  claim_expires_at <= clock_timestamp() AS claim_expired
            FROM email_dispatch_intents
            WHERE status = 'SENDING'
              AND lease_expires_at IS NOT NULL
@@ -53,6 +55,16 @@ export class StaleLeaseReaperWorker {
         );
 
         for (const intent of staleIntents.rows) {
+          // Lock attempts for this intent AFTER locking intent (unified intent -> attempt lock order)
+          await client.query(
+            `SELECT id
+             FROM email_delivery_attempts
+             WHERE intent_id = $1::uuid
+             ORDER BY attempt_number ASC
+             FOR UPDATE`,
+            [intent.id]
+          );
+
           await client.query(
             `UPDATE email_delivery_attempts
              SET status = 'AMBIGUOUS_TIMEOUT', error_code = 'WORKER_LEASE_EXPIRED'
@@ -60,9 +72,23 @@ export class StaleLeaseReaperWorker {
             [intent.id, intent.worker_epoch]
           );
 
+          const ambRes = await client.query<{ has_ambiguous: boolean }>(
+            `SELECT EXISTS(
+               SELECT 1 FROM email_delivery_attempts
+               WHERE intent_id = $1::uuid AND status = 'AMBIGUOUS_TIMEOUT'
+             ) AS has_ambiguous`,
+            [intent.id]
+          );
+          const hasAmbiguous = Boolean(ambRes.rows[0]?.has_ambiguous);
           const exhausted = intent.attempt_count >= intent.max_attempts;
-          const nextStatus = exhausted ? 'DELIVERY_UNCERTAIN' : 'FAILED';
-          await client.query(
+          const nextStatus =
+            exhausted || intent.claim_expired
+              ? hasAmbiguous
+                ? 'DELIVERY_UNCERTAIN'
+                : 'EXHAUSTED'
+              : 'FAILED';
+
+          const updatedRes = await client.query(
             `UPDATE email_dispatch_intents
              SET status = $2::varchar,
                  last_error_code = 'WORKER_LEASE_EXPIRED',
@@ -74,18 +100,14 @@ export class StaleLeaseReaperWorker {
             [intent.id, nextStatus, intent.worker_epoch]
           );
 
-          if (exhausted) movedToUncertainCount += 1;
-          else requeuedToFailedCount += 1;
+          if ((updatedRes.rowCount ?? 0) === 1) {
+            if (nextStatus === 'DELIVERY_UNCERTAIN') movedToUncertainCount += 1;
+            else if (nextStatus === 'FAILED') requeuedToFailedCount += 1;
+          }
         }
 
-        await client.query('COMMIT');
         return { requeuedToFailedCount, movedToUncertainCount };
-      } catch (err) {
-        await client.query('ROLLBACK').catch(() => undefined);
-        throw err;
-      } finally {
-        client.release();
-      }
+      });
     } finally {
       this.running = false;
     }

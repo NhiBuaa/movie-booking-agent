@@ -630,21 +630,28 @@ export class VerifyOtpUseCase {
   }
 
   private async quarantineStaleMarker(requestId: string, verificationId: string): Promise<void> {
-    await this.pool
-      .query(
+    try {
+      const upd = await this.pool.query(
         `UPDATE password_recovery_verify_intakes
          SET marker_status = 'QUARANTINED'
          WHERE request_id = $1::varchar AND marker_status = 'PROCESSING_OTP'`,
         [requestId]
-      )
-      .catch(() => undefined);
-    await this.rateLimiter.markQuarantinedCycleHint(verificationId);
+      );
+      if ((upd.rowCount ?? 0) > 0) {
+        await this.rateLimiter.markQuarantinedCycleHint(verificationId);
+      }
+    } catch {
+      // PG reconciliation remains authoritative even if error-path quarantine update fails
+    }
   }
 }
 
 /**
- * R2 PostgreSQL-authoritative reconciliation for unresolved PROCESSING_OTP / QUARANTINED markers
- * after rollback or lost COMMIT ACK (independent of Redis TTL expiration).
+ * R2 PostgreSQL-authoritative reconciliation for unresolved PROCESSING_OTP / QUARANTINED markers:
+ * - Preserves active PROCESSING_OTP whose owner is still working before the safe deadline.
+ * - Acquires locks in exact order: (1) users -> (2) verifications -> (3) claim_check_payloads
+ *   -> (4) password_recovery_reset_grants -> (5) password_recovery_verify_intakes FOR UPDATE.
+ * - Re-reads marker status, request owner, and verification cycle state AFTER locking before any mutation.
  */
 export async function reconcileVerifyIntakes(pool: pg.Pool, batchSize = 100): Promise<{
   reconciledUncertainCount: number;
@@ -655,11 +662,24 @@ export async function reconcileVerifyIntakes(pool: pg.Pool, batchSize = 100): Pr
     request_id: string;
     verification_id: string | null;
     user_id: string | null;
+    marker_status: string;
   }>(
-    `SELECT id, request_id, verification_id, user_id
-     FROM password_recovery_verify_intakes
-     WHERE marker_status IN ('PROCESSING_OTP', 'QUARANTINED')
-     ORDER BY created_at ASC
+    `SELECT vi.id, vi.request_id, vi.verification_id, vi.user_id, vi.marker_status
+     FROM password_recovery_verify_intakes vi
+     LEFT JOIN verifications v ON v.id = vi.verification_id
+     WHERE vi.marker_status = 'QUARANTINED'
+        OR (
+          vi.marker_status = 'PROCESSING_OTP'
+          AND (
+            vi.verification_id IS NULL
+            OR vi.user_id IS NULL
+            OR v.id IS NULL
+            OR v.status <> 'PENDING'
+            OR v.expires_at <= clock_timestamp()
+            OR vi.expires_at <= clock_timestamp()
+          )
+        )
+     ORDER BY vi.created_at ASC
      LIMIT $1`,
     [batchSize]
   );
@@ -668,48 +688,95 @@ export async function reconcileVerifyIntakes(pool: pg.Pool, batchSize = 100): Pr
   let reconciledExpiredCount = 0;
 
   for (const row of unresolved.rows) {
-    if (!row.verification_id || !row.user_id) {
-      await pool.query(
-        `UPDATE password_recovery_verify_intakes
-         SET marker_status = 'RESOLVED', resolution_outcome = 'RECONCILED_EXPIRED', resolved_at = clock_timestamp()
-         WHERE id = $1::uuid`,
-        [row.id]
-      );
-      reconciledExpiredCount += 1;
-      continue;
-    }
-
     const client = await pool.connect();
+    let rollbackErr: Error | boolean | undefined;
     try {
       await client.query('BEGIN');
-      await client.query(`SELECT id FROM users WHERE id = $1::uuid FOR UPDATE`, [row.user_id]);
-      const vRes = await client.query<{ status: string | null; expired: boolean }>(
-        `SELECT status, expires_at <= clock_timestamp() AS expired
-         FROM verifications WHERE id = $1::uuid FOR UPDATE`,
-        [row.verification_id]
-      );
-      const verif = vRes.rows[0];
-      await client.query(
-        `SELECT id FROM claim_check_payloads WHERE reference_id = $1::uuid AND purpose = 'PASSWORD_RESET' FOR UPDATE`,
-        [row.verification_id]
-      );
-      await client.query(
-        `SELECT id FROM password_recovery_verify_intakes WHERE id = $1::uuid FOR UPDATE`,
+
+      let verif: { id: string; status: string | null; expired: boolean } | undefined;
+      if (row.user_id && row.verification_id) {
+        // Lock order strictly matches Tx A2 / Tx B: (1) users -> (2) verifications -> (3) claim_check -> (4) reset_grants -> (5) verify_intakes
+        await client.query(`SELECT id FROM users WHERE id = $1::uuid FOR UPDATE`, [row.user_id]);
+        const vRes = await client.query<{ id: string; status: string | null; expired: boolean }>(
+          `SELECT id, status, expires_at <= clock_timestamp() AS expired
+           FROM verifications WHERE id = $1::uuid FOR UPDATE`,
+          [row.verification_id]
+        );
+        verif = vRes.rows[0];
+        await client.query(
+          `SELECT id FROM claim_check_payloads WHERE reference_id = $1::uuid AND purpose = 'PASSWORD_RESET' FOR UPDATE`,
+          [row.verification_id]
+        );
+        await client.query(
+          `SELECT id FROM password_recovery_reset_grants WHERE user_id = $1::uuid AND status = 'ACTIVE' FOR UPDATE`,
+          [row.user_id]
+        );
+      }
+
+      const markerRes = await client.query<{
+        id: string;
+        request_id: string;
+        verification_id: string | null;
+        user_id: string | null;
+        marker_status: string;
+        marker_expired: boolean;
+      }>(
+        `SELECT id, request_id, verification_id, user_id, marker_status,
+                expires_at <= clock_timestamp() AS marker_expired
+         FROM password_recovery_verify_intakes
+         WHERE id = $1::uuid
+         FOR UPDATE`,
         [row.id]
       );
+      const marker = markerRes.rows[0];
+
+      // Re-read status and owning request/association AFTER acquiring locks
+      if (
+        !marker ||
+        (marker.marker_status !== 'QUARANTINED' && marker.marker_status !== 'PROCESSING_OTP') ||
+        marker.request_id !== row.request_id ||
+        marker.verification_id !== row.verification_id ||
+        marker.user_id !== row.user_id
+      ) {
+        await client.query('COMMIT');
+        continue;
+      }
+
+      if (!marker.verification_id || !marker.user_id) {
+        if (marker.marker_status === 'QUARANTINED' || marker.marker_expired) {
+          await client.query(
+            `UPDATE password_recovery_verify_intakes
+             SET marker_status = 'RESOLVED', resolution_outcome = 'RECONCILED_EXPIRED', resolved_at = clock_timestamp()
+             WHERE id = $1::uuid`,
+            [marker.id]
+          );
+          reconciledExpiredCount += 1;
+        }
+        await client.query('COMMIT');
+        continue;
+      }
+
+      // Keep active PROCESSING_OTP whose owner is still working before safe deadline
+      const isConfirmedQuarantined = marker.marker_status === 'QUARANTINED';
+      const cycleMissingOrEnded = !verif || verif.status !== 'PENDING';
+      const deadlineReached = Boolean(verif?.expired) || marker.marker_expired;
+      if (!isConfirmedQuarantined && !cycleMissingOrEnded && !deadlineReached) {
+        await client.query('COMMIT');
+        continue;
+      }
 
       if (!verif || verif.expired) {
         await client.query(
           `UPDATE claim_check_payloads
            SET status = 'EXPIRED', encrypted_payload = NULL, revoked_at = COALESCE(revoked_at, clock_timestamp())
            WHERE reference_id = $1::uuid AND purpose = 'PASSWORD_RESET' AND status = 'ACTIVE'`,
-          [row.verification_id]
+          [marker.verification_id]
         );
         await client.query(
           `UPDATE password_recovery_verify_intakes
            SET marker_status = 'RESOLVED', resolution_outcome = 'RECONCILED_EXPIRED', resolved_at = clock_timestamp()
            WHERE id = $1::uuid`,
-          [row.id]
+          [marker.id]
         );
         reconciledExpiredCount += 1;
       } else {
@@ -718,28 +785,32 @@ export async function reconcileVerifyIntakes(pool: pg.Pool, batchSize = 100): Pr
             `UPDATE verifications
              SET status = 'REVOKED', revocation_reason = 'ATTEMPT_TRACKING_UNCERTAIN', updated_at = clock_timestamp()
              WHERE id = $1::uuid`,
-            [row.verification_id]
+            [marker.verification_id]
           );
           await client.query(
             `UPDATE claim_check_payloads
              SET status = 'REVOKED', encrypted_payload = NULL, revoked_at = clock_timestamp()
              WHERE reference_id = $1::uuid AND purpose = 'PASSWORD_RESET' AND status = 'ACTIVE'`,
-            [row.verification_id]
+            [marker.verification_id]
           );
         }
         await client.query(
           `UPDATE password_recovery_verify_intakes
            SET marker_status = 'RESOLVED', resolution_outcome = 'RECONCILED_REVOKED_UNCERTAIN', resolved_at = clock_timestamp()
            WHERE id = $1::uuid`,
-          [row.id]
+          [marker.id]
         );
         reconciledUncertainCount += 1;
       }
       await client.query('COMMIT');
     } catch {
-      await client.query('ROLLBACK').catch(() => undefined);
+      try {
+        await client.query('ROLLBACK');
+      } catch (rbErr) {
+        rollbackErr = rbErr instanceof Error ? rbErr : true;
+      }
     } finally {
-      client.release();
+      client.release(rollbackErr);
     }
   }
 

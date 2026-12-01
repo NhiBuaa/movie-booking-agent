@@ -121,7 +121,7 @@ function renderHtmlDashboard(emails: readonly CapturedEmail[]): string {
 </html>`;
 }
 
-export async function startDevMailboxServer(port = 4025, bindHost = '0.0.0.0') {
+export async function startDevMailboxServer(port = 4025, bindHost = '127.0.0.1') {
   if (process.env.NODE_ENV === 'production') {
     throw new Error('dev-mailbox must never run when NODE_ENV=production.');
   }
@@ -219,7 +219,7 @@ const isEntrypoint =
 
 if (isEntrypoint) {
   const port = Number.parseInt(process.env.DEV_MAILBOX_PORT ?? '4025', 10);
-  const bindHost = process.env.DEV_MAILBOX_BIND_HOST ?? '0.0.0.0';
+  const bindHost = process.env.DEV_MAILBOX_BIND_HOST ?? '127.0.0.1';
   const started = await startDevMailboxServer(port, bindHost);
   console.info(JSON.stringify({ component: 'dev-mailbox', step: 'startup', baseUrl: started.baseUrl }));
 }

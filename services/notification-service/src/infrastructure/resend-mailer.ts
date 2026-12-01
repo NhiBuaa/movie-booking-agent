@@ -22,6 +22,7 @@ export interface ResendMailerTransport {
     senderIdentity: ClaimCheckSenderIdentity;
     to: string;
     rendered: RenderedOtpEmail;
+    timeoutMs?: number;
   }): Promise<ResendSendOutcome>;
 }
 
@@ -33,12 +34,16 @@ export function createHttpResendMailer(options: {
 }): ResendMailerTransport {
   const baseUrl = (options.baseUrl ?? 'https://api.resend.com').replace(/\/+$/, '');
   const fetchImpl = options.fetchImpl ?? fetch;
-  const timeoutMs = options.timeoutMs ?? 8000;
+  const maxConfiguredTimeoutMs = options.timeoutMs ?? 8000;
 
   return {
     async sendEmail(params) {
+      const effectiveTimeoutMs = Math.max(
+        1,
+        Math.min(maxConfiguredTimeoutMs, params.timeoutMs ?? maxConfiguredTimeoutMs)
+      );
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const timer = setTimeout(() => controller.abort(), effectiveTimeoutMs);
       try {
         const response = await fetchImpl(`${baseUrl}/emails`, {
           method: 'POST',

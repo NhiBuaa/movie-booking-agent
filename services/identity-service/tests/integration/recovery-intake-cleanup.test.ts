@@ -53,14 +53,14 @@ describe('T030 — RecoveryIntakeCleanupWorker R10 (both intake_requests & verif
     );
 
     // 4 cases on password_recovery_verify_intakes:
-    // (a) PROCESSING_OTP expired -> PROTECTED (R2)
-    // (b) QUARANTINED expired -> PROTECTED (R2)
+    // (a) Active PROCESSING_OTP (expires +10m on PENDING non-expired OTP) -> PROTECTED while owner works (R2)
+    // (b) QUARANTINED expired (orphaned, no verif) -> RECONCILED to RESOLVED and PURGED per retention!
     // (c) RESOLVED expired pointing to STILL-PENDING non-expired OTP -> PROTECTED (R10)
     // (d) RESOLVED expired pointing to CONSUMED/finished OTP -> PURGEABLE
     await env.pool.query(
       `INSERT INTO password_recovery_verify_intakes (id, request_id, email_hmac, canonical_ip_hmac, verification_id, user_id, marker_status, resolution_outcome, expires_at)
        VALUES
-         ($1::uuid, 'vi-proc', $5::char(64), $5::char(64), $6::uuid, $8::uuid, 'PROCESSING_OTP', NULL, clock_timestamp() - interval '5 minutes'),
+         ($1::uuid, 'vi-proc', $5::char(64), $5::char(64), $6::uuid, $8::uuid, 'PROCESSING_OTP', NULL, clock_timestamp() + interval '10 minutes'),
          ($2::uuid, 'vi-quar', $5::char(64), $5::char(64), NULL, NULL, 'QUARANTINED', NULL, clock_timestamp() - interval '5 minutes'),
          ($3::uuid, 'vi-res-pending', $5::char(64), $5::char(64), $6::uuid, $8::uuid, 'RESOLVED', 'REJECTED_NON_ATTEMPT_CAUSE', clock_timestamp() - interval '5 minutes'),
          ($4::uuid, 'vi-res-done', $5::char(64), $5::char(64), $7::uuid, $8::uuid, 'RESOLVED', 'OTP_VERIFIED_GRANT_ISSUED', clock_timestamp() - interval '5 minutes')`,
@@ -79,11 +79,17 @@ describe('T030 — RecoveryIntakeCleanupWorker R10 (both intake_requests & verif
     const worker = new RecoveryIntakeCleanupWorker(env.pool);
     const r1 = await worker.runOnce();
     expect(r1.expiredIntakeRequestsCount).toBe(2);
-    expect(r1.purgedVerifyIntakesCount).toBe(1);
+    expect(r1.reconciledExpiredCount).toBe(1);
+    expect(r1.purgedVerifyIntakesCount).toBe(2); // vi-res-done + reconciled vi-quar
 
     // Idempotent second run changes 0 rows
     const r2 = await worker.runOnce();
-    expect(r2).toEqual({ expiredIntakeRequestsCount: 0, purgedVerifyIntakesCount: 0 });
+    expect(r2).toEqual({
+      reconciledUncertainCount: 0,
+      reconciledExpiredCount: 0,
+      expiredIntakeRequestsCount: 0,
+      purgedVerifyIntakesCount: 0,
+    });
 
     const reqRows = await env.pool.query<{ id: string; status: string; encrypted_email: string | null }>(
       `SELECT id, status, encrypted_email FROM password_recovery_intake_requests WHERE id = ANY($1::uuid[])`,
@@ -94,13 +100,12 @@ describe('T030 — RecoveryIntakeCleanupWorker R10 (both intake_requests & verif
       expect(row.encrypted_email).toBeNull();
     }
 
-    const survivingVerify = await env.pool.query<{ request_id: string }>(
-      `SELECT request_id FROM password_recovery_verify_intakes ORDER BY request_id`
+    const survivingVerify = await env.pool.query<{ request_id: string; marker_status: string }>(
+      `SELECT request_id, marker_status FROM password_recovery_verify_intakes ORDER BY request_id`
     );
-    expect(survivingVerify.rows.map((r) => r.request_id)).toEqual([
-      'vi-proc',
-      'vi-quar',
-      'vi-res-pending',
+    expect(survivingVerify.rows).toEqual([
+      { request_id: 'vi-proc', marker_status: 'PROCESSING_OTP' },
+      { request_id: 'vi-res-pending', marker_status: 'RESOLVED' },
     ]);
 
     // Verify Pha B processor seeing EXPIRED row stops without issuing OTP

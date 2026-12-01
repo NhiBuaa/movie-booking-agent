@@ -73,19 +73,33 @@ export const ForgotPasswordWizardView: React.FC<ForgotPasswordWizardViewProps> =
   // RAM-only Step 2 -> Step 3 proof (NEVER persisted to URL, localStorage, sessionStorage, or cookies)
   const [resetGrantToken, setResetGrantToken] = useState<string | null>(null);
 
-  // Stale-response sequence guard when changing email or retrying steps
+  // Stale-response sequence guard & abort controller when changing email or resending OTP
   const recoveryFlowSeqRef = useRef(0);
+  const activeControllerRef = useRef<AbortController | null>(null);
   const sakugaScopeRef = useRef<HTMLDivElement>(null);
   const fxCanvasRef = useRef<HTMLCanvasElement>(null);
+
+  const abortInFlightRequest = () => {
+    if (activeControllerRef.current) {
+      activeControllerRef.current.abort();
+      activeControllerRef.current = null;
+    }
+  };
 
   useEffect(() => {
     const scope = sakugaScopeRef.current;
     const fxCanvas = fxCanvasRef.current;
-    if (scope && fxCanvas) return startSakugaAuthSurface(scope, fxCanvas);
+    const cleanupSakuga = scope && fxCanvas ? startSakugaAuthSurface(scope, fxCanvas) : undefined;
+    return () => {
+      cleanupSakuga?.();
+      abortInFlightRequest();
+    };
   }, []);
 
   const [submitting, setSubmitting] = useState(false);
   const [resending, setResending] = useState(false);
+  const [confirmAckLost, setConfirmAckLost] = useState(false);
+  const [cacheCleanupWarning, setCacheCleanupWarning] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusAnnouncement, setStatusAnnouncement] = useState('');
   const [cooldownEndMs, setCooldownEndMs] = useState<number>(0);
@@ -131,9 +145,13 @@ export const ForgotPasswordWizardView: React.FC<ForgotPasswordWizardViewProps> =
       return;
     }
 
+    abortInFlightRequest();
     const seqAtSend = ++recoveryFlowSeqRef.current;
+    setConfirmAckLost(false);
+    setCacheCleanupWarning(null);
     setSubmitting(true);
     const controller = new AbortController();
+    activeControllerRef.current = controller;
     const timeoutId = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
     try {
@@ -169,17 +187,29 @@ export const ForgotPasswordWizardView: React.FC<ForgotPasswordWizardViewProps> =
       setErrorMessage(PUBLIC_RECOVERY_ERROR_MESSAGES.SERVICE_UNAVAILABLE);
     } finally {
       window.clearTimeout(timeoutId);
-      setSubmitting(false);
+      if (activeControllerRef.current === controller) {
+        activeControllerRef.current = null;
+      }
+      if (seqAtSend === recoveryFlowSeqRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
   const handleResendOtp = async () => {
     if (resending || cooldownRemaining > 0) return;
+    // Increment flow sequence BEFORE any async work to invalidate any older in-flight verify cycle
+    abortInFlightRequest();
+    const seqAtSend = ++recoveryFlowSeqRef.current;
+    setSubmitting(false);
+    setConfirmAckLost(false);
+    setCacheCleanupWarning(null);
     setErrorMessage(null);
-    const seqAtSend = recoveryFlowSeqRef.current;
+    setDigits(['', '', '', '', '', '']);
     setResending(true);
 
     const controller = new AbortController();
+    activeControllerRef.current = controller;
     const timeoutId = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
       const res = await postBffJson('/api/auth/forgot-password/resend', { email: enteredEmail }, controller.signal);
@@ -216,13 +246,23 @@ export const ForgotPasswordWizardView: React.FC<ForgotPasswordWizardViewProps> =
       setStatusAnnouncement(msg);
     } finally {
       window.clearTimeout(timeoutId);
-      setResending(false);
+      if (activeControllerRef.current === controller) {
+        activeControllerRef.current = null;
+      }
+      if (seqAtSend === recoveryFlowSeqRef.current) {
+        setResending(false);
+      }
     }
   };
 
   const handleChangeEmail = () => {
+    abortInFlightRequest();
     recoveryFlowSeqRef.current += 1;
+    setSubmitting(false);
+    setResending(false);
     setResetGrantToken(null);
+    setConfirmAckLost(false);
+    setCacheCleanupWarning(null);
     setErrorMessage(null);
     setStatusAnnouncement('');
     setStep('EMAIL');
@@ -230,7 +270,7 @@ export const ForgotPasswordWizardView: React.FC<ForgotPasswordWizardViewProps> =
 
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || resending) return;
     const otpCode = digits.join('');
     if (!/^\d{6}$/.test(otpCode)) {
       const msg = 'Mã OTP phải gồm đúng 6 chữ số (ví dụ: 012345).';
@@ -239,10 +279,13 @@ export const ForgotPasswordWizardView: React.FC<ForgotPasswordWizardViewProps> =
       return;
     }
 
+    abortInFlightRequest();
     const seqAtSend = recoveryFlowSeqRef.current;
+    setConfirmAckLost(false);
     setErrorMessage(null);
     setSubmitting(true);
     const controller = new AbortController();
+    activeControllerRef.current = controller;
     const timeoutId = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
     try {
@@ -281,7 +324,12 @@ export const ForgotPasswordWizardView: React.FC<ForgotPasswordWizardViewProps> =
       setStatusAnnouncement(msg);
     } finally {
       window.clearTimeout(timeoutId);
-      setSubmitting(false);
+      if (activeControllerRef.current === controller) {
+        activeControllerRef.current = null;
+      }
+      if (seqAtSend === recoveryFlowSeqRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
@@ -290,6 +338,7 @@ export const ForgotPasswordWizardView: React.FC<ForgotPasswordWizardViewProps> =
     setErrorMessage(null);
     setSubmitting(true);
 
+    abortInFlightRequest();
     const seqAtSend = recoveryFlowSeqRef.current;
     const confirmAnchor = authSession?.cacheFenceStore
       ? captureConfirmSendAnchor(authSession.cacheFenceStore)
@@ -300,6 +349,7 @@ export const ForgotPasswordWizardView: React.FC<ForgotPasswordWizardViewProps> =
         };
 
     const controller = new AbortController();
+    activeControllerRef.current = controller;
     const timeoutId = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
     try {
@@ -316,40 +366,77 @@ export const ForgotPasswordWizardView: React.FC<ForgotPasswordWizardViewProps> =
           setErrorMessage(PUBLIC_RECOVERY_ERROR_MESSAGES.INTERNAL_ERROR);
           return;
         }
-        // Wipe RAM grant token immediately after acceptance
+        // Wipe RAM grant token immediately after server confirms password update
         setResetGrantToken(null);
-        if (authSession?.cacheFenceStore) {
-          await executeWebConfirmCacheFence({
-            anchor: confirmAnchor,
-            confirmResult: {
+        setConfirmAckLost(false);
+        setErrorMessage(null);
+
+        // Post-200 cache/storage cleanup errors MUST NOT turn confirmed password change into password-save error
+        try {
+          if (authSession?.cacheFenceStore) {
+            await executeWebConfirmCacheFence({
+              anchor: confirmAnchor,
+              confirmResult: {
+                currentClientSessionInvalidated: parsed.data.currentClientSessionInvalidated,
+              },
+              store: authSession.cacheFenceStore,
+              getSession: () => authClient.getSession(),
+            });
+          }
+          if (onSessionCacheFence) {
+            await onSessionCacheFence({
               currentClientSessionInvalidated: parsed.data.currentClientSessionInvalidated,
-            },
-            store: authSession.cacheFenceStore,
-            getSession: () => authClient.getSession(),
-          });
-        }
-        if (onSessionCacheFence) {
-          await onSessionCacheFence({
-            currentClientSessionInvalidated: parsed.data.currentClientSessionInvalidated,
-          });
+            });
+          }
+        } catch {
+          setCacheCleanupWarning(
+            'Mật khẩu mới đã được lưu trên hệ thống, nhưng bước dọn bộ nhớ đệm trình duyệt gặp sự cố. Bạn vẫn có thể tiếp tục đăng nhập lại bằng mật khẩu mới.'
+          );
         }
         setStep('DONE');
         return;
       }
 
       const code = (res.json as { code?: string } | null)?.code;
+      if (code === 'INVALID_OR_EXPIRED_RESET_GRANT') {
+        setResetGrantToken(null);
+        setDigits(['', '', '', '', '', '']);
+        const msg = confirmAckLost
+          ? 'Yêu cầu xác nhận trước đó có thể đã hoàn tất khi mất kết nối, nên mã xác thực đổi mật khẩu hiện không còn hiệu lực. Bạn có thể thử đăng nhập với mật khẩu mới hoặc xin mã OTP mới.'
+          : (res.json as { message?: string } | null)?.message ||
+            'Phiên đặt lại mật khẩu đã hết hạn hoặc bị thay thế. Vui lòng nhập mã OTP mới nhất hoặc gửi lại mã OTP.';
+        setErrorMessage(msg);
+        setStatusAnnouncement(msg);
+        setStep('OTP');
+        return;
+      }
+
+      if (res.status >= 500 || code === 'SERVICE_UNAVAILABLE' || !res.json) {
+        setConfirmAckLost(true);
+        setErrorMessage(
+          'Chưa nhận được xác nhận từ máy chủ; yêu cầu đổi mật khẩu có thể đã hoàn tất hoặc chưa kịp lưu. Bạn có thể thử đăng nhập bằng mật khẩu mới hoặc thử lại.'
+        );
+        return;
+      }
+
       const msg =
         (res.json as { message?: string } | null)?.message ||
         PUBLIC_RECOVERY_ERROR_MESSAGES.SERVICE_UNAVAILABLE;
       setErrorMessage(msg);
-      if (code === 'INVALID_OR_EXPIRED_RESET_GRANT') {
-        setResetGrantToken(null);
-      }
     } catch {
-      setErrorMessage(PUBLIC_RECOVERY_ERROR_MESSAGES.SERVICE_UNAVAILABLE);
+      if (seqAtSend !== recoveryFlowSeqRef.current) return;
+      setConfirmAckLost(true);
+      setErrorMessage(
+        'Mất kết nối trong lúc chờ xác nhận lưu mật khẩu; thay đổi có thể đã được ghi nhận. Bạn có thể thử đăng nhập với mật khẩu mới hoặc thử lại.'
+      );
     } finally {
       window.clearTimeout(timeoutId);
-      setSubmitting(false);
+      if (activeControllerRef.current === controller) {
+        activeControllerRef.current = null;
+      }
+      if (seqAtSend === recoveryFlowSeqRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
@@ -421,6 +508,7 @@ export const ForgotPasswordWizardView: React.FC<ForgotPasswordWizardViewProps> =
                 estimatedExpired={estimatedExpired}
                 errorMessage={errorMessage}
                 statusAnnouncement={statusAnnouncement}
+                showTryLoginLink={confirmAckLost}
               />
             ) : null}
 
@@ -429,6 +517,7 @@ export const ForgotPasswordWizardView: React.FC<ForgotPasswordWizardViewProps> =
                 onSubmitNewPassword={handleConfirmNewPassword}
                 submitting={submitting}
                 errorMessage={errorMessage}
+                showTryLoginLink={confirmAckLost}
               />
             ) : null}
 
@@ -443,6 +532,16 @@ export const ForgotPasswordWizardView: React.FC<ForgotPasswordWizardViewProps> =
                     Mật khẩu mới đã có hiệu lực và toàn bộ phiên đăng nhập trước đó đã được đăng xuất an toàn. Vui lòng đăng nhập lại bằng mật khẩu mới.
                   </p>
                 </div>
+
+                {cacheCleanupWarning ? (
+                  <div
+                    className={styles.infoNotice}
+                    role="status"
+                    data-testid="recovery-cache-cleanup-warning"
+                  >
+                    <span>{cacheCleanupWarning}</span>
+                  </div>
+                ) : null}
 
                 <Link href="/auth/login" className={styles.submitBtn} data-testid="recovery-go-login-btn">
                   Đăng nhập với mật khẩu mới

@@ -93,6 +93,11 @@ describe('T036 — PWD-001..007 Policy, NFD/NFC, Argon2id Dual Verifier, Fail-Se
          VALUES ($1::uuid, $2::uuid, 'enc-mfa-secret', true)`,
         [generateUUIDv7(), uid]
       );
+      await env.pool.query(
+        `INSERT INTO two_factor_backup_codes (id, user_id, code_hash, generation, is_active, used)
+         VALUES ($1::uuid, $2::uuid, $3::varchar, 1, true, false)`,
+        [generateUUIDv7(), uid, 'b'.repeat(64)]
+      );
     }
     await env.pool.query(
       `INSERT INTO verifications (
@@ -373,10 +378,17 @@ describe('T036 — PWD-001..007 Policy, NFD/NFC, Argon2id Dual Verifier, Fail-Se
     // Q3: NEVER flip email_verified!
     expect(pcUser.rows[0]).toEqual({ email_verified: false, status: 'PENDING_CLOSURE' });
 
+    // Record-preservation proof only: TOTP + backup codes stay intact across A-05 confirm
+    // (runtime MFA enforcement at A-03 login boundary is tested separately via HTTP in recovery-happy-path.test.ts)
     const pcMfa = await env.pool.query<{ verified: boolean }>(
       `SELECT verified FROM two_factors WHERE user_id = $1::uuid`,
       [pendingClosure.uid]
     );
     expect(pcMfa.rows[0]?.verified).toBe(true);
+    const pcBackupCodes = await env.pool.query<{ is_active: boolean; used: boolean }>(
+      `SELECT is_active, used FROM two_factor_backup_codes WHERE user_id = $1::uuid`,
+      [pendingClosure.uid]
+    );
+    expect(pcBackupCodes.rows).toEqual([{ is_active: true, used: false }]);
   });
 });

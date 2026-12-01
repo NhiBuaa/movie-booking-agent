@@ -2,23 +2,46 @@ import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 
 const MAX_SEEN_EVENT_IDS = 2000;
+const DEFAULT_RELAY_PAGE_SIZE = 50;
+
+export interface DevOutboxRelayCursor {
+  createdAtPg: string;
+  id: string;
+}
+
+export interface DevOutboxRelayCursorState {
+  cursor: DevOutboxRelayCursor | null;
+}
 
 export async function runDevOutboxRelayCycle(params: {
   pool: pg.Pool;
   ingestUrl: string;
   internalServiceKey: string;
   seenIds: Set<string>;
+  cursorState?: DevOutboxRelayCursorState;
+  pageSize?: number;
   fetchImpl?: typeof fetch;
 }): Promise<number> {
   const fetchImpl = params.fetchImpl ?? fetch;
-  const rows = await params.pool.query<{ id: string; payload: unknown }>(
-    `SELECT id, payload
+  const cursorState = params.cursorState ?? { cursor: null };
+  const pageSize = Math.max(1, Math.min(params.pageSize ?? DEFAULT_RELAY_PAGE_SIZE, 200));
+
+  const rows = await params.pool.query<{
+    id: string;
+    payload: unknown;
+    created_at_cursor: string;
+  }>(
+    `SELECT id,
+            payload,
+            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_cursor
      FROM outbox_events
      WHERE topic = 'SECURITY_EMAIL_DISPATCH'
        AND event_type = 'SECURITY_EMAIL_DISPATCH_REQUESTED'
        AND created_at >= clock_timestamp() - interval '15 minutes'
+       AND ($1::timestamptz IS NULL OR (created_at, id) > ($1::timestamptz, $2::uuid))
      ORDER BY created_at ASC, id ASC
-     LIMIT 50`
+     LIMIT $3::integer`,
+    [cursorState.cursor?.createdAtPg ?? null, cursorState.cursor?.id ?? null, pageSize]
   );
 
   let relayedCount = 0;
@@ -42,9 +65,22 @@ export async function runDevOutboxRelayCycle(params: {
         relayedCount += 1;
       }
     } catch {
-      // Transient retry on next poll interval; Notification persists deduplication by source_event_id
+      // Transient retry on next wrap-around pass; Notification persists deduplication by source_event_id
     }
   }
+
+  // Advance keyset cursor across all fetched rows (including un-acked/failed rows) so items beyond page 1 never starve;
+  // wrap cursor back to null once the end of the current window is reached so failed items retry on the next pass.
+  const lastRow = rows.rows.at(-1);
+  if (!lastRow || rows.rows.length < pageSize) {
+    cursorState.cursor = null;
+  } else {
+    cursorState.cursor = {
+      createdAtPg: lastRow.created_at_cursor,
+      id: lastRow.id,
+    };
+  }
+
   return relayedCount;
 }
 
@@ -68,6 +104,7 @@ if (isEntrypoint) {
 
   const pool = new pg.Pool({ connectionString: databaseUrl, max: 3 });
   const seenIds = new Set<string>();
+  const cursorState: DevOutboxRelayCursorState = { cursor: null };
   console.info(JSON.stringify({ component: 'dev-outbox-relay', step: 'startup', ingestUrl }));
 
   let active = true;
@@ -78,6 +115,7 @@ if (isEntrypoint) {
         ingestUrl,
         internalServiceKey,
         seenIds,
+        cursorState,
       }).catch(() => 0);
       if (relayed > 0) {
         console.info(JSON.stringify({ component: 'dev-outbox-relay', step: 'relayed', count: relayed }));

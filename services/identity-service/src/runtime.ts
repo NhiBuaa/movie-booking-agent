@@ -43,6 +43,7 @@ export interface StartedIdentityRuntime {
 
 export interface StartIdentityRuntimeOptions {
   enableBackgroundWorkers?: boolean;
+  recoveryCleanupIntervalMs?: number;
 }
 
 export async function startConfiguredIdentityRuntime(
@@ -144,7 +145,11 @@ export async function startConfiguredIdentityRuntime(
       pool,
       recoveryConfig.claimCheckMetadataRetentionAfterExpiryMinutes
     );
-    recoveryIntakeCleanupWorker = new RecoveryIntakeCleanupWorker(pool);
+    recoveryIntakeCleanupWorker = new RecoveryIntakeCleanupWorker(
+      pool,
+      100,
+      options.recoveryCleanupIntervalMs ?? 60_000
+    );
 
     if (options.enableBackgroundWorkers) {
       intakeProcessor.start(250);

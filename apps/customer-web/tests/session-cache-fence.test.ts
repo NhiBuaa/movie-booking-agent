@@ -364,4 +364,204 @@ describe('T040 — R6 Web Session & Partitioned Client Cache Fence', () => {
     expect(storage.dump()[`${prefixB}cart`]).toBe('cart-b');
     expect(storage.dump()[`${prefixA}cart`]).toBeUndefined();
   });
+
+  it('returns immediate no-op BEFORE accessing storage or getSession when currentClientSessionInvalidated=false (preserves B pending_logout)', async () => {
+    const snapB = makeSnapshot('2', 'b');
+    const prefixB = buildSessionCachePartitionPrefix(snapB.user.id, snapB.session.id);
+    const baseStorage = createInspectableStorage({
+      [`${prefixB}tickets`]: 'b-cached-tickets',
+    });
+    let storageReads = 0;
+    let storageWrites = 0;
+    const spiedStorage: SessionCacheStorageLike = {
+      get length() {
+        storageReads += 1;
+        return baseStorage.length;
+      },
+      key(index: number) {
+        storageReads += 1;
+        return baseStorage.key(index);
+      },
+      getItem(key: string) {
+        storageReads += 1;
+        return baseStorage.getItem(key);
+      },
+      setItem(key: string, value: string) {
+        storageWrites += 1;
+        baseStorage.setItem(key, value);
+      },
+      removeItem(key: string) {
+        storageWrites += 1;
+        baseStorage.removeItem(key);
+      },
+    };
+
+    const broadcasts: Array<{ kind: string }> = [];
+    const store = createWebSessionStore({
+      client: {
+        getSession: vi.fn(async () => snapB),
+        signInEmail: vi.fn(),
+        logoutCurrent: vi.fn().mockRejectedValue(new Error('503 logout down')),
+        touchSession: vi.fn(),
+      },
+      storage: baseStorage,
+      lockManager: createStrictMockLockManager(),
+      onBroadcast: (ev) => broadcasts.push(ev),
+    });
+
+    await store.initialize();
+    await expect(store.logoutCurrent()).rejects.toThrow();
+    expect(store.getState().status).toBe('pending_logout');
+    expect(store.getState().pendingLogout).toBe(true);
+    expect(baseStorage.getItem('cinora.auth.pendingLogout.v1')).toBe('1');
+
+    const anchorB = captureConfirmSendAnchor(store);
+    const getSessionSpy = vi.fn(async () => null);
+    const readsBefore = storageReads;
+    const writesBefore = storageWrites;
+    const broadcastsBefore = broadcasts.length;
+
+    const outcome = await executeWebConfirmCacheFence({
+      anchor: anchorB,
+      confirmResult: { currentClientSessionInvalidated: false },
+      store,
+      getSession: getSessionSpy,
+      storage: spiedStorage,
+      cacheApi: null,
+      hasNavigatorLocks: false,
+      isStorageCoordinated: false,
+    });
+
+    expect(outcome).toEqual({
+      outcome: 'NOOP_NOT_INVALIDATED',
+      reason: 'SERVER_REPORTED_NOT_INVALIDATED',
+    });
+    expect(getSessionSpy).not.toHaveBeenCalled();
+    expect(storageReads).toBe(readsBefore);
+    expect(storageWrites).toBe(writesBefore);
+    expect(broadcasts.length).toBe(broadcastsBefore);
+    expect(store.getState().status).toBe('pending_logout');
+    expect(store.getState().pendingLogout).toBe(true);
+    expect(baseStorage.getItem('cinora.auth.pendingLogout.v1')).toBe('1');
+    expect(baseStorage.dump()[`${prefixB}tickets`]).toBe('b-cached-tickets');
+  });
+
+  it('preserves B pending_logout (valid cookie & expired cookie) even when currentClientSessionInvalidated=true and blocks adoptSessionFromFence', async () => {
+    const snapA = makeSnapshot('1', 'a');
+    const snapB = makeSnapshot('2', 'b');
+    const prefixB = buildSessionCachePartitionPrefix(snapB.user.id, snapB.session.id);
+
+    // 1. B has valid cookie on server + pending_logout marker in browser
+    const storage1 = createInspectableStorage({
+      [`${prefixB}seat`]: 'hold-b',
+      'cinora.auth.pendingLogout.v1': '1',
+    });
+    const broadcasts1: Array<{ kind: string }> = [];
+    const store1 = createWebSessionStore({
+      client: {
+        getSession: vi.fn(async () => snapB),
+        signInEmail: vi.fn(),
+        logoutCurrent: vi.fn().mockRejectedValue(new Error('503 logout')),
+        touchSession: vi.fn(),
+      },
+      storage: storage1,
+      lockManager: createStrictMockLockManager(),
+      onBroadcast: (ev) => broadcasts1.push(ev),
+    });
+    await store1.initialize(); // enters pending_logout because marker=1
+
+    expect(store1.getState().status).toBe('pending_logout');
+    expect(store1.adoptSessionFromFence(snapB)).toBe(false);
+    expect(store1.getState().status).toBe('pending_logout');
+    expect(storage1.getItem('cinora.auth.pendingLogout.v1')).toBe('1');
+
+    const anchorStaleA = {
+      confirmSendAuthGen: 1,
+      confirmSendSubject: snapA.user.id,
+      confirmSendSid: snapA.session.id,
+    };
+    const out1 = await executeWebConfirmCacheFence({
+      anchor: anchorStaleA,
+      confirmResult: { currentClientSessionInvalidated: true },
+      store: store1,
+      getSession: vi.fn(async () => snapB),
+      storage: storage1,
+      cacheApi: null,
+      hasNavigatorLocks: true,
+      isStorageCoordinated: true,
+    });
+    expect(out1.outcome).toBe('PRESERVED_ACTIVE_SESSION');
+    expect(store1.getState().status).toBe('pending_logout');
+    expect(store1.getState().pendingLogout).toBe(true);
+    expect(storage1.getItem('cinora.auth.pendingLogout.v1')).toBe('1');
+    expect(storage1.dump()[`${prefixB}seat`]).toBe('hold-b');
+    expect(broadcasts1.filter((b) => b.kind === 'LOGGED_OUT')).toHaveLength(0);
+
+    // 2. B has EXPIRED cookie (getSession -> null) & active pending_logout -> STILL untouched!
+    const out2 = await executeWebConfirmCacheFence({
+      anchor: anchorStaleA,
+      confirmResult: { currentClientSessionInvalidated: true },
+      store: store1,
+      getSession: vi.fn(async () => null),
+      storage: storage1,
+      cacheApi: null,
+      hasNavigatorLocks: false,
+      isStorageCoordinated: false,
+    });
+    expect(out2.outcome).toBe('PRESERVED_ACTIVE_SESSION');
+    expect(store1.getState().status).toBe('pending_logout');
+    expect(storage1.getItem('cinora.auth.pendingLogout.v1')).toBe('1');
+  });
+
+  it('distinguishes 503/timeout/invalid contract getSession errors: locks only matching old SID view, keeps pending verification, never emits LOGGED_OUT', async () => {
+    const snapA = makeSnapshot('1', 'a');
+    const prefixA = buildSessionCachePartitionPrefix(snapA.user.id, snapA.session.id);
+
+    for (const badGetSession of [
+      () => Promise.reject(new Error('503 Service Unavailable')),
+      () => Promise.reject(new DOMException('Aborted', 'AbortError')),
+      async () => ({ bogus: true }) as unknown as AuthSnapshot | null,
+    ]) {
+      const storage = createInspectableStorage({
+        [`${prefixA}orders`]: 'orders-a',
+      });
+      const broadcasts: Array<{ kind: string }> = [];
+      const store = createWebSessionStore({
+        client: {
+          getSession: vi.fn(async () => snapA),
+          signInEmail: vi.fn(),
+          logoutCurrent: vi.fn(),
+          touchSession: vi.fn(),
+        },
+        storage,
+        lockManager: createStrictMockLockManager(),
+        onBroadcast: (ev) => broadcasts.push(ev),
+      });
+      await store.initialize();
+      const anchorA = captureConfirmSendAnchor(store);
+
+      const outcome = await executeWebConfirmCacheFence({
+        anchor: anchorA,
+        confirmResult: { currentClientSessionInvalidated: true },
+        store,
+        getSession: badGetSession,
+        storage,
+        cacheApi: null,
+        hasNavigatorLocks: true,
+        isStorageCoordinated: true,
+      });
+
+      expect(outcome.outcome).toBe('UNVERIFIED_PENDING_VERIFICATION');
+      if (outcome.outcome === 'UNVERIFIED_PENDING_VERIFICATION') {
+        expect(outcome.lockedOldSession).toBe(true);
+      }
+      expect(store.getState().status).toBe('error');
+      expect(store.getState().snapshot).toBeNull();
+      expect(store.getState().pendingLogout).toBe(false);
+      expect(broadcasts.filter((b) => b.kind === 'LOGGED_OUT')).toHaveLength(0);
+      expect(storage.getItem(buildDeferredRecoveryClearKey(snapA.user.id))).toContain(
+        snapA.session.id
+      );
+    }
+  });
 });

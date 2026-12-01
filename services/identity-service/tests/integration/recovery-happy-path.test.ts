@@ -88,7 +88,17 @@ describe('T027 — US1 Happy Path via node:http runtime, FR-012 preservation, H3
     await env.redis.flushdb();
   });
 
-  async function seedCustomer(email: string, rawPassword: string, opts: { emailVerified?: boolean; status?: string } = {}) {
+  async function seedCustomer(
+    email: string,
+    rawPassword: string,
+    opts: {
+      emailVerified?: boolean;
+      status?: string;
+      mfaVerified?: boolean;
+      withBackupCode?: boolean;
+      roleCode?: 'CUSTOMER' | 'CINEMA_STAFF' | 'ORGANIZER_ADMIN';
+    } = {}
+  ) {
     const userId = generateUUIDv7();
     const passHash = await hashNewCustomerPassword(rawPassword);
     await env.pool.query(
@@ -102,15 +112,29 @@ describe('T027 — US1 Happy Path via node:http runtime, FR-012 preservation, H3
       [generateUUIDv7(), userId, passHash]
     );
     await env.pool.query(
-      `INSERT INTO two_factors (id, user_id, secret_encrypted, verified)
-       VALUES ($1::uuid, $2::uuid, 'enc_mfa_secret', true)`,
-      [generateUUIDv7(), userId]
+      `INSERT INTO user_role_assignments (id, user_id, role_code, cinema_id)
+       VALUES ($1::uuid, $2::uuid, $3::text, NULL)`,
+      [generateUUIDv7(), userId, opts.roleCode ?? 'CUSTOMER']
     );
-    await env.pool.query(
-      `INSERT INTO two_factor_challenges (id, user_id, status, expires_at)
-       VALUES ($1::uuid, $2::uuid, 'PENDING', clock_timestamp() + interval '5 minutes')`,
-      [generateUUIDv7(), userId]
-    );
+    if (opts.mfaVerified) {
+      await env.pool.query(
+        `INSERT INTO two_factors (id, user_id, secret_encrypted, verified)
+         VALUES ($1::uuid, $2::uuid, 'enc_mfa_secret', true)`,
+        [generateUUIDv7(), userId]
+      );
+      await env.pool.query(
+        `INSERT INTO two_factor_challenges (id, user_id, status, expires_at)
+         VALUES ($1::uuid, $2::uuid, 'PENDING', clock_timestamp() + interval '5 minutes')`,
+        [generateUUIDv7(), userId]
+      );
+      if (opts.withBackupCode) {
+        await env.pool.query(
+          `INSERT INTO two_factor_backup_codes (id, user_id, code_hash, generation, is_active, used)
+           VALUES ($1::uuid, $2::uuid, $3::varchar, 1, true, false)`,
+          [generateUUIDv7(), userId, 'a'.repeat(64)]
+        );
+      }
+    }
     return userId;
   }
 
@@ -304,14 +328,14 @@ describe('T027 — US1 Happy Path via node:http runtime, FR-012 preservation, H3
     expect(authzStaleRes.status).toBe(401);
     expect((await authzStaleRes.json()) as { code: string }).toMatchObject({ code: 'SESSION_REVOKED' });
 
-    // Re-login with NFC password works and keeps MFA two_factors intact while expiring pending challenge
+    // Customer without MFA enrollment completes A-05 reset and can re-login with the new NFC password normally
     const cookieNew = await signIn(email, newPassNfc);
     expect(cookieNew).toBeTruthy();
 
     const tfaCheck = await env.pool.query(`SELECT verified FROM two_factors WHERE user_id = $1::uuid`, [userId]);
-    expect(tfaCheck.rows[0].verified).toBe(true);
+    expect(tfaCheck.rows).toHaveLength(0);
     const chCheck = await env.pool.query(`SELECT status FROM two_factor_challenges WHERE user_id = $1::uuid`, [userId]);
-    expect(chCheck.rows[0].status).toBe('EXPIRED');
+    expect(chCheck.rows).toHaveLength(0);
 
     // Audit outbox has all required AUD-03 events
     const audits = await env.pool.query<{ event_type: string }>(
@@ -362,4 +386,164 @@ describe('T027 — US1 Happy Path via node:http runtime, FR-012 preservation, H3
     );
     expect(auditRes.rows).toHaveLength(1);
   });
+
+  it('keeps MFA-enrolled account fail-closed at A-03 via real HTTP after A-05 reset while preserving TOTP and backup codes', async () => {
+    const email = 'mfa.failclosed@example.com';
+    const oldPass = 'MfaOldStrongPass2026!';
+    const newPass = 'MfaNewStrongPass2026!';
+    const userId = await seedCustomer(email, oldPass, {
+      mfaVerified: true,
+      withBackupCode: true,
+    });
+
+    // Request OTP -> mint deterministic OTP -> verify -> confirm A-05 reset
+    const reqRes = await fetch(`${runtime.baseUrl}/api/v1/identity/password-recovery/request`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-internal-service-key': 'test_web_bff_service_key_min_24_chars',
+        'x-service-principal': 'web-bff',
+        'x-original-client-ip': '203.0.113.55',
+      },
+      body: JSON.stringify({ email }),
+    });
+    expect(reqRes.status).toBe(200);
+
+    const { IdentityIntakeProcessor } = await import('../../src/application/identity-intake.processor.ts');
+    const customProc = new IdentityIntakeProcessor({
+      pool: env.pool,
+      recoveryConfig: runtime.recoveryConfig!,
+      drawCandidateOtp: () => '098765',
+    });
+    const procRes = await customProc.processBatch(10);
+    expect(procRes.issuedCount).toBe(1);
+
+    const verifyRes = await fetch(`${runtime.baseUrl}/api/v1/identity/password-recovery/verify-otp`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-internal-service-key': 'test_web_bff_service_key_min_24_chars',
+        'x-service-principal': 'web-bff',
+        'x-original-client-ip': '203.0.113.55',
+      },
+      body: JSON.stringify({ email, otpCode: '098765' }),
+    });
+    expect(verifyRes.status).toBe(200);
+    const verifyJson = (await verifyRes.json()) as { resetGrantToken: string };
+
+    const confirmRes = await fetch(`${runtime.baseUrl}/api/v1/identity/password-recovery/confirm`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-internal-service-key': 'test_web_bff_service_key_min_24_chars',
+        'x-service-principal': 'web-bff',
+        'x-original-client-ip': '203.0.113.55',
+      },
+      body: JSON.stringify({
+        resetGrantToken: verifyJson.resetGrantToken,
+        newPassword: newPass,
+        confirmPassword: newPass,
+      }),
+    });
+    expect(confirmRes.status).toBe(200);
+    expect(confirmRes.headers.getSetCookie?.() ?? []).toEqual([]);
+
+    // Wrong password still yields 401 INVALID_CREDENTIALS (does NOT leak MFA status)
+    const wrongLoginRes = await fetch(`${runtime.baseUrl}/api/auth/sign-in/email`, {
+      method: 'POST',
+      headers: { Origin: 'http://127.0.0.1:3000', 'content-type': 'application/json' },
+      body: JSON.stringify({ email, password: 'WrongPasswordValue2026!', rememberMe: false }),
+    });
+    expect(wrongLoginRes.status).toBe(401);
+    expect(wrongLoginRes.headers.getSetCookie?.() ?? []).toEqual([]);
+
+    // Correct NEW password alone on shared A-03 endpoints fails closed with 403 and creates zero sessions/cookies
+    for (const loginReq of [
+      {
+        url: `${runtime.baseUrl}/api/auth/sign-in/email`,
+        payload: { email, password: newPass, rememberMe: false },
+      },
+      {
+        url: `${runtime.baseUrl}/api/auth/sign-in/identifier`,
+        payload: { identifier: email, password: newPass, rememberMe: false },
+      },
+    ]) {
+      const loginRes = await fetch(loginReq.url, {
+        method: 'POST',
+        headers: { Origin: 'http://127.0.0.1:3000', 'content-type': 'application/json' },
+        body: JSON.stringify(loginReq.payload),
+      });
+      expect(loginRes.status).toBe(403);
+      expect(loginRes.headers.getSetCookie?.() ?? []).toEqual([]);
+      const loginJson = (await loginRes.json()) as { code?: string };
+      expect(loginJson.code).toBe('ACCOUNT_ACTION_RESTRICTED');
+    }
+
+    const sessionsAfter = await env.pool.query<{ id: string }>(
+      `SELECT id FROM sessions WHERE user_id = $1::uuid`,
+      [userId]
+    );
+    expect(sessionsAfter.rows).toHaveLength(0);
+
+    const tfaCheck = await env.pool.query<{ verified: boolean }>(
+      `SELECT verified FROM two_factors WHERE user_id = $1::uuid`,
+      [userId]
+    );
+    expect(tfaCheck.rows).toEqual([{ verified: true }]);
+    const backupCheck = await env.pool.query<{ is_active: boolean; used: boolean }>(
+      `SELECT is_active, used FROM two_factor_backup_codes WHERE user_id = $1::uuid`,
+      [userId]
+    );
+    expect(backupCheck.rows).toEqual([{ is_active: true, used: false }]);
+    const chCheck = await env.pool.query<{ status: string }>(
+      `SELECT status FROM two_factor_challenges WHERE user_id = $1::uuid`,
+      [userId]
+    );
+    expect(chCheck.rows).toEqual([{ status: 'EXPIRED' }]);
+  }, 45_000);
+
+  it('keeps mandatory-MFA operational roles fail-closed at A-03 shared login endpoints even without two_factors row', async () => {
+    const adminEmail = 'organizer.mfa@example.com';
+    const staffEmail = 'staff.mfa@example.com';
+    const pass = 'OperationalRoleStrongPass2026!';
+
+    const adminId = await seedCustomer(adminEmail, pass, {
+      mfaVerified: false,
+      roleCode: 'ORGANIZER_ADMIN',
+    });
+    const staffId = await seedCustomer(staffEmail, pass, {
+      mfaVerified: false,
+      roleCode: 'CINEMA_STAFF',
+    });
+
+    const wrongAdminRes = await fetch(`${runtime.baseUrl}/api/auth/sign-in/identifier`, {
+      method: 'POST',
+      headers: { Origin: 'http://127.0.0.1:3000', 'content-type': 'application/json' },
+      body: JSON.stringify({ identifier: adminEmail, password: 'WrongPasswordValue2026!', rememberMe: false }),
+    });
+    expect(wrongAdminRes.status).toBe(401);
+
+    for (const candidate of [
+      { url: `${runtime.baseUrl}/api/auth/sign-in/email`, body: { email: adminEmail, password: pass, rememberMe: false } },
+      { url: `${runtime.baseUrl}/api/auth/sign-in/identifier`, body: { identifier: adminEmail, password: pass, rememberMe: false } },
+      { url: `${runtime.baseUrl}/api/auth/sign-in/email`, body: { email: staffEmail, password: pass, rememberMe: false } },
+      { url: `${runtime.baseUrl}/api/auth/sign-in/identifier`, body: { identifier: staffEmail, password: pass, rememberMe: false } },
+    ]) {
+      const res = await fetch(candidate.url, {
+        method: 'POST',
+        headers: { Origin: 'http://127.0.0.1:3000', 'content-type': 'application/json' },
+        body: JSON.stringify(candidate.body),
+      });
+      expect(res.status).toBe(403);
+      expect(res.headers.getSetCookie?.() ?? []).toEqual([]);
+      const json = (await res.json()) as { code?: string };
+      expect(json.code).toBe('ACCOUNT_ACTION_RESTRICTED');
+    }
+
+    const sessionsRes = await env.pool.query<{ id: string }>(
+      `SELECT id FROM sessions WHERE user_id = ANY($1::uuid[])`,
+      [[adminId, staffId]]
+    );
+    expect(sessionsRes.rows).toHaveLength(0);
+  }, 45_000);
 });

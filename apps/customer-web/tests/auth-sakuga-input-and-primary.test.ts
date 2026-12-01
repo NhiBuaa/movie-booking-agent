@@ -230,4 +230,103 @@ describe('sakuga-input & sakuga-primary-button lifecycle', () => {
     stopPrimary();
     stage.dispose();
   });
+
+  it('Finding 9: maintains at most one pending RAF callback across primary timer spawns, consecutive calls, reset, dispose, and reduced-motion switch', () => {
+    let reducedMatches = false;
+    let changeHandler: (() => void) | undefined;
+    let frameSeq = 0;
+    const queuedFrames = new Map<number, FrameRequestCallback>();
+    let totalRafRequests = 0;
+    let totalRafCancels = 0;
+
+    vi.stubGlobal('Path2D', MockPath2D);
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockReturnValue({
+        get matches() {
+          return reducedMatches;
+        },
+        addEventListener: (_ev: string, cb: () => void) => {
+          changeHandler = cb;
+        },
+        removeEventListener: vi.fn(),
+      }),
+    );
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      totalRafRequests += 1;
+      frameSeq += 1;
+      queuedFrames.set(frameSeq, cb);
+      expect(queuedFrames.size).toBeLessThanOrEqual(1);
+      return frameSeq;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      totalRafCancels += 1;
+      queuedFrames.delete(id);
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => createCanvas2dStub());
+    vi.spyOn(performance, 'now').mockReturnValue(0);
+
+    const stepOneFrame = (nowMs: number) => {
+      const first = queuedFrames.entries().next().value as [number, FrameRequestCallback] | undefined;
+      expect(first).toBeDefined();
+      const [id, cb] = first!;
+      queuedFrames.delete(id);
+      cb(nowMs);
+      expect(queuedFrames.size).toBeLessThanOrEqual(1);
+    };
+
+    const fxCanvas = document.createElement('canvas');
+    const stage = createSakugaFxStage(fxCanvas);
+
+    // 1. Multiple consecutive calls enqueue at most 1 RAF callback
+    let spawnedRunnerCalls = 0;
+    let spawnedParticleDraws = 0;
+    stage.later(0, () => {
+      // Simulates Primary button timer adding a runner & particle inside step()
+      stage.addFrameRunner(() => {
+        spawnedRunnerCalls += 1;
+        return spawnedRunnerCalls < 2;
+      });
+      stage.addParticle(0.2, () => {
+        spawnedParticleDraws += 1;
+      });
+    });
+    stage.later(20, () => {});
+    stage.addParticle(0.1, () => {});
+    expect(queuedFrames.size).toBe(1);
+    expect(totalRafRequests).toBe(1);
+
+    // 2. Step when timer spawns runner + particle -> STILL strictly 1 RAF queued after step!
+    stepOneFrame(16);
+    expect(queuedFrames.size).toBe(1);
+    expect(totalRafRequests).toBe(2);
+    expect(spawnedRunnerCalls).toBe(1);
+    expect(spawnedParticleDraws).toBe(1);
+
+    // 3. Switching prefers-reduced-motion cancels pending frame & blocks stale callback
+    const leakedCallback = queuedFrames.values().next().value as FrameRequestCallback | undefined;
+    reducedMatches = true;
+    changeHandler?.();
+    expect(queuedFrames.size).toBe(0);
+    expect(totalRafCancels).toBeGreaterThanOrEqual(1);
+    leakedCallback?.(50);
+    expect(queuedFrames.size).toBe(0);
+
+    // 4. Re-enable motion -> test reset() cancels pending RAF, then test dispose() ignores future work
+    reducedMatches = false;
+    stage.addFrameRunner(() => true);
+    expect(queuedFrames.size).toBe(1);
+    stage.reset();
+    expect(queuedFrames.size).toBe(0);
+
+    stage.addParticle(0.3, () => {});
+    expect(queuedFrames.size).toBe(1);
+    const disposedCallback = queuedFrames.values().next().value as FrameRequestCallback | undefined;
+    stage.dispose();
+    expect(queuedFrames.size).toBe(0);
+    disposedCallback?.(100);
+    stage.later(0, () => {});
+    stage.addFrameRunner(() => true);
+    expect(queuedFrames.size).toBe(0);
+  });
 });

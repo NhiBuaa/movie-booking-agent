@@ -1,5 +1,9 @@
-import type { AuthSnapshot } from '@platform/contracts';
-import { AUTH_LOCK_NAME, hasBrowserNavigatorLocks } from '../model/session-state.ts';
+import { AuthSnapshotSchema, type AuthSnapshot } from '@platform/contracts';
+import {
+  AUTH_LOCK_NAME,
+  PENDING_LOGOUT_STORAGE_KEY,
+  hasBrowserNavigatorLocks,
+} from '../model/session-state.ts';
 
 export const SESSION_CACHE_PARTITION_PREFIX = 'cinora.session_cache.v1:';
 export const DEFERRED_RECOVERY_CLEAR_PREFIX = 'cinora.recovery.deferred_clear.v1:';
@@ -27,6 +31,7 @@ export interface ConfirmCacheFenceStoreAdapter {
   getState(): {
     generation: number;
     snapshot: AuthSnapshot | null;
+    pendingLogout?: boolean;
   };
   runWithAuthLock<T>(fn: () => Promise<T>): Promise<T>;
   clearSessionIfMatches(expected: {
@@ -34,7 +39,19 @@ export interface ConfirmCacheFenceStoreAdapter {
     subjectId: string | null;
     sessionId: string | null;
   }): boolean;
-  adoptSessionFromFence?(snapshot: AuthSnapshot): void;
+  lockUnverifiedSessionIfMatches?(expected: {
+    generation: number;
+    subjectId: string | null;
+    sessionId: string | null;
+  }): boolean;
+  adoptSessionFromFence?(
+    snapshot: AuthSnapshot,
+    expected?: {
+      generation: number;
+      subjectId: string | null;
+      sessionId: string | null;
+    }
+  ): boolean | void;
 }
 
 export type WebConfirmCacheFenceOutcome =
@@ -57,10 +74,18 @@ export type WebConfirmCacheFenceOutcome =
       reason:
         | 'SESSION_CHANGED_DURING_CONFIRM'
         | 'DIFFERENT_ACCOUNT_B_ACTIVE'
-        | 'NEW_SESSION_A_NEW_ACTIVE';
+        | 'NEW_SESSION_A_NEW_ACTIVE'
+        | 'OLD_SESSION_STILL_ACTIVE'
+        | 'PENDING_LOGOUT_ACTIVE';
       activeSubject: string | null;
       activeSid: string | null;
       cleanedOrphanedPartition: string | null;
+    }
+  | {
+      outcome: 'UNVERIFIED_PENDING_VERIFICATION';
+      reason: 'GET_SESSION_INFRA_ERROR' | 'GET_SESSION_INVALID_CONTRACT';
+      lockedOldSession: boolean;
+      deferredAccountKey: string | null;
     }
   | {
       outcome: 'DEFERRED';
@@ -179,6 +204,15 @@ export function captureConfirmSendAnchor(store: {
  * - Re-checks `(confirmSendAuthGen, confirmSendSubject, confirmSendSid)` BEFORE and DURING `[getSession(), cleanup)`.
  * - NEVER clears an active session B or fresh session `A_new`; cleans ONLY matching or strictly orphaned partitions.
  */
+function readPendingLogoutMarker(storage: SessionCacheStorageLike | null): boolean {
+  if (!storage) return false;
+  try {
+    return storage.getItem(PENDING_LOGOUT_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 export async function executeWebConfirmCacheFence(params: {
   anchor: ConfirmSendSessionAnchor;
   confirmResult: { currentClientSessionInvalidated: boolean };
@@ -189,6 +223,26 @@ export async function executeWebConfirmCacheFence(params: {
   hasNavigatorLocks?: boolean;
   isStorageCoordinated?: boolean;
 }): Promise<WebConfirmCacheFenceOutcome> {
+  // Server reported the caller's session was NOT invalidated: strict no-op BEFORE any storage/store/get-session access
+  if (!params.confirmResult.currentClientSessionInvalidated) {
+    return {
+      outcome: 'NOOP_NOT_INVALIDATED',
+      reason: 'SERVER_REPORTED_NOT_INVALIDATED',
+    };
+  }
+
+  // Only process an anchor that actually captured an authenticated (subject, sid) when Confirm left the client
+  if (!params.anchor.confirmSendSubject || !params.anchor.confirmSendSid) {
+    return {
+      outcome: 'NOOP_GUEST',
+      reason: 'NO_AUTHENTICATED_SUBJECT',
+    };
+  }
+
+  const expectedSubject = params.anchor.confirmSendSubject;
+  const expectedSid = params.anchor.confirmSendSid;
+  const expectedGen = params.anchor.confirmSendAuthGen;
+
   const storage =
     params.storage !== undefined
       ? params.storage
@@ -205,15 +259,40 @@ export async function executeWebConfirmCacheFence(params: {
   const storageCoordinated =
     params.isStorageCoordinated ?? detectBrowserStorageCoordinated(storage);
 
-  // R6: Missing Web Locks or uncoordinated storage MUST DEFER partition cleanup instead of risking unsynchronized teardown
+  // R6: Missing Web Locks or uncoordinated storage MUST DEFER or only touch strictly matched/confirmed old SID
   if (!hasLocks || !storageCoordinated) {
-    const deferredAccountKey = params.anchor.confirmSendSubject
-      ? recordDeferredPartitionCleanup(
-          storage,
-          params.anchor.confirmSendSubject,
-          params.anchor.confirmSendSid
-        )
-      : null;
+    const initial = params.store.getState();
+    const initialSubject = initial.snapshot?.user.id ?? null;
+    const initialSid = initial.snapshot?.session.id ?? null;
+    const markerActive = Boolean(initial.pendingLogout) || readPendingLogoutMarker(storage);
+    if (
+      markerActive ||
+      initial.generation !== expectedGen ||
+      initialSubject !== expectedSubject ||
+      initialSid !== expectedSid
+    ) {
+      return {
+        outcome: 'PRESERVED_ACTIVE_SESSION',
+        reason: markerActive
+          ? 'PENDING_LOGOUT_ACTIVE'
+          : initialSubject !== expectedSubject && initialSubject !== null
+            ? 'DIFFERENT_ACCOUNT_B_ACTIVE'
+            : initialSubject === expectedSubject &&
+                initialSid !== expectedSid &&
+                initialSid !== null
+              ? 'NEW_SESSION_A_NEW_ACTIVE'
+              : 'SESSION_CHANGED_DURING_CONFIRM',
+        activeSubject: initialSubject,
+        activeSid: initialSid,
+        cleanedOrphanedPartition: null,
+      };
+    }
+
+    const deferredAccountKey = recordDeferredPartitionCleanup(
+      storage,
+      expectedSubject,
+      expectedSid
+    );
     return {
       outcome: 'DEFERRED',
       reason: !hasLocks ? 'NO_WEB_LOCKS' : 'UNCOORDINATED_STORAGE',
@@ -226,35 +305,36 @@ export async function executeWebConfirmCacheFence(params: {
     const beforeCheck = params.store.getState();
     const beforeSubject = beforeCheck.snapshot?.user.id ?? null;
     const beforeSid = beforeCheck.snapshot?.session.id ?? null;
+    const beforePending = Boolean(beforeCheck.pendingLogout) || readPendingLogoutMarker(storage);
 
-    // Case 1: Session already shifted in this tab/cross-tab while confirm was in flight
+    // Case 1: Session already shifted (including pending_logout) before lock acquired
     if (
-      beforeCheck.generation !== params.anchor.confirmSendAuthGen ||
-      beforeSubject !== params.anchor.confirmSendSubject ||
-      beforeSid !== params.anchor.confirmSendSid
+      beforePending ||
+      beforeCheck.generation !== expectedGen ||
+      beforeSubject !== expectedSubject ||
+      beforeSid !== expectedSid
     ) {
       let cleanedOrphanedPartition: string | null = null;
       if (
-        params.anchor.confirmSendSubject &&
-        params.anchor.confirmSendSid &&
-        (params.anchor.confirmSendSubject !== beforeSubject ||
-          params.anchor.confirmSendSid !== beforeSid)
+        !beforePending &&
+        (expectedSubject !== beforeSubject || expectedSid !== beforeSid)
       ) {
         const res = await purgePartition({
           storage,
           cacheApi,
-          subjectId: params.anchor.confirmSendSubject,
-          sessionId: params.anchor.confirmSendSid,
+          subjectId: expectedSubject,
+          sessionId: expectedSid,
         });
         cleanedOrphanedPartition = res.partitionPrefix;
       }
       return {
         outcome: 'PRESERVED_ACTIVE_SESSION',
-        reason:
-          beforeSubject !== params.anchor.confirmSendSubject && beforeSubject !== null
+        reason: beforePending
+          ? 'PENDING_LOGOUT_ACTIVE'
+          : beforeSubject !== expectedSubject && beforeSubject !== null
             ? 'DIFFERENT_ACCOUNT_B_ACTIVE'
-            : beforeSubject === params.anchor.confirmSendSubject &&
-                beforeSid !== params.anchor.confirmSendSid &&
+            : beforeSubject === expectedSubject &&
+                beforeSid !== expectedSid &&
                 beforeSid !== null
               ? 'NEW_SESSION_A_NEW_ACTIVE'
               : 'SESSION_CHANGED_DURING_CONFIRM',
@@ -264,100 +344,120 @@ export async function executeWebConfirmCacheFence(params: {
       };
     }
 
-    // Authoritative server check INSIDE AUTH_LOCK_NAME: guarantees atomic `[getSession(), cleanup)` window
+    // Authoritative server check INSIDE AUTH_LOCK_NAME: distinguish valid session, confirmed unauthenticated, and infra/contract error
+    let checkStatus: 'VALID_SESSION' | 'CONFIRMED_UNAUTHENTICATED' | 'INFRA_ERROR' | 'INVALID_CONTRACT';
     let liveSession: AuthSnapshot | null = null;
-    let getSessionFailed = false;
     try {
-      liveSession = await params.getSession();
+      const rawSession = await params.getSession();
+      if (rawSession === null) {
+        checkStatus = 'CONFIRMED_UNAUTHENTICATED';
+      } else {
+        const parsed = AuthSnapshotSchema.safeParse(rawSession);
+        if (parsed.success) {
+          checkStatus = 'VALID_SESSION';
+          liveSession = parsed.data;
+        } else {
+          checkStatus = 'INVALID_CONTRACT';
+        }
+      }
     } catch {
-      getSessionFailed = true;
+      checkStatus = 'INFRA_ERROR';
     }
 
-    // Re-check local anchor after awaiting getSession()
+    // Re-check local anchor + pending_logout AFTER awaiting getSession()
     const midCheck = params.store.getState();
     const midSubject = midCheck.snapshot?.user.id ?? null;
     const midSid = midCheck.snapshot?.session.id ?? null;
+    const midPending = Boolean(midCheck.pendingLogout) || readPendingLogoutMarker(storage);
     if (
-      midCheck.generation !== params.anchor.confirmSendAuthGen ||
-      midSubject !== params.anchor.confirmSendSubject ||
-      midSid !== params.anchor.confirmSendSid
+      midPending ||
+      midCheck.generation !== expectedGen ||
+      midSubject !== expectedSubject ||
+      midSid !== expectedSid
     ) {
       return {
         outcome: 'PRESERVED_ACTIVE_SESSION',
-        reason: 'SESSION_CHANGED_DURING_CONFIRM',
+        reason: midPending ? 'PENDING_LOGOUT_ACTIVE' : 'SESSION_CHANGED_DURING_CONFIRM',
         activeSubject: midSubject,
         activeSid: midSid,
         cleanedOrphanedPartition: null,
       };
     }
 
-    // Guard B (different user) or A_new (re-authenticated with a fresh session id)
-    if (!getSessionFailed && liveSession !== null) {
+    // Case 2: 503 / timeout / invalid contract -> keep pending verification, lock only matching old SID view, NEVER emit LOGGED_OUT
+    if (checkStatus === 'INFRA_ERROR' || checkStatus === 'INVALID_CONTRACT') {
+      const deferredAccountKey = recordDeferredPartitionCleanup(
+        storage,
+        expectedSubject,
+        expectedSid
+      );
+      const lockedOldSession =
+        params.store.lockUnverifiedSessionIfMatches?.({
+          generation: expectedGen,
+          subjectId: expectedSubject,
+          sessionId: expectedSid,
+        }) ?? false;
+      return {
+        outcome: 'UNVERIFIED_PENDING_VERIFICATION',
+        reason:
+          checkStatus === 'INFRA_ERROR'
+            ? 'GET_SESSION_INFRA_ERROR'
+            : 'GET_SESSION_INVALID_CONTRACT',
+        lockedOldSession,
+        deferredAccountKey,
+      };
+    }
+
+    // Case 3: Server returned a valid AuthSnapshot
+    if (checkStatus === 'VALID_SESSION' && liveSession !== null) {
       const liveSubject = liveSession.user.id;
       const liveSid = liveSession.session.id;
 
-      if (
-        liveSubject !== params.anchor.confirmSendSubject ||
-        liveSid !== params.anchor.confirmSendSid
-      ) {
-        let cleanedOrphanedPartition: string | null = null;
-        if (params.anchor.confirmSendSubject && params.anchor.confirmSendSid) {
-          const res = await purgePartition({
-            storage,
-            cacheApi,
-            subjectId: params.anchor.confirmSendSubject,
-            sessionId: params.anchor.confirmSendSid,
-          });
-          cleanedOrphanedPartition = res.partitionPrefix;
-        }
-        params.store.adoptSessionFromFence?.(liveSession);
+      if (liveSubject !== expectedSubject || liveSid !== expectedSid) {
+        const res = await purgePartition({
+          storage,
+          cacheApi,
+          subjectId: expectedSubject,
+          sessionId: expectedSid,
+        });
+        params.store.adoptSessionFromFence?.(liveSession, {
+          generation: expectedGen,
+          subjectId: expectedSubject,
+          sessionId: expectedSid,
+        });
         return {
           outcome: 'PRESERVED_ACTIVE_SESSION',
           reason:
-            liveSubject !== params.anchor.confirmSendSubject
+            liveSubject !== expectedSubject
               ? 'DIFFERENT_ACCOUNT_B_ACTIVE'
               : 'NEW_SESSION_A_NEW_ACTIVE',
           activeSubject: liveSubject,
           activeSid: liveSid,
-          cleanedOrphanedPartition,
+          cleanedOrphanedPartition: res.partitionPrefix,
         };
       }
 
-      if (!params.confirmResult.currentClientSessionInvalidated) {
-        return {
-          outcome: 'NOOP_NOT_INVALIDATED',
-          reason: 'SERVER_REPORTED_NOT_INVALIDATED',
-        };
-      }
-    }
-
-    // Guest confirm with no local session to clear
-    if (!params.anchor.confirmSendSubject || !params.anchor.confirmSendSid) {
       return {
-        outcome: 'NOOP_GUEST',
-        reason: 'NO_AUTHENTICATED_SUBJECT',
+        outcome: 'PRESERVED_ACTIVE_SESSION',
+        reason: 'OLD_SESSION_STILL_ACTIVE',
+        activeSubject: liveSubject,
+        activeSid: liveSid,
+        cleanedOrphanedPartition: null,
       };
     }
 
-    if (!params.confirmResult.currentClientSessionInvalidated && getSessionFailed) {
-      return {
-        outcome: 'NOOP_NOT_INVALIDATED',
-        reason: 'SERVER_REPORTED_NOT_INVALIDATED',
-      };
-    }
-
-    // Atomic partition purge + local store clear + cross-tab LOGGED_OUT signal
+    // Case 4: Confirmed unauthenticated (getSession returned valid null) -> purge ONLY matching (subA, sidA) & clear store -> LOGGED_OUT
     const purged = await purgePartition({
       storage,
       cacheApi,
-      subjectId: params.anchor.confirmSendSubject,
-      sessionId: params.anchor.confirmSendSid,
+      subjectId: expectedSubject,
+      sessionId: expectedSid,
     });
 
     params.store.clearSessionIfMatches({
-      generation: params.anchor.confirmSendAuthGen,
-      subjectId: params.anchor.confirmSendSubject,
-      sessionId: params.anchor.confirmSendSid,
+      generation: expectedGen,
+      subjectId: expectedSubject,
+      sessionId: expectedSid,
     });
 
     return {

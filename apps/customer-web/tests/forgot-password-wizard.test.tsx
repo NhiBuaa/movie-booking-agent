@@ -246,4 +246,285 @@ describe('T039 — ForgotPasswordWizardView 3-Step Flow, Stale Guard & Zero-Auto
     expect(screen.getByTestId('recovery-email-input')).toBeInTheDocument();
     expect(screen.queryByTestId('recovery-new-password-input')).not.toBeInTheDocument();
   });
+
+  it('Finding 8: coordinates verify/resend, discards old verify resolving AFTER resend without clearing active busy state', async () => {
+    vi.useFakeTimers();
+    const pendingFetches: Array<{ url: string; resolve: (r: Response) => void }> = [];
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(
+      (input) =>
+        new Promise<Response>((resolve) => {
+          pendingFetches.push({ url: String(input), resolve });
+        })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<ForgotPasswordWizardView />);
+    fireEvent.change(screen.getByTestId('recovery-email-input'), {
+      target: { value: 'race@example.com' },
+    });
+    fireEvent.click(screen.getByTestId('recovery-send-otp-btn'));
+
+    // Resolve Step 1 request -> Step 2 (60s cooldown)
+    await act(async () => {
+      pendingFetches[0]!.resolve(
+        new Response(JSON.stringify({ success: true, message: 'Accepted', cooldownSeconds: 60 }), {
+          status: 202,
+          headers: { 'content-type': 'application/json' },
+        })
+      );
+    });
+
+    // Advance cooldown to 0
+    await act(async () => {
+      vi.advanceTimersByTime(61_000);
+    });
+    expect(screen.getByTestId('recovery-resend-otp-btn')).toBeEnabled();
+
+    // Start slow Verify (request #1), then click Resend (#2) while Verify is still pending
+    fireEvent.paste(screen.getByTestId('recovery-otp-box-0'), {
+      clipboardData: { getData: () => '111111' },
+    } as unknown as ClipboardEvent);
+    fireEvent.click(screen.getByTestId('recovery-verify-otp-btn'));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByTestId('recovery-resend-otp-btn'));
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    // While resending=true, both resend AND verify buttons are disabled in UI + handler blocks verify
+    expect(screen.getByTestId('recovery-resend-otp-btn')).toBeDisabled();
+    expect(screen.getByTestId('recovery-verify-otp-btn')).toBeDisabled();
+
+    // Old Verify resolves 200 LATE -> MUST be discarded & its finally MUST NOT clear resending=true!
+    await act(async () => {
+      pendingFetches[1]!.resolve(
+        new Response(
+          JSON.stringify({
+            success: true,
+            verified: true,
+            resetGrantToken: 'rgt_old_cycle_should_be_dropped',
+            grantExpiresAt: '2026-12-01T12:00:00.000Z',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      );
+    });
+
+    expect(screen.queryByTestId('recovery-new-password-input')).not.toBeInTheDocument();
+    expect(screen.getByTestId('recovery-resend-otp-btn')).toBeDisabled();
+
+    // Now Resend #2 completes -> stays on Step 2 with refreshed cooldown
+    await act(async () => {
+      pendingFetches[2]!.resolve(
+        new Response(JSON.stringify({ success: true, message: 'Resent', cooldownSeconds: 60 }), {
+          status: 202,
+          headers: { 'content-type': 'application/json' },
+        })
+      );
+    });
+    expect(screen.getByTestId('recovery-resend-cooldown')).toBeInTheDocument();
+  });
+
+  it('Finding 8: handles INVALID_OR_EXPIRED_RESET_GRANT by wiping grant/passwords and returning to Step 2 keeping email & cooldown', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ success: true, message: 'Accepted', cooldownSeconds: 60 }), {
+          status: 202,
+          headers: { 'content-type': 'application/json' },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            verified: true,
+            resetGrantToken: 'rgt_expired_token_001',
+            grantExpiresAt: '2026-12-01T12:00:00.000Z',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: false,
+            code: 'INVALID_OR_EXPIRED_RESET_GRANT',
+            message: 'Phiên đặt lại mật khẩu đã hết hạn.',
+          }),
+          { status: 400, headers: { 'content-type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            verified: true,
+            resetGrantToken: 'rgt_fresh_token_002',
+            grantExpiresAt: '2026-12-01T12:05:00.000Z',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<ForgotPasswordWizardView />);
+    fireEvent.change(screen.getByTestId('recovery-email-input'), {
+      target: { value: 'expired.grant@example.com' },
+    });
+    fireEvent.click(screen.getByTestId('recovery-send-otp-btn'));
+    await waitFor(() => expect(screen.getByTestId('recovery-entered-email')).toBeInTheDocument());
+
+    fireEvent.paste(screen.getByTestId('recovery-otp-box-0'), {
+      clipboardData: { getData: () => '012345' },
+    } as unknown as ClipboardEvent);
+    fireEvent.click(screen.getByTestId('recovery-verify-otp-btn'));
+    await waitFor(() => expect(screen.getByTestId('recovery-new-password-input')).toBeInTheDocument());
+
+    const strongPwd = 'BrandNewStrongPassphrase2026!';
+    fireEvent.change(screen.getByTestId('recovery-new-password-input'), { target: { value: strongPwd } });
+    fireEvent.change(screen.getByTestId('recovery-confirm-password-input'), { target: { value: strongPwd } });
+    fireEvent.click(screen.getByTestId('recovery-save-password-btn'));
+
+    // Returns to Step 2 (OTP), keeping email & cooldown, showing clear OTP/error & clearing Step 3 state
+    await waitFor(() => expect(screen.getByTestId('recovery-step2-error')).toBeInTheDocument());
+    expect(screen.getByTestId('recovery-entered-email')).toHaveTextContent('expired.grant@example.com');
+    expect(screen.getByTestId('recovery-resend-cooldown')).toBeInTheDocument();
+    expect(screen.queryByTestId('recovery-new-password-input')).not.toBeInTheDocument();
+
+    // If user verifies a fresh OTP, Step 3 inputs start cleanly empty
+    fireEvent.paste(screen.getByTestId('recovery-otp-box-0'), {
+      clipboardData: { getData: () => '654321' },
+    } as unknown as ClipboardEvent);
+    fireEvent.click(screen.getByTestId('recovery-verify-otp-btn'));
+    await waitFor(() => expect(screen.getByTestId('recovery-new-password-input')).toHaveValue(''));
+    expect(screen.getByTestId('recovery-confirm-password-input')).toHaveValue('');
+  });
+
+  it('Finding 8: handles confirm ACK loss -> neutral notice + login link (no auto-resend) -> retry INVALID_OR_EXPIRED_RESET_GRANT; and isolates post-200 cache errors', async () => {
+    // Part A: Confirm loses ACK, user retries and receives INVALID_OR_EXPIRED_RESET_GRANT
+    const fetchMockA = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ success: true, message: 'Accepted', cooldownSeconds: 60 }), {
+          status: 202,
+          headers: { 'content-type': 'application/json' },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            verified: true,
+            resetGrantToken: 'rgt_ack_loss_001',
+            grantExpiresAt: '2026-12-01T12:00:00.000Z',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      )
+      .mockRejectedValueOnce(new Error('NETWORK_TIMEOUT_LOST_ACK'))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: false,
+            code: 'INVALID_OR_EXPIRED_RESET_GRANT',
+            message: 'Grant already consumed',
+          }),
+          { status: 400, headers: { 'content-type': 'application/json' } }
+        )
+      );
+    vi.stubGlobal('fetch', fetchMockA);
+
+    const viewA = render(<ForgotPasswordWizardView />);
+    fireEvent.change(screen.getByTestId('recovery-email-input'), {
+      target: { value: 'ack.loss@example.com' },
+    });
+    fireEvent.click(screen.getByTestId('recovery-send-otp-btn'));
+    await waitFor(() => expect(screen.getByTestId('recovery-entered-email')).toBeInTheDocument());
+
+    fireEvent.paste(screen.getByTestId('recovery-otp-box-0'), {
+      clipboardData: { getData: () => '012345' },
+    } as unknown as ClipboardEvent);
+    fireEvent.click(screen.getByTestId('recovery-verify-otp-btn'));
+    await waitFor(() => expect(screen.getByTestId('recovery-new-password-input')).toBeInTheDocument());
+
+    const pwd = 'AckLossStrongPassword2026!';
+    fireEvent.change(screen.getByTestId('recovery-new-password-input'), { target: { value: pwd } });
+    fireEvent.change(screen.getByTestId('recovery-confirm-password-input'), { target: { value: pwd } });
+    fireEvent.click(screen.getByTestId('recovery-save-password-btn'));
+
+    // Neutral uncertain notice + "Thử đăng nhập" link; ZERO automatic resend call
+    await waitFor(() => expect(screen.getByTestId('recovery-step3-error')).toBeInTheDocument());
+    expect(screen.getByTestId('recovery-try-login-link')).toHaveAttribute('href', '/auth/login');
+    expect(fetchMockA).toHaveBeenCalledTimes(3);
+
+    // Retry confirm -> Identity consumed grant on the lost-ACK attempt -> 400 INVALID_OR_EXPIRED_RESET_GRANT -> Step 2 keeping Try Login link
+    fireEvent.click(screen.getByTestId('recovery-save-password-btn'));
+    await waitFor(() => expect(screen.getByTestId('recovery-step2-error')).toBeInTheDocument());
+    expect(screen.getByTestId('recovery-try-login-link')).toHaveAttribute('href', '/auth/login');
+    expect(fetchMockA).toHaveBeenCalledTimes(4);
+    viewA.unmount();
+
+    // Part B: Identity returns 200 OK, but client storage/cache cleanup throws -> STILL reaches DONE with separate cache warning!
+    const fetchMockB = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ success: true, message: 'Accepted', cooldownSeconds: 60 }), {
+          status: 202,
+          headers: { 'content-type': 'application/json' },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            verified: true,
+            resetGrantToken: 'rgt_cache_fail_002',
+            grantExpiresAt: '2026-12-01T12:00:00.000Z',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            message: 'Updated',
+            identityPasswordUpdated: true,
+            identitySessionsRevoked: true,
+            coreSyncStatus: 'PENDING_PROPAGATION',
+            nextStep: 'SIGN_IN_REQUIRED',
+            revokedClientSessionMatched: true,
+            currentClientSessionInvalidated: true,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      );
+    vi.stubGlobal('fetch', fetchMockB);
+
+    render(
+      <ForgotPasswordWizardView
+        onSessionCacheFence={async () => {
+          throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
+        }}
+      />
+    );
+    fireEvent.change(screen.getByTestId('recovery-email-input'), {
+      target: { value: 'cache.err@example.com' },
+    });
+    fireEvent.click(screen.getByTestId('recovery-send-otp-btn'));
+    await waitFor(() => expect(screen.getByTestId('recovery-entered-email')).toBeInTheDocument());
+
+    fireEvent.paste(screen.getByTestId('recovery-otp-box-0'), {
+      clipboardData: { getData: () => '012345' },
+    } as unknown as ClipboardEvent);
+    fireEvent.click(screen.getByTestId('recovery-verify-otp-btn'));
+    await waitFor(() => expect(screen.getByTestId('recovery-new-password-input')).toBeInTheDocument());
+
+    fireEvent.change(screen.getByTestId('recovery-new-password-input'), { target: { value: pwd } });
+    fireEvent.change(screen.getByTestId('recovery-confirm-password-input'), { target: { value: pwd } });
+    fireEvent.click(screen.getByTestId('recovery-save-password-btn'));
+
+    await waitFor(() => expect(screen.getByTestId('recovery-done-panel')).toBeInTheDocument());
+    expect(screen.getByTestId('recovery-cache-cleanup-warning')).toBeInTheDocument();
+    expect(screen.getByTestId('recovery-go-login-btn')).toHaveAttribute('href', '/auth/login');
+  });
 });

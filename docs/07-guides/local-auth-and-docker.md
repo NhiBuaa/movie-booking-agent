@@ -36,14 +36,14 @@ docker compose -f docker-compose.dev.yml up -d --build
 Các dịch vụ mặc định:
 
 - **Customer Web qua Edge Signer Proxy**: `http://localhost:3000` (healthcheck `edge-signer` + Next.js `/api/movies`)
-- **Dev Mailbox (đọc mã OTP 6 chữ số giả lập)**: `http://localhost:8025` (UI HTML tự làm mới + API `GET /api/emails`)
+- **Dev Mailbox (đọc mã OTP 6 chữ số giả lập, chỉ mở trên loopback)**: `http://127.0.0.1:8025` (hoặc `http://localhost:8025`, bind `127.0.0.1:${DEV_MAILBOX_PORT:-8025}:4025`; UI HTML tự làm mới + API `GET /api/emails`)
 - **Identity Service**: `http://localhost:4010` (healthcheck `GET /health`)
 - **PostgreSQL (`identity_dev_test` + `notification_dev`)**: `localhost:5433` -> `5432` trong container
 - **Redis (Rate limiter)**: `localhost:6380` -> `6379` trong container
 
 ### Chuyển từ `dev-mailbox` sang gửi email thật qua Resend
 
-Mặc định khi `RESEND_API_KEY` để trống, `notification-service` chuyển mail OTP sang `http://dev-mailbox:4025` (`http://localhost:8025`) để test offline. Để gửi email OTP thật ra Internet qua `https://api.resend.com`:
+Mặc định khi `RESEND_API_KEY` để trống, `notification-service` chuyển mail OTP qua mạng nội bộ Docker tới `http://dev-mailbox:4025` (truy cập trên máy host tại `http://127.0.0.1:8025`) để test offline. Để gửi email OTP thật ra Internet qua `https://api.resend.com`:
 
 1. Copy [`.env.dev.example`](../../.env.dev.example) thành `.env.dev` (không commit file `.env.dev`).
 2. Điền `RESEND_API_KEY`, địa chỉ gửi đã xác minh trên Resend vào `RESEND_FROM_EMAIL` (hoặc `PASSWORD_RESET_EMAIL_FROM`), và tùy chọn `DEV_SEED_TEST_EMAIL` (email thật của bạn để seed thêm tài khoản nhận thử nếu không tự đăng ký qua `/auth/register`).

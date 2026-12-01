@@ -1,14 +1,19 @@
 import type pg from 'pg';
+import { reconcileVerifyIntakes } from './verify-otp.usecase.ts';
 
 export interface RecoveryIntakeCleanupReport {
+  reconciledUncertainCount: number;
+  reconciledExpiredCount: number;
   expiredIntakeRequestsCount: number;
   purgedVerifyIntakesCount: number;
 }
 
 /**
- * R10 — Dedicated cleanup worker for BOTH password recovery intake tables (scoped strictly to A-05):
- * 1. Marks expired ACCEPTED/PROCESSING `password_recovery_intake_requests` as `EXPIRED` + `encrypted_email = NULL`.
- * 2. Purges `password_recovery_verify_intakes` ONLY when expired, resolved (`NOT IN ('PROCESSING_OTP', 'QUARANTINED')`),
+ * R10 / R2 — Dedicated cleanup & reconciliation worker wired into startup catch-up and background schedule:
+ * 1. Reconciles eligible QUARANTINED, ended-cycle, or deadline-expired PROCESSING_OTP markers via `reconcileVerifyIntakes`
+ *    (preserving active PROCESSING_OTP whose owner is working before safe deadline).
+ * 2. Marks expired ACCEPTED/PROCESSING `password_recovery_intake_requests` as `EXPIRED` + `encrypted_email = NULL`.
+ * 3. Purges `password_recovery_verify_intakes` ONLY when expired, resolved (`NOT IN ('PROCESSING_OTP', 'QUARANTINED')`),
  *    and NOT referencing a still-PENDING non-expired OTP cycle in `verifications` (`R2` isolation invariant).
  */
 export class RecoveryIntakeCleanupWorker {
@@ -33,11 +38,19 @@ export class RecoveryIntakeCleanupWorker {
 
   async runOnce(): Promise<RecoveryIntakeCleanupReport> {
     if (this.running) {
-      return { expiredIntakeRequestsCount: 0, purgedVerifyIntakesCount: 0 };
+      return {
+        reconciledUncertainCount: 0,
+        reconciledExpiredCount: 0,
+        expiredIntakeRequestsCount: 0,
+        purgedVerifyIntakesCount: 0,
+      };
     }
     this.running = true;
     try {
+      const recon = await reconcileVerifyIntakes(this.pool, this.batchSize);
+
       const client = await this.pool.connect();
+      let rollbackErr: Error | boolean | undefined;
       try {
         await client.query('BEGIN');
 
@@ -90,14 +103,20 @@ export class RecoveryIntakeCleanupWorker {
 
         await client.query('COMMIT');
         return {
+          reconciledUncertainCount: recon.reconciledUncertainCount,
+          reconciledExpiredCount: recon.reconciledExpiredCount,
           expiredIntakeRequestsCount: expiredIntakeRes.rowCount ?? 0,
           purgedVerifyIntakesCount: purgedVerifyRes.rowCount ?? 0,
         };
       } catch (err) {
-        await client.query('ROLLBACK').catch(() => undefined);
+        try {
+          await client.query('ROLLBACK');
+        } catch (rbErr) {
+          rollbackErr = rbErr instanceof Error ? rbErr : true;
+        }
         throw err;
       } finally {
-        client.release();
+        client.release(rollbackErr);
       }
     } finally {
       this.running = false;

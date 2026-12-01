@@ -475,6 +475,9 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
     subjectId: string | null;
     sessionId: string | null;
   }): boolean {
+    if (state.pendingLogout || readPendingMarker()) {
+      return false;
+    }
     const curSubject = state.snapshot?.user.id ?? null;
     const curSid = state.snapshot?.session.id ?? null;
     if (
@@ -501,7 +504,60 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
     return true;
   }
 
-  function adoptSessionFromFence(snapshot: AuthSnapshot): void {
+  function lockUnverifiedSessionIfMatches(expected: {
+    generation: number;
+    subjectId: string | null;
+    sessionId: string | null;
+  }): boolean {
+    if (state.pendingLogout || readPendingMarker()) {
+      return false;
+    }
+    const curSubject = state.snapshot?.user.id ?? null;
+    const curSid = state.snapshot?.session.id ?? null;
+    if (
+      state.generation !== expected.generation ||
+      curSubject !== expected.subjectId ||
+      curSid !== expected.sessionId
+    ) {
+      return false;
+    }
+    const nextGen = ++state.generation;
+    setState({
+      status: 'error',
+      snapshot: null,
+      error: new AuthClientError(
+        AuthErrorCode.AUTH_UNAVAILABLE,
+        'Chưa thể xác minh trạng thái phiên với máy chủ.',
+        503
+      ),
+      pendingLogout: false,
+      generation: nextGen,
+    });
+    return true;
+  }
+
+  function adoptSessionFromFence(
+    snapshot: AuthSnapshot,
+    expected?: {
+      generation: number;
+      subjectId: string | null;
+      sessionId: string | null;
+    }
+  ): boolean {
+    if (state.pendingLogout || readPendingMarker()) {
+      return false;
+    }
+    if (expected) {
+      const curSubject = state.snapshot?.user.id ?? null;
+      const curSid = state.snapshot?.session.id ?? null;
+      if (
+        state.generation !== expected.generation ||
+        curSubject !== expected.subjectId ||
+        curSid !== expected.sessionId
+      ) {
+        return false;
+      }
+    }
     const nextGen = ++state.generation;
     setState({
       status: 'authenticated',
@@ -510,12 +566,12 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
       pendingLogout: false,
       generation: nextGen,
     });
-    writePendingMarker(false);
     options.onBroadcast?.({
       kind: 'SESSION_UPDATED',
       seq: ++seq,
       originTabId: tabId,
     });
+    return true;
   }
 
   return {
@@ -531,6 +587,7 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
     refresh,
     runWithAuthLock,
     clearSessionIfMatches,
+    lockUnverifiedSessionIfMatches,
     adoptSessionFromFence,
     signIn,
     logoutCurrent: performLogout,
