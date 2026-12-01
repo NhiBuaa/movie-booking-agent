@@ -320,6 +320,7 @@ export const ProfileView: React.FC = () => {
                     onClick={handleSendProfileVerification}
                     disabled={isSendingVerification || verificationCooldown > 0}
                     data-testid="profile-send-verification-btn"
+                    data-sakuga-confirm
                   >
                     {isSendingVerification
                       ? 'Đang gửi mã...'
@@ -331,6 +332,7 @@ export const ProfileView: React.FC = () => {
                     href="/auth/verify-email?returnTo=/profile"
                     className={styles.secondaryActionBtn}
                     data-testid="profile-verify-email-link"
+                    data-sakuga-auth-button
                   >
                     Nhập mã OTP xác minh
                   </Link>

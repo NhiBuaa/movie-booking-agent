@@ -388,6 +388,7 @@ export const SeatSelectionView: React.FC<SeatSelectionViewProps> = ({
               href={`/auth/verify-email?returnTo=${encodeURIComponent(seatReturnUrl)}`}
               className={styles.verificationGateCta}
               data-testid="booking-verify-email-link"
+              data-sakuga-confirm
             >
               Xác minh email ngay
             </Link>

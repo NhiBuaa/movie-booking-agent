@@ -140,10 +140,10 @@ test.describe('A-02 Email Verification E2E & Accessibility', () => {
       return Boolean(claimId && claimId !== originalClaim.claimId);
     }).toBe(true);
 
-    // Navigate cleanly to /auth/verify-email
+    // Carry the submitted address through client navigation without putting it in the URL.
     await page.getByTestId('go-verify-email-link').click();
     await expect(page).toHaveURL(/\/auth\/verify-email$/);
-    await expect(page.getByLabel('Địa chỉ Email')).toBeVisible();
+    await expect(page.getByLabel('Địa chỉ Email')).toHaveValue(email);
 
     // Desktop 1440px visual & WCAG audit
     const desktopAxe = await new AxeBuilder({ page }).analyze();
@@ -180,7 +180,6 @@ test.describe('A-02 Email Verification E2E & Accessibility', () => {
     // Restore Desktop and verify reduced-motion + strict OTP paste (#17, #18)
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.getByLabel('Địa chỉ Email').fill(email);
 
     // Invalid mixed-character paste is rejected in full without partial digit fill (#17)
     await page.getByTestId('otp-box-0').focus();
@@ -194,30 +193,8 @@ test.describe('A-02 Email Verification E2E & Accessibility', () => {
     await expect(page.getByTestId('verify-error-alert')).toBeVisible();
     await expect(page.getByTestId('otp-box-0')).toHaveValue('');
 
-    // Valid leading-zero formatted string preserves leading zeros in clipboard paste (#17)
-    await page.evaluate(() => {
-      const box = document.querySelector('[data-testid="otp-box-0"]');
-      if (!box) throw new Error('Missing otp-box-0');
-      const dt = new DataTransfer();
-      dt.setData('text/plain', '004-819');
-      box.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
-    });
-    await expect(page.getByTestId('otp-box-0')).toHaveValue('0');
-    await expect(page.getByTestId('otp-box-1')).toHaveValue('0');
-    await expect(page.getByTestId('otp-box-2')).toHaveValue('4');
-
     const latest = await stack.getLatestVerificationOtp(email);
     expect(latest.otp).toMatch(/^\d{6}$/);
-    await page.evaluate((otp) => {
-      const box = document.querySelector('[data-testid="otp-box-0"]');
-      if (!box) throw new Error('Missing otp-box-0');
-      const dt = new DataTransfer();
-      dt.setData('text/plain', `${otp.slice(0, 3)}-${otp.slice(3)}`);
-      box.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
-    }, latest.otp!);
-
-    await expect(page.getByTestId('otp-box-0')).toHaveValue(latest.otp![0]!);
-    await expect(page.getByTestId('otp-box-5')).toHaveValue(latest.otp![5]!);
 
     const releaseVerify = Promise.withResolvers<void>();
     await page.route('**/api/auth/verification/verify', async (route) => {
@@ -226,8 +203,16 @@ test.describe('A-02 Email Verification E2E & Accessibility', () => {
     }, { times: 1 });
     try {
       const sent = page.waitForRequest('**/api/auth/verification/verify');
-      await page.getByTestId('verify-submit-btn').click();
+      await page.evaluate((otp) => {
+        const box = document.querySelector('[data-testid="otp-box-0"]');
+        if (!box) throw new Error('Missing otp-box-0');
+        const dt = new DataTransfer();
+        dt.setData('text/plain', `${otp.slice(0, 3)}-${otp.slice(3)}`);
+        box.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+      }, latest.otp!);
       await sent;
+      await expect(page.getByTestId('otp-box-0')).toHaveValue(latest.otp![0]!);
+      await expect(page.getByTestId('otp-box-5')).toHaveValue(latest.otp![5]!);
       const emailInput = page.getByLabel('Địa chỉ Email');
       await expect(emailInput).not.toBeEditable();
       await expect(page.getByTestId('verify-resend-btn')).toBeDisabled();
@@ -252,6 +237,68 @@ test.describe('A-02 Email Verification E2E & Accessibility', () => {
     // Decision 3.1A: 0 sessions issued for unauthenticated verification (cookie jar & DB empty)
     expect(await stack.countActiveSessions(email)).toBe(0);
     expect(await context.cookies()).toEqual([]);
+
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const login = page.getByTestId('verify-success-login-link');
+    const activate = testInfo.project.use.hasTouch ? 'tap' : 'click';
+    await login[activate]();
+    await expect(page.locator('[data-sakuga-auth-canvas]')).toHaveAttribute('data-sakuga-action', 'confirm');
+    await expect(page).toHaveURL(/\/auth\/login$/);
+    await page.getByLabel(/Email hoặc Số điện thoại/i).fill(email);
+    await page.getByLabel(/^Mật khẩu$/i).fill('chuyen tau cuoi he 2026');
+    await page.getByRole('button', { name: /ĐĂNG NHẬP/i }).click();
+    await expect(page).toHaveURL(/\/($|profile)/, { timeout: 15_000 });
+    await page.goto(`${stack.webBaseUrl}/profile`);
+    await expect(page.getByText('Email đã xác minh', { exact: true })).toBeVisible();
+  });
+
+  test('OTP controls play Sakuga for a pointer and respect keyboard and reduced motion', async ({ page }, testInfo) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.goto(`${stack.webBaseUrl}/auth/verify-email`);
+
+    const submit = page.getByTestId('verify-submit-btn');
+    const resend = page.getByTestId('verify-resend-btn');
+    const wedges = page.locator('[data-sakuga-auth-wedges]').filter({ visible: true });
+    const canvas = page.locator('[data-sakuga-auth-canvas]');
+    const activate = testInfo.project.use.hasTouch ? 'tap' : 'click';
+    await expect(submit).toBeEnabled();
+
+    await page.getByTestId('otp-box-0')[activate]();
+    await expect(canvas).toHaveAttribute('data-sakuga-action', 'input-focus');
+    await page.keyboard.type('0');
+    await expect(canvas).toHaveAttribute('data-sakuga-action', 'input-type');
+    await expect(page.getByTestId('otp-box-0')).toHaveValue('0');
+    await expect(page.getByTestId('otp-box-1')).toBeFocused();
+    await expect(canvas).toBeHidden();
+
+    await resend[activate]();
+    await expect(page.getByTestId('verify-error-alert')).toBeVisible();
+    await expect(wedges.locator('path')).toHaveAttribute('d', /\S/);
+    await expect(wedges).toHaveCount(0);
+
+    await submit.press('Enter');
+    await expect(page.getByTestId('verify-error-alert')).toBeVisible();
+    await expect(canvas).toBeHidden();
+    await expect(wedges).toHaveCount(0);
+
+    await submit[activate]();
+    await expect(canvas).toHaveAttribute('data-sakuga-action', 'confirm');
+    await expect(canvas).toBeVisible();
+    // Focus and route transitions may scroll while the pointer feedback is playing.
+    await page.evaluate(() => window.dispatchEvent(new Event('scroll')));
+    await expect(canvas).toHaveAttribute('data-sakuga-action', 'confirm');
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(canvas).toBeHidden();
+    await expect(wedges).toHaveCount(0);
+    await page.getByTestId('otp-box-1')[activate]();
+    await page.keyboard.type('3');
+    await expect(page.getByTestId('otp-box-1')).toHaveValue('3');
+    await expect(canvas).toBeHidden();
+    await submit[activate]();
+    await expect(page.getByTestId('verify-error-alert')).toBeVisible();
+    await expect(canvas).toBeHidden();
+    await expect(wedges).toHaveCount(0);
   });
 
   test('Authenticated unverified user gets server/UI blocked at booking, keeps custom seat draft across 2 showtimes, verifies, and unlocks server hold (#5, #18, #19)', async ({
@@ -367,17 +414,22 @@ test.describe('A-02 Email Verification E2E & Accessibility', () => {
     // Fill 6 OTP boxes via real keyboard typing
     await page.getByTestId('otp-box-0').focus();
     await page.keyboard.type(latest.otp!);
-    await page.getByTestId('verify-submit-btn').click();
-
     await expect(page.getByTestId('verify-email-success')).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Email đã được xác minh' })).toBeFocused();
     expect((await stack.getLatestSession(email))?.id).toBe(initialSession?.id);
     expect(await stack.countActiveSessions(email)).toBe(initialSessionCount);
-    await page.getByTestId('verify-success-continue-link').click();
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const continueAfterVerification = page.getByTestId('verify-success-continue-link');
+    const activate = testInfo.project.use.hasTouch ? 'tap' : 'click';
+    const canvas = page.locator('[data-sakuga-auth-canvas]');
+    const verificationCanvas = await canvas.elementHandle();
+    await continueAfterVerification[activate]();
+    await expect(canvas).toHaveAttribute('data-sakuga-action', 'confirm');
 
     // Returned seamlessly to showtime #2 with gate cleared AND seat C5 preserved (`#5`)!
     await expect(page).toHaveURL(/\/booking\/chuyen-tau-cuoi-he\/seats\?showtimeId=cgv-dong-khoi-slot-dk-04-2/);
     await expect(page.getByTestId('booking-verification-gate')).toHaveCount(0);
+    expect(await verificationCanvas.evaluate((element) => element.isConnected)).toBe(true);
     await expect(page.getByRole('button', { name: /Ghế C5,/i })).toHaveAttribute('aria-pressed', 'true');
 
     // Server-side /api/hold now succeeds (201) after verification, and UI navigation to /combo does NOT leak orphan holds (`#5`)
@@ -414,5 +466,15 @@ test.describe('A-02 Email Verification E2E & Accessibility', () => {
     await page.getByRole('link', { name: /XÁC NHẬN/i }).click();
     await expect(page).toHaveURL(/\/booking\/chuyen-tau-cuoi-he\/combo/, { timeout: 15_000 });
     expect(holdCalls).toEqual([]);
+
+    await page.goto(`${stack.webBaseUrl}/auth/verify-email`);
+    const result = page.getByTestId('verify-email-success');
+    await expect(result.getByTestId('verify-success-continue-link')).toHaveAttribute('href', '/profile');
+    const wedges = page.locator('[data-sakuga-auth-wedges]');
+    const verificationWedges = await wedges.elementHandle();
+    await result.getByRole('link', { name: 'Khám phá lịch chiếu phim' })[activate]();
+    await expect(wedges.locator('path')).toHaveAttribute('d', /\S/);
+    await expect(page).toHaveURL(/\/$/);
+    expect(await verificationWedges.evaluate((element) => element.isConnected)).toBe(true);
   });
 });

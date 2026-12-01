@@ -14,6 +14,7 @@ import {
   type RegistrationFieldKey,
   validateRegistrationFormClient,
 } from '../model/register-utils.ts';
+import { useVerificationEmailHandoff } from '../model/verification-email-handoff.tsx';
 import { AuthStageFrame, useInAuthTabsShell } from './AuthTabsShell.tsx';
 import { PasswordGuideIndicator } from './PasswordGuideIndicator.tsx';
 import { RegistrationSuccessView } from './RegistrationSuccessView.tsx';
@@ -21,6 +22,7 @@ import styles from '../styles/auth.module.css';
 
 export const RegisterView: React.FC = () => {
   const inShell = useInAuthTabsShell();
+  const verificationEmailHandoff = useVerificationEmailHandoff();
   const errorAlertId = useId();
   const statusId = useId();
   const checkboxBoxRef = useRef<HTMLSpanElement | null>(null);
@@ -181,6 +183,9 @@ export const RegisterView: React.FC = () => {
       resendStatusMessage={resendStatusMessage}
       resendErrorMessage={resendErrorMessage}
       onResendClick={handleResendVerification}
+      onVerifyNavigate={() => {
+        if (verificationEmailHandoff) verificationEmailHandoff.current = submittedEmail;
+      }}
     />
   ) : (
     <>
@@ -247,6 +252,7 @@ export const RegisterView: React.FC = () => {
           <div className={styles.inputWrapper}>
             <input
               id="reg-full-name"
+              data-sakuga-input
               name="fullName"
               type="text"
               autoComplete="name"
@@ -278,6 +284,7 @@ export const RegisterView: React.FC = () => {
             <div className={styles.inputWrapper}>
               <input
                 id="reg-phone"
+                data-sakuga-input
                 name="phone"
                 type="tel"
                 inputMode="tel"
@@ -307,6 +314,7 @@ export const RegisterView: React.FC = () => {
             <div className={styles.inputWrapper}>
               <input
                 id="reg-email"
+                data-sakuga-input
                 name="email"
                 type="email"
                 inputMode="email"
@@ -341,6 +349,8 @@ export const RegisterView: React.FC = () => {
           <div className={styles.inputWrapper}>
             <input
               id="reg-password"
+              data-sakuga-input
+              data-sakuga-mask
               name="password"
               type={showPassword ? 'text' : 'password'}
               autoComplete="new-password"
@@ -395,6 +405,8 @@ export const RegisterView: React.FC = () => {
           <div className={styles.inputWrapper}>
             <input
               id="reg-confirm-password"
+              data-sakuga-input
+              data-sakuga-mask
               name="confirmPassword"
               type={showConfirmPassword ? 'text' : 'password'}
               autoComplete="new-password"
@@ -529,6 +541,7 @@ export const RegisterView: React.FC = () => {
         <button
           type="submit"
           className={styles.submitBtn}
+          data-sakuga-confirm
           disabled={isLoading}
           aria-describedby={isLoading ? statusId : undefined}
         >

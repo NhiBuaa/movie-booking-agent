@@ -11,7 +11,7 @@ test('login secondary buttons and password eye toggle stay positioned and play S
   const googleBtn = card.getByRole('button', { name: 'Tiếp tục với Google' });
   const eyeBtn = card.getByRole('button', { name: 'Hiển thị mật khẩu' });
   const passwordInput = page.locator('#login-password');
-  const wedges = card.locator('[data-sakuga-wedges]');
+  const wedges = card.locator('[data-sakuga-auth-wedges]');
   const wedgePath = wedges.locator('path');
 
   const passwordBox = await passwordInput.boundingBox();
@@ -101,6 +101,7 @@ test('auth tab switcher stays mounted across /auth/login and /auth/register whil
   if (isMobile) await registerTab.tap();
   else await registerTab.click();
 
+  await expect(nav).toHaveAttribute('data-sakuga-playing', '');
   await expect(page).toHaveURL(/\/auth\/register$/);
   await expect(registerTab).toHaveAttribute('aria-current', 'page');
   expect(
@@ -108,13 +109,13 @@ test('auth tab switcher stays mounted across /auth/login and /auth/register whil
       (node) => (node as HTMLElement & { __sakugaPersistentNav?: boolean }).__sakugaPersistentNav === true,
     ),
   ).toBe(true);
-  await expect(nav).toHaveAttribute('data-sakuga-playing', '');
   await expect(nav).not.toHaveAttribute('data-sakuga-playing', { timeout: 2500 });
   await expect(page.getByTestId('subnav-back-btn')).toContainText('Quay lại Đăng nhập');
 
   if (isMobile) await loginTab.tap();
   else await loginTab.click();
 
+  await expect(nav).toHaveAttribute('data-sakuga-playing', '');
   await expect(page).toHaveURL(/\/auth\/login$/);
   await expect(loginTab).toHaveAttribute('aria-current', 'page');
   expect(
@@ -122,7 +123,6 @@ test('auth tab switcher stays mounted across /auth/login and /auth/register whil
       (node) => (node as HTMLElement & { __sakugaPersistentNav?: boolean }).__sakugaPersistentNav === true,
     ),
   ).toBe(true);
-  await expect(nav).toHaveAttribute('data-sakuga-playing', '');
   await expect(nav).not.toHaveAttribute('data-sakuga-playing', { timeout: 2500 });
 });
 

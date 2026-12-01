@@ -145,12 +145,32 @@ describe('A-02 Customer Web Views (VerifyEmailView, ProfileView A-02, SeatSelect
     expect((screen.getByTestId('otp-box-1') as HTMLInputElement).value).toBe('0');
     expect((screen.getByTestId('otp-box-5') as HTMLInputElement).value).toBe('9');
 
-    fireEvent.click(screen.getByTestId('verify-submit-btn'));
-
     const successPanel = await screen.findByTestId('verify-email-success');
     expect(successPanel).toHaveTextContent(VERIFICATION_UNAUTHENTICATED_SUCCESS_MESSAGE);
     expect(screen.getByTestId('verify-success-login-link')).toHaveAttribute('href', '/auth/login');
     expect(refreshSpy).not.toHaveBeenCalled();
+  });
+
+  it('auto-submits only the sixth typed digit and waits for an explicit retry after a network error', async () => {
+    const fetchMock = vi.fn(async () => { throw new Error('Network unreachable'); });
+    vi.stubGlobal('fetch', fetchMock);
+    render(
+      <AuthSessionContext.Provider value={buildAuthContextValue()}>
+        <VerifyEmailView />
+      </AuthSessionContext.Provider>
+    );
+    fireEvent.change(screen.getByTestId('verify-email-input'), { target: { value: 'guest.user@example.com' } });
+    for (const [index, value] of [...'01234'].entries()) {
+      fireEvent.change(screen.getByTestId(`otp-box-${index}`), { target: { value } });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByTestId('otp-box-5'), { target: { value: '5' } });
+    expect(await screen.findByTestId('verify-error-alert')).toHaveTextContent('Không thể kết nối tới máy chủ');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    fireEvent.paste(screen.getByTestId('otp-box-0'), { clipboardData: { getData: () => '012345' } });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId('verify-submit-btn'));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
   });
 
   it('pins email in authenticated mode, triggers refresh() on success, and renders safe returnTo CTA', async () => {
@@ -250,9 +270,7 @@ describe('A-02 Customer Web Views (VerifyEmailView, ProfileView A-02, SeatSelect
         <VerifyEmailView />
       </AuthSessionContext.Provider>
     );
-    fireEvent.paste(screen.getByTestId('otp-box-0'), {
-      clipboardData: { getData: () => '012345' },
-    });
+    fireEvent.change(screen.getByTestId('otp-box-0'), { target: { value: '0' } });
     fireEvent.click(screen.getByTestId('verify-resend-btn'));
 
     expect(await screen.findByTestId('verify-error-alert')).toHaveTextContent(message);
@@ -277,9 +295,7 @@ describe('A-02 Customer Web Views (VerifyEmailView, ProfileView A-02, SeatSelect
       </AuthSessionContext.Provider>
     );
     const { rerender } = render(draw(previous));
-    fireEvent.paste(screen.getByTestId('otp-box-0'), {
-      clipboardData: { getData: () => '012345' },
-    });
+    fireEvent.change(screen.getByTestId('otp-box-0'), { target: { value: '0' } });
     expect(screen.getByTestId('otp-box-0')).toHaveValue('0');
 
     rerender(draw(next));
@@ -345,8 +361,13 @@ describe('A-02 Customer Web Views (VerifyEmailView, ProfileView A-02, SeatSelect
     const submit = screen.getByTestId('verify-submit-btn');
     const resend = screen.getByTestId('verify-resend-btn');
     fireEvent.change(email, { target: { value: 'first@example.com' } });
-    fireEvent.paste(otp, { clipboardData: { getData: () => '012345' } });
-    fireEvent.click(action === 'verify' ? submit : resend);
+    if (action === 'verify') {
+      fireEvent.paste(otp, { clipboardData: { getData: () => '012345' } });
+      fireEvent.submit(submit.closest('form')!);
+    } else {
+      fireEvent.change(otp, { target: { value: '0' } });
+      fireEvent.click(resend);
+    }
 
     expect(email).toHaveAttribute('readonly');
     expect(otp).toHaveAttribute('readonly');
@@ -435,7 +456,7 @@ describe('A-02 Customer Web Views (VerifyEmailView, ProfileView A-02, SeatSelect
     fireEvent.paste(box0, {
       clipboardData: { getData: () => ' 007-420 ' },
     });
-    expect(screen.queryByTestId('verify-error-alert')).toBeNull();
+    expect(screen.getByTestId('verify-error-alert')).toHaveTextContent('Vui lòng nhập đúng định dạng địa chỉ email.');
     expect(box0.value).toBe('0');
     expect(box1.value).toBe('0');
     expect((screen.getByTestId('otp-box-5') as HTMLInputElement).value).toBe('0');
@@ -487,8 +508,6 @@ describe('A-02 Customer Web Views (VerifyEmailView, ProfileView A-02, SeatSelect
     fireEvent.paste(screen.getByTestId('otp-box-0'), {
       clipboardData: { getData: () => '098765' },
     });
-    fireEvent.click(screen.getByTestId('verify-submit-btn'));
-
     const alert = await screen.findByTestId('verify-error-alert');
     expect(alert).toHaveTextContent('Không thể kết nối tới máy chủ');
     expect(emailField.value).toBe('offline@example.com');

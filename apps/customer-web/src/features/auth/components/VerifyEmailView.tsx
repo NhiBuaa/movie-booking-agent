@@ -22,6 +22,7 @@ import {
 } from '@platform/contracts';
 import { authClient } from '../../../lib/auth-client.ts';
 import { useSessionSnapshot, type AuthSessionState } from '../model/session-context.ts';
+import { useVerificationEmailHandoff } from '../model/verification-email-handoff.tsx';
 import { AuthSecurityPledge } from './AuthSecurityPledge.tsx';
 import { AuthStageLeft } from './AuthStageLeft.tsx';
 import { SubNavHeader } from './SubNavHeader.tsx';
@@ -44,6 +45,15 @@ export const VerifyEmailView: React.FC<VerifyEmailViewProps> = ({ initialReturnT
 
 function VerifyEmailDraft(props: VerifyEmailViewProps & { session: AuthSessionState }) {
   const [emailInput, setEmailInput] = useState('');
+  const handoff = useVerificationEmailHandoff();
+  const canUseGuestDraft = !props.session.snapshot && props.session.status !== 'pending_logout';
+
+  useEffect(() => {
+    if (!handoff?.current) return;
+    const email = handoff.current;
+    handoff.current = '';
+    if (canUseGuestDraft) setEmailInput((current) => current || email);
+  }, [handoff, canUseGuestDraft]);
 
   // Keep only the email draft when a guest session check is temporarily unavailable.
   return (
@@ -75,6 +85,7 @@ function VerifyEmailForm({
 
   const emailInputId = useId();
   const otpLegendId = useId();
+  const otpHintId = useId();
 
   const [otpDigits, setOtpDigits] = useState<string[]>(EMPTY_DIGITS);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -90,6 +101,7 @@ function VerifyEmailForm({
   const successHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const prevCooldownRef = useRef(0);
   const requestScopeRef = useRef<AbortController | null>(null);
+  const requestInFlight = useRef(false);
 
   useEffect(() => {
     const scope = new AbortController();
@@ -124,8 +136,16 @@ function VerifyEmailForm({
 
   const combinedOtp = otpDigits.join('');
 
+  function updateOtp(nextDigits: string[]) {
+    const nextOtp = nextDigits.join('');
+    if (nextOtp === combinedOtp) return;
+    setErrorMessage(null);
+    setOtpDigits(nextDigits);
+    if (EMAIL_VERIFICATION_OTP_REGEX.test(nextOtp)) void submitOtp(nextOtp);
+  }
+
   const handleDigitChange = (index: number, rawValue: string) => {
-    if (isBusy) return;
+    if (requestInFlight.current) return;
     const normalized = normalizeVerificationOtpInput(rawValue);
     if (normalized.length === 0) {
       setErrorMessage(null);
@@ -142,9 +162,8 @@ function VerifyEmailForm({
         setErrorMessage('Mã OTP không hợp lệ: mã phải gồm đúng 6 chữ số (0–9).');
         return;
       }
-      setErrorMessage(null);
-      setOtpDigits(normalized.split(''));
       inputRefs.current[EMAIL_VERIFICATION_OTP_LENGTH - 1]?.focus();
+      updateOtp(normalized.split(''));
       return;
     }
 
@@ -153,19 +172,16 @@ function VerifyEmailForm({
       return;
     }
 
-    setErrorMessage(null);
-    setOtpDigits((prev) => {
-      const next = [...prev];
-      next[index] = normalized;
-      return next;
-    });
+    const next = [...otpDigits];
+    next[index] = normalized;
     if (index < EMAIL_VERIFICATION_OTP_LENGTH - 1) {
       inputRefs.current[index + 1]?.focus();
     }
+    updateOtp(next);
   };
 
   const handleDigitKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (isBusy) return;
+    if (requestInFlight.current) return;
     if (e.key === 'Backspace') {
       if (otpDigits[index]) {
         setOtpDigits((prev) => {
@@ -196,21 +212,20 @@ function VerifyEmailForm({
 
   const handleOtpPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
     e.preventDefault();
-    if (isBusy) return;
+    if (requestInFlight.current) return;
     const text = e.clipboardData?.getData('text') ?? '';
     const normalized = normalizeVerificationOtpInput(text);
     if (!EMAIL_VERIFICATION_OTP_REGEX.test(normalized)) {
       setErrorMessage('Mã OTP dán vào không hợp lệ: mã phải gồm đúng 6 chữ số (0–9).');
       return;
     }
-    setErrorMessage(null);
-    setOtpDigits(normalized.split(''));
     inputRefs.current[EMAIL_VERIFICATION_OTP_LENGTH - 1]?.focus();
+    updateOtp(normalized.split(''));
   };
 
   const handleResendCode = async () => {
     const signal = requestScopeRef.current?.signal;
-    if (!sessionReady || !signal || signal.aborted || isBusy || cooldownSeconds > 0) return;
+    if (!sessionReady || !signal || signal.aborted || requestInFlight.current || cooldownSeconds > 0) return;
     setErrorMessage(null);
     setResendInfoMessage(null);
     setStatusAnnouncement(null);
@@ -220,6 +235,7 @@ function VerifyEmailForm({
       return;
     }
 
+    requestInFlight.current = true;
     setIsResending(true);
     try {
       if (isAuthenticated) {
@@ -261,14 +277,14 @@ function VerifyEmailForm({
         setCooldownSeconds(res.data.cooldownSeconds);
       }
     } finally {
+      requestInFlight.current = false;
       if (!signal.aborted) setIsResending(false);
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  async function submitOtp(otp: string) {
     const signal = requestScopeRef.current?.signal;
-    if (!sessionReady || !signal || signal.aborted || isBusy) return;
+    if (!sessionReady || !signal || signal.aborted || requestInFlight.current) return;
     setErrorMessage(null);
 
     if (!isAuthenticated && !isValidVerificationEmail(effectiveEmail)) {
@@ -276,17 +292,18 @@ function VerifyEmailForm({
       return;
     }
 
-    if (!EMAIL_VERIFICATION_OTP_REGEX.test(combinedOtp)) {
+    if (!EMAIL_VERIFICATION_OTP_REGEX.test(otp)) {
       setErrorMessage('Vui lòng nhập đủ 6 chữ số mã OTP xác minh.');
       return;
     }
 
+    requestInFlight.current = true;
     setIsSubmitting(true);
     try {
       const res = await authClient.verifyEmailOtp(
         {
           email: effectiveEmail,
-          otp: combinedOtp,
+          otp,
           ...(isAuthenticated ? { sessionMode: 'authenticated' } : {}),
         },
         { signal, credentials: isAuthenticated ? 'include' : 'omit' }
@@ -317,8 +334,14 @@ function VerifyEmailForm({
       }
       if (!signal.aborted) setVerifiedOutcome(res.data);
     } finally {
+      requestInFlight.current = false;
       if (!signal.aborted) setIsSubmitting(false);
     }
+  }
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submitOtp(combinedOtp);
   };
 
   const loginTargetUrl = safeReturnTo
@@ -331,6 +354,7 @@ function VerifyEmailForm({
         backHref={safeReturnTo ?? (isAuthenticated ? '/profile' : '/auth/login')}
         backLabel={safeReturnTo ? 'Quay lại đặt vé' : isAuthenticated ? 'Về hồ sơ' : 'Quay về đăng nhập'}
         breadcrumbCurrent="Xác minh email"
+        sakuga
       />
 
       <div className={styles.mainContainer}>
@@ -349,7 +373,12 @@ function VerifyEmailForm({
                       <p className={styles.authSubheading} role="alert">
                         {lastErrorMessage ?? 'Chưa thể xác nhận phiên đăng nhập.'}
                       </p>
-                      <button type="button" className={styles.resendBtn} onClick={() => void refresh()}>
+                      <button
+                        type="button"
+                        className={styles.resendBtn}
+                        data-sakuga-button
+                        onClick={() => void refresh()}
+                      >
                         Kiểm tra lại phiên đăng nhập
                       </button>
                     </>
@@ -377,6 +406,7 @@ function VerifyEmailForm({
                       <Link
                         href={loginTargetUrl}
                         className={styles.submitBtn}
+                        data-sakuga-confirm
                         data-testid="verify-success-login-link"
                       >
                         Đăng nhập ngay
@@ -385,13 +415,14 @@ function VerifyEmailForm({
                       <Link
                         href={safeReturnTo ?? '/profile'}
                         className={styles.submitBtn}
+                        data-sakuga-confirm
                         data-testid="verify-success-continue-link"
                       >
                         {safeReturnTo ? 'Quay lại tiếp tục đặt vé' : 'Về hồ sơ cá nhân'}
                       </Link>
                     )}
 
-                    <Link href="/" className={styles.secondaryActionLink}>
+                    <Link href="/" className={styles.secondaryActionLink} data-sakuga-button>
                       Khám phá lịch chiếu phim
                     </Link>
                   </div>
@@ -408,7 +439,7 @@ function VerifyEmailForm({
                   </header>
 
                   <div role="status" aria-live="polite" className={styles.srOnly}>
-                    {statusAnnouncement ?? ''}
+                    {isSubmitting ? 'Đang xác minh mã OTP…' : statusAnnouncement ?? ''}
                   </div>
 
                   {errorMessage && (
@@ -453,12 +484,17 @@ function VerifyEmailForm({
                           id={emailInputId}
                           type="email"
                           inputMode="email"
+                          data-sakuga-input
                           autoComplete="email"
                           placeholder="name@example.com"
                           value={emailInput}
                           readOnly={isBusy}
                           onChange={(e) => {
-                            if (isBusy) return;
+                            if (requestInFlight.current) return;
+                            if (isValidVerificationEmail(effectiveEmail) &&
+                                normalizeVerificationEmailInput(e.target.value) !== effectiveEmail) {
+                              setOtpDigits(EMPTY_DIGITS);
+                            }
                             setEmailInput(e.target.value);
                             setErrorMessage(null);
                             setResendInfoMessage(null);
@@ -478,11 +514,15 @@ function VerifyEmailForm({
                       <legend id={otpLegendId} className={styles.fieldLabel} style={{ marginBottom: 10 }}>
                         Mã OTP xác minh (6 chữ số)
                       </legend>
+                      <p id={otpHintId} className={styles.authSubheading}>
+                        Mã sẽ được xác minh tự động khi bạn nhập đủ 6 số.
+                      </p>
 
                       <div
                         className={styles.otpGrid}
                         role="group"
                         aria-labelledby={otpLegendId}
+                        aria-describedby={otpHintId}
                         data-testid="verify-otp-grid"
                       >
                         {otpDigits.map((digit, index) => (
@@ -493,6 +533,7 @@ function VerifyEmailForm({
                             }}
                             type="text"
                             inputMode="numeric"
+                            data-sakuga-input
                             pattern="[0-9]*"
                             autoComplete={index === 0 ? 'one-time-code' : 'off'}
                             maxLength={index === 0 ? EMAIL_VERIFICATION_OTP_LENGTH : 1}
@@ -545,6 +586,7 @@ function VerifyEmailForm({
                       disabled={isBusy}
                       className={styles.submitBtn}
                       data-testid="verify-submit-btn"
+                      data-sakuga-confirm
                     >
                       {isSubmitting ? 'ĐANG XÁC THỰC...' : 'XÁC NHẬN MÃ OTP'}
                     </button>

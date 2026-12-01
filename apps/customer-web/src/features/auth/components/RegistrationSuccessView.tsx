@@ -17,6 +17,7 @@ export interface RegistrationSuccessViewProps {
   resendStatusMessage?: string | null;
   resendErrorMessage?: string | null;
   onResendClick?: () => void;
+  onVerifyNavigate?: () => void;
 }
 
 export const RegistrationSuccessView: React.FC<RegistrationSuccessViewProps> = ({
@@ -27,6 +28,7 @@ export const RegistrationSuccessView: React.FC<RegistrationSuccessViewProps> = (
   resendStatusMessage = null,
   resendErrorMessage = null,
   onResendClick,
+  onVerifyNavigate,
 }) => {
   const headingRef = useRef<HTMLHeadingElement>(null);
 
@@ -67,15 +69,21 @@ export const RegistrationSuccessView: React.FC<RegistrationSuccessViewProps> = (
       </p>
 
       <div className={styles.successActions}>
-        <Link href="/auth/verify-email" className={styles.submitBtn} data-testid="go-verify-email-link">
+        <Link
+          href="/auth/verify-email"
+          onNavigate={onVerifyNavigate}
+          className={styles.submitBtn}
+          data-sakuga-confirm
+          data-testid="go-verify-email-link"
+        >
           Nhập mã OTP xác minh email
         </Link>
 
-        <Link href="/auth/login" className={styles.secondaryActionLink}>
+        <Link href="/auth/login" className={styles.secondaryActionLink} data-sakuga-button>
           Quay về đăng nhập
         </Link>
 
-        <Link href="/auth/forgot-password" className={styles.secondaryActionLink}>
+        <Link href="/auth/forgot-password" className={styles.secondaryActionLink} data-sakuga-button>
           Khôi phục mật khẩu
         </Link>
 
