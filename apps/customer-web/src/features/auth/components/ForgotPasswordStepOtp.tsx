@@ -107,7 +107,8 @@ export const ForgotPasswordStepOtp: React.FC<ForgotPasswordStepOtpProps> = ({
             type="button"
             className={styles.resendBtn}
             onClick={onChangeEmail}
-            style={{ minHeight: 44, padding: '8px 0', display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            data-sakuga-button=""
+            style={{ minHeight: 44, padding: '8px 0' }}
             data-testid="recovery-change-email-btn"
           >
             <ArrowLeft size={14} aria-hidden="true" />
@@ -158,6 +159,7 @@ export const ForgotPasswordStepOtp: React.FC<ForgotPasswordStepOtpProps> = ({
                 applyPasteDigits(idx, e.clipboardData.getData('text'));
               }}
               className={styles.otpBox}
+              data-sakuga-input=""
               style={{ minHeight: 48, minWidth: 0, padding: 0 }}
               data-testid={`recovery-otp-box-${idx}`}
             />
@@ -181,6 +183,7 @@ export const ForgotPasswordStepOtp: React.FC<ForgotPasswordStepOtpProps> = ({
             onClick={onResendOtp}
             disabled={resending}
             className={styles.resendBtn}
+            data-sakuga-button={resending ? undefined : ''}
             style={{ minHeight: 44, padding: '8px 4px' }}
             data-testid="recovery-resend-otp-btn"
           >
@@ -197,6 +200,7 @@ export const ForgotPasswordStepOtp: React.FC<ForgotPasswordStepOtpProps> = ({
       <button
         type="submit"
         className={styles.submitBtn}
+        data-sakuga-primary-button=""
         disabled={!canSubmitOtp}
         data-testid="recovery-verify-otp-btn"
       >

@@ -206,6 +206,7 @@ export const RegisterView: React.FC = () => {
               autoComplete="name"
               maxLength={100}
               className={`${styles.inputField} ${fieldErrors.fullName ? styles.inputFieldError : ''}`}
+              data-sakuga-input=""
               value={fullName}
               onChange={(e) => {
                 setFullName(e.target.value);
@@ -237,6 +238,7 @@ export const RegisterView: React.FC = () => {
                 inputMode="tel"
                 autoComplete="tel"
                 className={`${styles.inputField} ${fieldErrors.phone ? styles.inputFieldError : ''}`}
+                data-sakuga-input=""
                 value={phone}
                 onChange={(e) => {
                   setPhone(e.target.value);
@@ -269,6 +271,7 @@ export const RegisterView: React.FC = () => {
                 autoCorrect="off"
                 spellCheck={false}
                 className={`${styles.inputField} ${fieldErrors.email ? styles.inputFieldError : ''}`}
+                data-sakuga-input=""
                 value={email}
                 onChange={(e) => {
                   setEmail(e.target.value);
@@ -301,6 +304,7 @@ export const RegisterView: React.FC = () => {
               className={`${styles.inputField} ${styles.inputFieldWithToggle} ${
                 fieldErrors.password ? styles.inputFieldError : ''
               }`}
+              data-sakuga-input=""
               value={password}
               onChange={(e) => {
                 setPassword(e.target.value);
@@ -355,6 +359,7 @@ export const RegisterView: React.FC = () => {
               className={`${styles.inputField} ${styles.inputFieldWithToggle} ${
                 fieldErrors.confirmPassword ? styles.inputFieldError : ''
               }`}
+              data-sakuga-input=""
               value={confirmPassword}
               onChange={(e) => {
                 setConfirmPassword(e.target.value);
@@ -483,6 +488,7 @@ export const RegisterView: React.FC = () => {
         <button
           type="submit"
           className={styles.submitBtn}
+          data-sakuga-primary-button=""
           disabled={isLoading}
           aria-describedby={isLoading ? statusId : undefined}
         >

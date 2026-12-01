@@ -8,8 +8,19 @@
   fill: var(--color-rosso-corsa);
 }
 
+.fxCanvas {
+  display: none;
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  z-index: 95;
+}
+
 @media (prefers-reduced-motion: no-preference) {
-  .wedges[data-playing] {
+  .wedges[data-playing],
+  .fxCanvas[data-playing] {
     display: block;
   }
 
@@ -25,5 +36,26 @@
     position: absolute;
     inset: 0;
     transform: scale(calc(1 / var(--sakuga-scale-x, 1)), calc(1 / var(--sakuga-scale-y, 1)));
+  }
+
+  .scope [data-sakuga-primary-pressing] {
+    position: relative;
+    transform: rotate(var(--sakuga-rotate, 0deg)) scale(var(--sakuga-scale-x, 1), var(--sakuga-scale-y, 1));
+    transition: color var(--transition-fast), background-color var(--transition-fast), border-color var(--transition-fast);
+  }
+
+  .scope [data-sakuga-primary-pressing]::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    transform: scale(calc(1 / var(--sakuga-scale-x, 1)), calc(1 / var(--sakuga-scale-y, 1))) rotate(calc(-1 * var(--sakuga-rotate, 0deg)));
+  }
+
+  .scope [data-sakuga-primary-button][data-sakuga-primary-inv] {
+    background-color: var(--color-bianco-ferrari);
+    border-color: var(--color-bianco-ferrari);
+    color: var(--color-carbone-nero);
+    opacity: 1;
+    transition: none;
   }
 }

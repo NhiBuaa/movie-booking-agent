@@ -3,9 +3,10 @@
 import React, { useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { SakugaFxCanvas } from '../../../components/motion/SakugaFxCanvas.tsx';
 import { SakugaWedges } from '../../../components/motion/SakugaWedges.tsx';
-import { startSakugaButtons } from '../../../components/motion/sakuga-button.ts';
 import sakugaStyles from '../../../components/motion/sakuga-button.module.css';
+import { startSakugaAuthSurface } from '../../../components/motion/sakuga-surface.ts';
 import { playSakugaTab } from '../../../components/motion/sakuga-tabs.ts';
 import { SubNavHeader } from './SubNavHeader.tsx';
 import { AuthStageLeft } from './AuthStageLeft.tsx';
@@ -82,10 +83,12 @@ export const AuthStageFrame: React.FC<AuthStageFrameProps> = ({
   children,
 }) => {
   const scopeRef = useRef<HTMLDivElement>(null);
+  const fxCanvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
     const scope = scopeRef.current;
-    if (scope) return startSakugaButtons(scope);
+    const fxCanvas = fxCanvasRef.current;
+    if (scope && fxCanvas) return startSakugaAuthSurface(scope, fxCanvas);
   }, []);
 
   return (
@@ -112,6 +115,7 @@ export const AuthStageFrame: React.FC<AuthStageFrameProps> = ({
       </div>
 
       <SakugaWedges />
+      <SakugaFxCanvas ref={fxCanvasRef} />
     </div>
   );
 };

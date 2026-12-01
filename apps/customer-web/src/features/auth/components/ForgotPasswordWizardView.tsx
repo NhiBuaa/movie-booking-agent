@@ -19,6 +19,10 @@ import { ForgotPasswordStepEmail } from './ForgotPasswordStepEmail';
 import { ForgotPasswordStepNewPassword } from './ForgotPasswordStepNewPassword';
 import { ForgotPasswordStepOtp } from './ForgotPasswordStepOtp';
 import { SubNavHeader } from './SubNavHeader';
+import { SakugaFxCanvas } from '@/components/motion/SakugaFxCanvas';
+import sakugaStyles from '@/components/motion/sakuga-button.module.css';
+import { startSakugaAuthSurface } from '@/components/motion/sakuga-surface';
+import { SakugaWedges } from '@/components/motion/SakugaWedges';
 import styles from '../styles/auth.module.css';
 
 export type RecoveryWizardStep = 'EMAIL' | 'OTP' | 'NEW_PASSWORD' | 'DONE';
@@ -71,6 +75,14 @@ export const ForgotPasswordWizardView: React.FC<ForgotPasswordWizardViewProps> =
 
   // Stale-response sequence guard when changing email or retrying steps
   const recoveryFlowSeqRef = useRef(0);
+  const sakugaScopeRef = useRef<HTMLDivElement>(null);
+  const fxCanvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const scope = sakugaScopeRef.current;
+    const fxCanvas = fxCanvasRef.current;
+    if (scope && fxCanvas) return startSakugaAuthSurface(scope, fxCanvas);
+  }, []);
 
   const [submitting, setSubmitting] = useState(false);
   const [resending, setResending] = useState(false);
@@ -344,7 +356,7 @@ export const ForgotPasswordWizardView: React.FC<ForgotPasswordWizardViewProps> =
   const stepIndex = step === 'EMAIL' ? 1 : step === 'OTP' ? 2 : 3;
 
   return (
-    <div className={styles.pageWrapper}>
+    <div ref={sakugaScopeRef} className={`${styles.pageWrapper} ${sakugaStyles.scope}`}>
       <SubNavHeader
         backHref="/auth/login"
         backLabel="Quay lại Đăng nhập"
@@ -442,6 +454,9 @@ export const ForgotPasswordWizardView: React.FC<ForgotPasswordWizardViewProps> =
 
         <AuthSecurityPledge />
       </div>
+
+      <SakugaWedges />
+      <SakugaFxCanvas ref={fxCanvasRef} />
     </div>
   );
 };

@@ -54,6 +54,7 @@ export const ForgotPasswordStepEmail: React.FC<ForgotPasswordStepEmailProps> = (
             onChange={(e) => onEmailChange(e.target.value)}
             placeholder="khachhang@example.com"
             className={styles.inputField}
+            data-sakuga-input=""
             style={{ paddingLeft: 42 }}
             aria-describedby="recovery-email-hint"
             data-testid="recovery-email-input"
@@ -67,6 +68,7 @@ export const ForgotPasswordStepEmail: React.FC<ForgotPasswordStepEmailProps> = (
       <button
         type="submit"
         className={styles.submitBtn}
+        data-sakuga-primary-button=""
         disabled={submitting}
         data-testid="recovery-send-otp-btn"
       >

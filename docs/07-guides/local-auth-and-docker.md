@@ -47,7 +47,7 @@ Mặc định khi `RESEND_API_KEY` để trống, `notification-service` chuyể
 
 1. Copy [`.env.dev.example`](../../.env.dev.example) thành `.env.dev` (không commit file `.env.dev`).
 2. Điền `RESEND_API_KEY`, địa chỉ gửi đã xác minh trên Resend vào `RESEND_FROM_EMAIL` (hoặc `PASSWORD_RESET_EMAIL_FROM`), và tùy chọn `DEV_SEED_TEST_EMAIL` (email thật của bạn để seed thêm tài khoản nhận thử nếu không tự đăng ký qua `/auth/register`).
-3. Khởi động lại với `--env-file .env.dev`:
+3. Khởi động lại với `--env-file .env.dev` (email OTP dùng mẫu HTML/text Ferrari Dark Cinema tại [`otp-email-template.ts`](../../services/notification-service/src/infrastructure/otp-email-template.ts)):
 
 ```powershell
 docker compose --env-file .env.dev -f docker-compose.dev.yml --profile seed up -d --build
@@ -110,7 +110,7 @@ npm run typecheck
 npm run build
 ```
 
-Mẫu biến môi trường của luồng khôi phục mật khẩu `008-password-recovery` (`PASSWORD_RECOVERY_OTP_HMAC_KEYS`, `CLAIM_CHECK_ENCRYPTION_KEYS`, `IDENTITY_EMAIL_HMAC_KEY`, `IDENTITY_GRANT_HMAC_KEY`, `EDGE_PROXY_HMAC_SECRET`, `INTERNAL_SERVICE_KEYS`, `CORE_ASSERTION_SIGNING_SECRET`, `NOTIFICATION_PAYLOAD_MAC_KEYS`, `RESEND_WEBHOOK_SECRET`, v.v.) đã được khai báo tại [`.env.dev.example`](../../.env.dev.example) và [`.env.prod.example`](../../.env.prod.example). Lưu ý: gửi email Resend thật (`RESEND_API_KEY`) chưa được kiểm chứng live; các bài test `test:notification` kiểm worker/webhook cục bộ bằng Testcontainers + mock HTTP.
+Mẫu biến môi trường của luồng khôi phục mật khẩu `008-password-recovery` (`PASSWORD_RECOVERY_OTP_HMAC_KEYS`, `CLAIM_CHECK_ENCRYPTION_KEYS`, `IDENTITY_EMAIL_HMAC_KEY`, `IDENTITY_GRANT_HMAC_KEY`, `EDGE_PROXY_HMAC_SECRET`, `INTERNAL_SERVICE_KEYS`, `CORE_ASSERTION_SIGNING_SECRET`, `NOTIFICATION_PAYLOAD_MAC_KEYS`, `RESEND_WEBHOOK_SECRET`, v.v.) đã được khai báo tại [`.env.dev.example`](../../.env.dev.example) và [`.env.prod.example`](../../.env.prod.example). Gửi email OTP thật qua API Resend (`RESEND_API_KEY` -> `https://api.resend.com` với mẫu Ferrari Dark Cinema tại [`otp-email-template.ts`](../../services/notification-service/src/infrastructure/otp-email-template.ts)) đã được smoke test thành công trên stack `docker-compose.dev.yml`; các bài test tự động `test:notification` tiếp tục kiểm worker/webhook và mẫu email cục bộ bằng Testcontainers + mock HTTP + Vitest, còn đối soát webhook Svix trên domain `prd` công khai và luồng Kafka/Debezium `prd` vẫn chưa kiểm chứng.
 
 Kiểm thử trình duyệt E2E cho `apps/customer-web` bằng Playwright ([`playwright.config.ts`](../../apps/customer-web/playwright.config.ts)):
 

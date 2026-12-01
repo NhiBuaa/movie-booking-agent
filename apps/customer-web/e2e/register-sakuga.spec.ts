@@ -100,7 +100,7 @@ test('terms checkbox plays Sakuga VFX on pointer/tap and stays instant on keyboa
   await expect(fxCanvas).not.toHaveAttribute('data-playing');
 });
 
-test('register page keeps plain inputs/CTA/links, submits into neutral success view, zero overflow, and passes WCAG axe audit', async ({
+test('register page applies Sakuga Input & Primary CTA, keeps exit links plain, submits into neutral success view, zero overflow, and passes WCAG axe audit', async ({
   page,
   isMobile,
 }) => {
@@ -118,6 +118,8 @@ test('register page keeps plain inputs/CTA/links, submits into neutral success v
   await page.goto('/auth/register');
 
   const card = page.locator('#main-content');
+  const fxCanvas = card.locator('[data-sakuga-fx-canvas]');
+  await expect(fxCanvas).toHaveCount(1);
   for (const selector of [
     '#reg-full-name',
     '#reg-phone',
@@ -125,11 +127,12 @@ test('register page keeps plain inputs/CTA/links, submits into neutral success v
     '#reg-password',
     '#reg-confirm-password',
   ]) {
+    await expect(card.locator(selector)).toHaveAttribute('data-sakuga-input', '');
     await expect(card.locator(selector)).not.toHaveAttribute('data-sakuga-button');
   }
-  await expect(
-    card.getByRole('button', { name: 'TẠO TÀI KHOẢN CINEMEMBER NGAY' })
-  ).not.toHaveAttribute('data-sakuga-button');
+  const registerBtn = card.getByRole('button', { name: 'TẠO TÀI KHOẢN CINEMEMBER NGAY' });
+  await expect(registerBtn).toHaveAttribute('data-sakuga-primary-button', '');
+  await expect(registerBtn).not.toHaveAttribute('data-sakuga-button');
   await expect(card.getByRole('link', { name: 'Đăng nhập ngay' })).not.toHaveAttribute(
     'data-sakuga-button'
   );
@@ -137,7 +140,9 @@ test('register page keeps plain inputs/CTA/links, submits into neutral success v
     card.getByRole('link', { name: /Tiếp tục với tư cách Khách/i })
   ).not.toHaveAttribute('data-sakuga-button');
 
-  // Verify NFC length guide updates & zero horizontal overflow + zero Axe violations on Form view
+  // Verify Sakuga input reaction, NFC length guide updates, zero horizontal overflow, and zero Axe violations
+  await page.locator('#reg-full-name').focus();
+  await expect(fxCanvas).toHaveAttribute('data-playing', '');
   await page.locator('#reg-full-name').fill('Nguyễn Minh Anh');
   await page.locator('#reg-email').fill('minhanh@example.com');
   await page.locator('#reg-password').fill('CinoraPassphrase2026!');
@@ -158,9 +163,11 @@ test('register page keeps plain inputs/CTA/links, submits into neutral success v
   if (isMobile) await termsLabel.tap();
   else await termsLabel.click();
 
-  await card.getByRole('button', { name: 'TẠO TÀI KHOẢN CINEMEMBER NGAY' }).click();
+  if (isMobile) await registerBtn.tap();
+  else await registerBtn.click();
 
   await expect(page.getByTestId('registration-success-view')).toBeVisible();
+  await expect(fxCanvas).not.toHaveAttribute('data-playing', { timeout: 3000 });
   await expect(page.getByTestId('registration-success-message')).toContainText(UNIFIED_MESSAGE);
   const resendBtn = page.getByTestId('resend-verification-btn');
   await expect(resendBtn).toBeDisabled();

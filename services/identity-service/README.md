@@ -54,4 +54,4 @@ Service fail-closed khi thiếu hoặc sai định dạng các biến sau:
 
 - Service sở hữu tài nguyên tự kiểm quyền nghiệp vụ; `Cinema Core` mới có projection/guard thu hồi phiên `008` (chưa nối 3 handler ghi đặt vé thật `R5`), và các service danh mục/cộng đồng/báo cáo chưa có mã runtime.
 - Tra cứu công khai và webhook thanh toán HMAC không phụ thuộc phiên khách hàng hay tình trạng Identity.
-- Email chứa mã bảo mật theo mô hình Claim Check (`services/notification-service` đã có worker/webhook Testcontainers + runtime chạy trong `docker-compose.dev.yml` qua `dev-outbox-relay` và `dev-mailbox` giả lập; chưa kiểm thử gửi Resend live hay Kafka/Debezium `prd`).
+- Email chứa mã bảo mật theo mô hình Claim Check (`services/notification-service` đã có worker/webhook Testcontainers, mẫu HTML OTP Ferrari Dark Cinema `otp-email-template.ts`, chạy trong `docker-compose.dev.yml` qua `dev-outbox-relay` và `dev-mailbox` giả lập cũng như đã smoke test gửi live qua `RESEND_API_KEY` ở `dev`; còn mở webhook Svix trên domain `prd` và Kafka/Debezium `prd`).

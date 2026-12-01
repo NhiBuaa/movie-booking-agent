@@ -69,11 +69,15 @@ test('T042 — autoComplete semantics, 0-secret in DOM/URL/Storage/Cookie, Hotli
   if (isMobile) await page.getByTestId('recovery-send-otp-btn').tap();
   else await page.getByTestId('recovery-send-otp-btn').click();
 
-  // 3. Step 2 OTP: autoComplete=one-time-code on box 0 only, Guest D-01 link -> /movies, ZERO Sakuga
+  // 3. Step 2 OTP: autoComplete=one-time-code on box 0 only, Guest D-01 link -> /movies,
+  //    Sakuga ONLY on secondary "Thay đổi địa chỉ email" during cooldown (0 on OTP boxes / primary CTA / Guest link)
   await expect(page.getByTestId('recovery-otp-box-0')).toHaveAttribute('autocomplete', 'one-time-code');
   await expect(page.getByTestId('recovery-otp-box-1')).toHaveAttribute('autocomplete', 'off');
   await expect(page.getByTestId('recovery-guest-discovery-btn')).toHaveAttribute('href', '/movies');
-  await expect(page.locator('#main-content [data-sakuga-button]')).toHaveCount(0);
+  await expect(page.locator('#main-content [data-sakuga-button]')).toHaveCount(1);
+  await expect(page.getByTestId('recovery-change-email-btn')).toHaveAttribute('data-sakuga-button', '');
+  await expect(page.getByTestId('recovery-verify-otp-btn')).not.toHaveAttribute('data-sakuga-button');
+  await expect(page.getByTestId('recovery-guest-discovery-btn')).not.toHaveAttribute('data-sakuga-button');
 
   for (let i = 0; i < 6; i += 1) {
     await page.getByTestId(`recovery-otp-box-${i}`).fill(OTP_SECRET[i]!);

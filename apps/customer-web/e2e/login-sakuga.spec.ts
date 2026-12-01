@@ -129,22 +129,39 @@ test('auth tab switcher stays mounted across /auth/login and /auth/register whil
   await expect(nav).not.toHaveAttribute('data-sakuga-playing', { timeout: 2500 });
 });
 
-test('login page keeps plain fields/CTA/exit links, zero horizontal overflow, and passes WCAG axe audit', async ({
+test('login page binds Sakuga Input & Primary CTA, keeps exit links plain, zero overflow, and passes WCAG axe audit', async ({
   page,
+  isMobile,
 }) => {
   await page.goto('/auth/login');
 
   const card = page.locator('#main-content');
-  await expect(card.locator('#login-identifier')).not.toHaveAttribute('data-sakuga-button');
-  await expect(card.locator('#login-password')).not.toHaveAttribute('data-sakuga-button');
-  await expect(card.getByRole('button', { name: 'Đăng Nhập Vào Cinoragent' })).not.toHaveAttribute(
-    'data-sakuga-button',
-  );
+  const fxCanvas = card.locator('[data-sakuga-fx-canvas]');
+  const identifierInput = card.locator('#login-identifier');
+  const passwordInput = card.locator('#login-password');
+  const submitBtn = card.getByRole('button', { name: 'Đăng Nhập Vào Cinoragent' });
+
+  await expect(fxCanvas).toHaveCount(1);
+  await expect(identifierInput).toHaveAttribute('data-sakuga-input', '');
+  await expect(passwordInput).toHaveAttribute('data-sakuga-input', '');
+  await expect(submitBtn).toHaveAttribute('data-sakuga-primary-button', '');
+  await expect(submitBtn).not.toHaveAttribute('data-sakuga-button');
   await expect(card.getByRole('link', { name: 'Quên mật khẩu?' })).not.toHaveAttribute('data-sakuga-button');
   await expect(card.getByRole('link', { name: 'Khám phá phim & lịch chiếu' })).not.toHaveAttribute(
     'data-sakuga-button',
   );
   await expect(card.getByTestId('subnav-back-btn')).not.toHaveAttribute('data-sakuga-button');
+
+  await identifierInput.focus();
+  await expect(fxCanvas).toHaveAttribute('data-playing', '');
+  await identifierInput.type('user@cinora.vn');
+  await expect(fxCanvas).toHaveAttribute('data-playing', '');
+  await expect(fxCanvas).not.toHaveAttribute('data-playing', { timeout: 2500 });
+
+  await passwordInput.fill('ExamplePassword123!');
+  if (isMobile) await submitBtn.tap();
+  else await submitBtn.click();
+  await expect(fxCanvas).not.toHaveAttribute('data-playing', { timeout: 3000 });
 
   const overflow = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,

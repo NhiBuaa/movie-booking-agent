@@ -49,24 +49,32 @@ describe('A-01 (007) RegisterView, PasswordGuideIndicator, Sakuga gating & Regis
     // Non-nested links inside label for accessibility
     expect(document.querySelector('label[for="reg-terms"] a')).toBeNull();
 
-    // Sakuga gating (ADR-0037): ONLY Google, Apple, 2 eye toggles have data-sakuga-button; canvas present for checkbox
+    // Sakuga gating (ADR-0037): Google/Apple/2 eye toggles use Secondary, 5 form inputs use Input, submit CTA uses Primary; navigation links stay plain
     expect(googleBtn).toHaveAttribute('data-sakuga-button');
     expect(appleBtn).toHaveAttribute('data-sakuga-button');
     expect(eyeBtn1).toHaveAttribute('data-sakuga-button');
     expect(eyeBtn2).toHaveAttribute('data-sakuga-button');
+    expect(submitBtn).toHaveAttribute('data-sakuga-primary-button');
     expect(submitBtn).not.toHaveAttribute('data-sakuga-button');
-    expect(fullNameInput).not.toHaveAttribute('data-sakuga-button');
-    expect(phoneInput).not.toHaveAttribute('data-sakuga-button');
-    expect(emailInput).not.toHaveAttribute('data-sakuga-button');
-    expect(passwordInput).not.toHaveAttribute('data-sakuga-button');
-    expect(confirmInput).not.toHaveAttribute('data-sakuga-button');
+    expect(fullNameInput).toHaveAttribute('data-sakuga-input');
+    expect(phoneInput).toHaveAttribute('data-sakuga-input');
+    expect(emailInput).toHaveAttribute('data-sakuga-input');
+    expect(passwordInput).toHaveAttribute('data-sakuga-input');
+    expect(confirmInput).toHaveAttribute('data-sakuga-input');
     expect(screen.getByRole('link', { name: /Đăng nhập ngay/i })).not.toHaveAttribute(
       'data-sakuga-button'
+    );
+    expect(screen.getByRole('link', { name: /Đăng nhập ngay/i })).not.toHaveAttribute(
+      'data-sakuga-primary-button'
     );
     expect(
       screen.getByRole('link', { name: /Tiếp tục với tư cách Khách/i })
     ).not.toHaveAttribute('data-sakuga-button');
+    expect(
+      screen.getByRole('link', { name: /Tiếp tục với tư cách Khách/i })
+    ).not.toHaveAttribute('data-sakuga-primary-button');
     expect(container.querySelector('[data-sakuga-checkbox-canvas]')).not.toBeNull();
+    expect(container.querySelector('[data-sakuga-fx-canvas]')).not.toBeNull();
 
     // Live NFC length indicator replaces legacy 3-bar strength meter
     const guide = screen.getByTestId('password-guide-indicator');

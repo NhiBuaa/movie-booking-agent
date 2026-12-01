@@ -596,6 +596,7 @@
   height: 16px;
   color: var(--color-fumo);
   pointer-events: none;
+  z-index: 2;
 }
 
 .inputField {
@@ -740,6 +741,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  z-index: 2;
 }
 
 .eyeBtn {
@@ -949,7 +951,7 @@
   border-color: #b71c1c;
 }
 
-.submitBtn:active {
+.submitBtn:not([data-sakuga-primary-pressing]):not(:disabled):active {
   transform: var(--active-press-scale);
 }
 
@@ -1124,18 +1126,45 @@
 }
 
 .resendBtn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   color: var(--color-bianco-ferrari);
   text-decoration: underline;
+  text-underline-offset: 3px;
   cursor: pointer;
   background: none;
   border: none;
   font-size: 12px;
+  transition: color var(--transition-fast);
+}
+
+.resendBtn:not(:disabled):hover {
+  color: #ff6961;
+}
+
+.resendBtn:disabled {
+  color: var(--color-piombo);
+  cursor: not-allowed;
+  text-decoration: none;
 }
 
 .resendBtnDisabled {
   color: var(--color-piombo);
   cursor: not-allowed;
   text-decoration: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .resendBtn:not([data-sakuga-pressing]):not(:disabled):active {
+    transform: var(--active-press-scale);
+  }
+
+  .resendBtn[data-sakuga-pressing] {
+    will-change: transform;
+  }
 }
 
 .supportHotlineBox {
@@ -1493,6 +1522,7 @@
 .termsInlineLink:focus-visible,
 .secondaryActionLink:focus-visible,
 .secondaryActionBtn:focus-visible,
+.resendBtn:focus-visible,
 .termsText a:focus-visible {
   outline: 2px solid var(--color-bianco-ferrari);
   outline-offset: 2px;

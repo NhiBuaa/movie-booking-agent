@@ -75,10 +75,24 @@ describe('T039 — ForgotPasswordWizardView 3-Step Flow, Stale Guard & Zero-Auto
       );
 
     const fenceSpy = vi.fn(async () => undefined);
-    render(<ForgotPasswordWizardView onSessionCacheFence={fenceSpy} />);
+    const { container } = render(<ForgotPasswordWizardView onSessionCacheFence={fenceSpy} />);
 
-    // Step 1: Hotline 1900-CINORA present
+    // Persistent Sakuga scope + single wedges & FX canvas live at the wizard wrapper across all steps
+    expect(container.firstElementChild?.className).toContain('scope');
+    expect(document.querySelectorAll('[data-sakuga-wedges]').length).toBe(1);
+    expect(document.querySelectorAll('[data-sakuga-fx-canvas]').length).toBe(1);
+
+    // Step 1: Hotline 1900-CINORA present, Input + Primary CTA have Sakuga, 0 Secondary buttons, exit link plain
     expect(screen.getByTestId('recovery-support-hotline-card')).toHaveTextContent('1900-CINORA');
+    expect(document.querySelectorAll('[data-sakuga-button]').length).toBe(0);
+    expect(Array.from(document.querySelectorAll('[data-sakuga-input]')).map((el) => el.getAttribute('data-testid'))).toEqual([
+      'recovery-email-input',
+    ]);
+    expect(
+      Array.from(document.querySelectorAll('[data-sakuga-primary-button]')).map((el) => el.getAttribute('data-testid'))
+    ).toEqual(['recovery-send-otp-btn']);
+    expect(screen.getByTestId('recovery-back-to-login-link')).not.toHaveAttribute('data-sakuga-button');
+    expect(screen.getByTestId('recovery-back-to-login-link')).not.toHaveAttribute('data-sakuga-primary-button');
 
     fireEvent.change(screen.getByTestId('recovery-email-input'), {
       target: { value: '  Alice.Cinora@EXAMPLE.COM ' },
@@ -89,6 +103,20 @@ describe('T039 — ForgotPasswordWizardView 3-Step Flow, Stale Guard & Zero-Auto
     await waitFor(() => expect(screen.getByTestId('recovery-entered-email')).toHaveTextContent('alice.cinora@example.com'));
     expect(screen.getByTestId('recovery-guest-discovery-btn')).toHaveAttribute('href', '/movies');
     expect(screen.getByTestId('recovery-otp-aria-live')).toHaveAttribute('aria-live', 'polite');
+    expect(document.querySelectorAll('[data-sakuga-wedges]').length).toBe(1);
+    expect(document.querySelectorAll('[data-sakuga-fx-canvas]').length).toBe(1);
+
+    // During cooldown: Step 2 uses Secondary on "Thay đổi địa chỉ email", Input on 6 OTP boxes, Primary on "Xác thực OTP", Guest link plain
+    const step2CooldownSakuga = Array.from(document.querySelectorAll('[data-sakuga-button]')).map((el) =>
+      el.getAttribute('data-testid')
+    );
+    expect(step2CooldownSakuga).toEqual(['recovery-change-email-btn']);
+    expect(document.querySelectorAll('[data-sakuga-input]').length).toBe(6);
+    expect(
+      Array.from(document.querySelectorAll('[data-sakuga-primary-button]')).map((el) => el.getAttribute('data-testid'))
+    ).toEqual(['recovery-verify-otp-btn']);
+    expect(screen.getByTestId('recovery-guest-discovery-btn')).not.toHaveAttribute('data-sakuga-button');
+    expect(screen.getByTestId('recovery-guest-discovery-btn')).not.toHaveAttribute('data-sakuga-primary-button');
 
     // Paste formatted OTP preserving leading zero ('012-345')
     fireEvent.paste(screen.getByTestId('recovery-otp-box-0'), {
@@ -106,10 +134,21 @@ describe('T039 — ForgotPasswordWizardView 3-Step Flow, Stale Guard & Zero-Auto
     expect(window.localStorage.length).toBe(0);
     expect(window.sessionStorage.length).toBe(0);
     expect(window.location.href).not.toContain('rgt_ram_only_secret_token_001');
+    expect(document.querySelectorAll('[data-sakuga-wedges]').length).toBe(1);
+    expect(document.querySelectorAll('[data-sakuga-fx-canvas]').length).toBe(1);
 
-    // Verify Sakuga data attribute ONLY on Step 3 eye toggles (2 buttons)
-    const sakugaButtons = document.querySelectorAll('[data-sakuga-button]');
-    expect(sakugaButtons.length).toBe(2);
+    // Verify Sakuga controls in Step 3: Secondary on eye toggles, Input on both passwords, Primary on save CTA
+    const step3Sakuga = Array.from(document.querySelectorAll('[data-sakuga-button]')).map((el) =>
+      el.getAttribute('data-testid')
+    );
+    expect(step3Sakuga).toEqual(['recovery-toggle-new-password', 'recovery-toggle-confirm-password']);
+    expect(Array.from(document.querySelectorAll('[data-sakuga-input]')).map((el) => el.getAttribute('data-testid'))).toEqual([
+      'recovery-new-password-input',
+      'recovery-confirm-password-input',
+    ]);
+    expect(
+      Array.from(document.querySelectorAll('[data-sakuga-primary-button]')).map((el) => el.getAttribute('data-testid'))
+    ).toEqual(['recovery-save-password-btn']);
 
     const strongPwd = 'CinoraDarkCinemaStrongPassword#2026';
     fireEvent.change(screen.getByTestId('recovery-new-password-input'), { target: { value: strongPwd } });
@@ -119,6 +158,11 @@ describe('T039 — ForgotPasswordWizardView 3-Step Flow, Stale Guard & Zero-Auto
     await waitFor(() => expect(screen.getByTestId('recovery-done-panel')).toBeInTheDocument());
     expect(fenceSpy).toHaveBeenCalledWith({ currentClientSessionInvalidated: true });
     expect(screen.getByTestId('recovery-go-login-btn')).toHaveAttribute('href', '/auth/login');
+    expect(document.querySelectorAll('[data-sakuga-button]').length).toBe(0);
+    expect(document.querySelectorAll('[data-sakuga-primary-button]').length).toBe(0);
+    expect(document.querySelectorAll('[data-sakuga-input]').length).toBe(0);
+    expect(document.querySelectorAll('[data-sakuga-wedges]').length).toBe(1);
+    expect(document.querySelectorAll('[data-sakuga-fx-canvas]').length).toBe(1);
   });
 
   it('discards stale in-flight response via recoveryFlowSeqRef when user changes email and never auto-resends after cooldown', async () => {
@@ -156,14 +200,31 @@ describe('T039 — ForgotPasswordWizardView 3-Step Flow, Stale Guard & Zero-Auto
       vi.advanceTimersByTime(61_000);
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId('recovery-resend-otp-btn')).toBeEnabled();
+    const resendBtn = screen.getByTestId('recovery-resend-otp-btn');
+    expect(resendBtn).toBeEnabled();
+    expect(resendBtn).toHaveAttribute('data-sakuga-button');
+
+    // Launch in-flight resend -> disabled button drops Sakuga until cooldown resets
+    fireEvent.click(resendBtn);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('recovery-resend-otp-btn')).toBeDisabled();
+    expect(screen.getByTestId('recovery-resend-otp-btn')).not.toHaveAttribute('data-sakuga-button');
+
+    await act(async () => {
+      resolveSlowRequest(
+        new Response(JSON.stringify({ success: true, message: 'Accepted', cooldownSeconds: 60 }), {
+          status: 202,
+          headers: { 'content-type': 'application/json' },
+        })
+      );
+    });
 
     // Launch slow verify-otp, then immediately click "Thay đổi địa chỉ email"
     fireEvent.paste(screen.getByTestId('recovery-otp-box-0'), {
       clipboardData: { getData: () => '123456' },
     } as unknown as ClipboardEvent);
     fireEvent.click(screen.getByTestId('recovery-verify-otp-btn'));
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
 
     fireEvent.click(screen.getByTestId('recovery-change-email-btn'));
     expect(screen.getByTestId('recovery-email-input')).toBeInTheDocument();
