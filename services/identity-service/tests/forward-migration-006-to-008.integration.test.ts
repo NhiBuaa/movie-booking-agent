@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
 import pg from 'pg';
+import { closePoolAndWait, trackPoolClients } from '../src/db/client.ts';
 import { runIdentityMigrations } from '../src/db/migrate.ts';
 
 const DRIZZLE_DIR = fileURLToPath(new URL('../drizzle', import.meta.url));
@@ -34,6 +35,22 @@ async function createStagedMigrationsDir(upToIdx: 0 | 1 | 2 | 3 | 4): Promise<st
   return dir;
 }
 
+async function dropDatabaseGracefully(adminPool: pg.Pool, dbName: string): Promise<void> {
+  const deadline = Date.now() + 3_000;
+  while (Date.now() < deadline) {
+    const res = await adminPool.query<{ cnt: number }>(
+      `SELECT COUNT(*)::int AS cnt FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
+      [dbName]
+    );
+    if ((res.rows[0]?.cnt ?? 0) === 0) {
+      await adminPool.query(`DROP DATABASE IF EXISTS "${dbName}"`);
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+  await adminPool.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
+}
+
 describe('T008 — Forward migration 006/007 (0000..0003) -> 0004 & PostgreSQL invariants', () => {
   let container: StartedPostgreSqlContainer;
   let adminPool: pg.Pool;
@@ -44,26 +61,26 @@ describe('T008 — Forward migration 006/007 (0000..0003) -> 0004 & PostgreSQL i
       .withUsername('identity_test')
       .withPassword('identity_test_pass')
       .start();
-    adminPool = new pg.Pool({ connectionString: container.getConnectionUri() });
+    adminPool = trackPoolClients(new pg.Pool({ connectionString: container.getConnectionUri() }));
   }, 60_000);
 
   afterAll(async () => {
-    await adminPool?.end();
+    if (adminPool) await closePoolAndWait(adminPool);
     await container?.stop();
   }, 30_000);
 
   async function withEphemeralDb(dbName: string, fn: (dbUrl: string, pool: pg.Pool) => Promise<void>) {
-    await adminPool.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
+    await dropDatabaseGracefully(adminPool, dbName);
     await adminPool.query(`CREATE DATABASE "${dbName}"`);
     const baseUrl = new URL(container.getConnectionUri());
     baseUrl.pathname = `/${dbName}`;
     const dbUrl = baseUrl.toString();
-    const pool = new pg.Pool({ connectionString: dbUrl });
+    const pool = trackPoolClients(new pg.Pool({ connectionString: dbUrl }));
     try {
       await fn(dbUrl, pool);
     } finally {
-      await pool.end();
-      await adminPool.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
+      await closePoolAndWait(pool);
+      await dropDatabaseGracefully(adminPool, dbName);
     }
   }
 

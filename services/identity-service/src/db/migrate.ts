@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
-import { createIdentityDb } from './client.ts';
+import { closePoolAndWait, createIdentityDb } from './client.ts';
 
 const DEFAULT_MIGRATIONS_DIR = fileURLToPath(new URL('../../drizzle', import.meta.url));
 
@@ -17,7 +17,7 @@ export async function runIdentityMigrations(
   try {
     await migrate(db, { migrationsFolder: path.resolve(migrationsFolder) });
   } finally {
-    await pool.end();
+    await closePoolAndWait(pool);
   }
 }
 
