@@ -330,6 +330,85 @@ describe('A-02 Customer Web Views (VerifyEmailView, ProfileView A-02, SeatSelect
     expect(screen.getByTestId('verify-email-locked-input')).toHaveValue(next.user.email);
   });
 
+  it.each(['verify', 'resend'] as const)('keeps the submitted email and OTP fixed during a pending %s', async (action) => {
+    const response = Promise.withResolvers<Response>();
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(() => response.promise);
+    vi.stubGlobal('fetch', fetchMock);
+    render(
+      <AuthSessionContext.Provider value={buildAuthContextValue()}>
+        <VerifyEmailView />
+      </AuthSessionContext.Provider>
+    );
+
+    const email = screen.getByTestId('verify-email-input');
+    const otp = screen.getByTestId('otp-box-0');
+    const submit = screen.getByTestId('verify-submit-btn');
+    const resend = screen.getByTestId('verify-resend-btn');
+    fireEvent.change(email, { target: { value: 'first@example.com' } });
+    fireEvent.paste(otp, { clipboardData: { getData: () => '012345' } });
+    fireEvent.click(action === 'verify' ? submit : resend);
+
+    expect(email).toHaveAttribute('readonly');
+    expect(otp).toHaveAttribute('readonly');
+    expect(submit).toBeDisabled();
+    expect(resend).toBeDisabled();
+    fireEvent.change(email, { target: { value: 'second@example.com' } });
+    fireEvent.keyDown(otp, { key: 'Backspace' });
+    fireEvent.paste(otp, { clipboardData: { getData: () => '987654' } });
+    expect(email).toHaveValue('first@example.com');
+    expect(otp).toHaveValue('0');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(body).toEqual(action === 'verify' ? { email: 'first@example.com', otp: '012345' } : { email: 'first@example.com' });
+
+    await act(async () => {
+      response.resolve(Response.json(action === 'verify' ? {
+        verified: true,
+        sessionMode: 'unauthenticated',
+        nextAction: 'login',
+        message: VERIFICATION_UNAUTHENTICATED_SUCCESS_MESSAGE,
+      } : {
+        accepted: true,
+        message: UNIFIED_VERIFICATION_RESEND_MESSAGE,
+        cooldownSeconds: 60,
+      }));
+    });
+    if (action === 'verify') {
+      expect(screen.getByTestId('verify-email-success')).toBeInTheDocument();
+    } else {
+      expect(screen.getByTestId('verify-resend-info')).toBeInTheDocument();
+      expect(email).not.toHaveAttribute('readonly');
+      fireEvent.change(email, { target: { value: 'second@example.com' } });
+      expect(screen.queryByTestId('verify-resend-info')).toBeNull();
+      expect(screen.getByTestId('verify-otp-grid')).not.toHaveTextContent(UNIFIED_VERIFICATION_RESEND_MESSAGE);
+    }
+  });
+
+  it('aborts public resend on unmount and discards its late response', async () => {
+    const response = Promise.withResolvers<Response>();
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(() => response.promise);
+    vi.stubGlobal('fetch', fetchMock);
+    const draw = () => (
+      <AuthSessionContext.Provider value={buildAuthContextValue()}>
+        <VerifyEmailView />
+      </AuthSessionContext.Provider>
+    );
+    const { unmount } = render(draw());
+    fireEvent.change(screen.getByTestId('verify-email-input'), { target: { value: 'first@example.com' } });
+    fireEvent.click(screen.getByTestId('verify-resend-btn'));
+    const signal = fetchMock.mock.calls[0]?.[1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    unmount();
+    expect(signal?.aborted).toBe(true);
+
+    render(draw());
+    await act(async () => response.resolve(Response.json({
+      accepted: true, message: UNIFIED_VERIFICATION_RESEND_MESSAGE, cooldownSeconds: 60,
+    })));
+    expect(screen.queryByTestId('verify-resend-info')).toBeNull();
+    expect(screen.getByTestId('verify-resend-btn')).toBeEnabled();
+  });
+
   it('rejects invalid OTP paste in full without partial letter-stripping while preserving valid leading zeros (#17)', async () => {
     render(
       <AuthSessionContext.Provider value={buildAuthContextValue()}>
@@ -496,6 +575,41 @@ describe('A-02 Customer Web Views (VerifyEmailView, ProfileView A-02, SeatSelect
     );
   });
 
+  it('withholds booking navigation until an unresolved session becomes a confirmed guest', async () => {
+    window.sessionStorage.clear();
+    const fetchMock = vi.fn(async () => seatMapResponse('st-2', [TEST_SEAT]));
+    vi.stubGlobal('fetch', fetchMock);
+    const refresh = vi.fn(async () => null);
+    const draw = (status: AuthSessionState['status']) => (
+      <AuthSessionContext.Provider value={buildAuthContextValue({ status, refresh })}>
+        <SeatSelectionView initialMovieId="chuyen-tau-cuoi-he" initialShowtimeId="st-2" />
+      </AuthSessionContext.Provider>
+    );
+    const { rerender } = render(draw('loading'));
+    fireEvent.click(await screen.findByRole('button', { name: /Ghế C4, VIP, 178[.]000 đ/i }));
+    expect(screen.queryByRole('link', { name: /XÁC NHẬN/i })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /XÁC NHẬN/i }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Đang kiểm tra trạng thái đăng nhập');
+
+    rerender(draw('error'));
+    expect(screen.queryByRole('link', { name: /XÁC NHẬN/i })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /XÁC NHẬN/i }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Chưa thể kiểm tra trạng thái đăng nhập');
+    expect(refresh).toHaveBeenCalledTimes(1);
+
+    rerender(draw('pending_logout'));
+    expect(screen.queryByRole('link', { name: /XÁC NHẬN/i })).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('Chưa thể xác nhận đăng xuất');
+
+    rerender(draw('unauthenticated'));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByTestId('booking-verification-gate')).toBeNull();
+    expect(screen.getByRole('link', { name: /XÁC NHẬN/i })).toHaveAttribute(
+      'href', '/booking/chuyen-tau-cuoi-he/combo?showtimeId=st-2&seats=C4'
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('SeatSelectionView intercepts unverified authenticated booking hold, preserves seat draft across returnTo, and does not leak orphan holds (#5)', async () => {
     window.sessionStorage.clear();
     const fetchMock = vi.fn<(input: RequestInfo | URL) => Promise<Response>>(
@@ -530,8 +644,8 @@ describe('A-02 Customer Web Views (VerifyEmailView, ProfileView A-02, SeatSelect
     });
 
     // Clicking confirm while unverified triggers alert role without navigating away
-    const confirmLink = screen.getByRole('link', { name: /XÁC NHẬN/i });
-    fireEvent.click(confirmLink);
+    expect(screen.queryByRole('link', { name: /XÁC NHẬN/i })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /XÁC NHẬN/i }));
     const gateBanner = await screen.findByTestId('booking-verification-gate');
     expect(gateBanner).toHaveAttribute('role', 'alert');
     expect(gateBanner).toHaveTextContent(AuthErrorCode.EMAIL_VERIFICATION_REQUIRED ? 'BR-02' : 'xác minh email');
@@ -553,7 +667,9 @@ describe('A-02 Customer Web Views (VerifyEmailView, ProfileView A-02, SeatSelect
     );
     expect(screen.queryByTestId('booking-verification-gate')).toBeNull();
 
-    fireEvent.click(screen.getByRole('link', { name: /XÁC NHẬN/i }));
+    expect(screen.getByRole('link', { name: /XÁC NHẬN/i })).toHaveAttribute(
+      'href', '/booking/chuyen-tau-cuoi-he/combo?showtimeId=st-2&seats=C4'
+    );
     expect(fetchMock.mock.calls.some((call) => String(call[0]).includes('/api/hold'))).toBe(false);
   });
 
@@ -659,10 +775,13 @@ describe('A-02 Customer Web Views (VerifyEmailView, ProfileView A-02, SeatSelect
     const movie = { movieId: 'phim-thu', movieTitle: 'Phim thử' };
     vi.stubGlobal('fetch', vi.fn(async () => seatMapResponse('st-canonical', [TEST_SEAT], movie)));
 
-    const { rerender } = render(await ShowtimeSeatsPage({
+    const draw = (view: React.ReactNode) => (
+      <AuthSessionContext.Provider value={buildAuthContextValue()}>{view}</AuthSessionContext.Provider>
+    );
+    const { rerender } = render(draw(await ShowtimeSeatsPage({
       params: Promise.resolve({ showtimeId: 'st-canonical' }),
       searchParams: Promise.resolve({}),
-    }));
+    })));
     expect(await screen.findByRole('heading', { name: movie.movieTitle })).toBeVisible();
     expect(screen.getByText(/Suất st-canonical/)).toHaveTextContent('Rạp thử · Phòng thử · Suất st-canonical');
     expect(screen.queryByText(/18:30 – Thứ Bảy/)).toBeNull();
@@ -674,10 +793,10 @@ describe('A-02 Customer Web Views (VerifyEmailView, ProfileView A-02, SeatSelect
     );
     expect(window.sessionStorage.getItem('cinora_seat_draft:phim-thu:st-canonical')).toBe('{"seatIds":["C4"]}');
 
-    rerender(<SeatSelectionView initialShowtimeId="st-alias" />);
+    rerender(draw(<SeatSelectionView initialShowtimeId="st-alias" />));
     expect(await screen.findByRole('button', { name: /Ghế C4,/i })).toHaveAttribute('aria-pressed', 'true');
 
-    rerender(<SeatSelectionView initialMovieId="khac" initialShowtimeId="st-canonical" />);
+    rerender(draw(<SeatSelectionView initialMovieId="khac" initialShowtimeId="st-canonical" />));
     expect(await screen.findByRole('alert')).toHaveTextContent('Không thể tải sơ đồ ghế');
     expect(screen.getByRole('button', { name: /XÁC NHẬN/i })).toBeDisabled();
     expect(window.sessionStorage.getItem('cinora_seat_draft:khac:st-canonical')).toBeNull();

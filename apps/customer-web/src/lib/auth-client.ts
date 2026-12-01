@@ -367,13 +367,15 @@ export const authClient = {
     return parsed.data;
   },
 
-  async requestVerificationEmail(input: {
-    email: string;
-  }): Promise<VerificationClientResult<PublicVerificationRequestResponse>> {
+  async requestVerificationEmail(
+    input: { email: string },
+    signal?: AbortSignal
+  ): Promise<VerificationClientResult<PublicVerificationRequestResponse>> {
     return postVerificationJson(
       '/api/auth/verification/request',
       input,
-      PublicVerificationRequestResponseSchema
+      PublicVerificationRequestResponseSchema,
+      { signal }
     );
   },
 

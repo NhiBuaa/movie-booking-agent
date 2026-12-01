@@ -79,6 +79,7 @@ function VerifyEmailForm({
   const [otpDigits, setOtpDigits] = useState<string[]>(EMPTY_DIGITS);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isResending, setIsResending] = useState(false);
+  const isBusy = isSubmitting || isResending;
   const [cooldownSeconds, setCooldownSeconds] = useState(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusAnnouncement, setStatusAnnouncement] = useState<string | null>(null);
@@ -124,6 +125,7 @@ function VerifyEmailForm({
   const combinedOtp = otpDigits.join('');
 
   const handleDigitChange = (index: number, rawValue: string) => {
+    if (isBusy) return;
     const normalized = normalizeVerificationOtpInput(rawValue);
     if (normalized.length === 0) {
       setErrorMessage(null);
@@ -163,6 +165,7 @@ function VerifyEmailForm({
   };
 
   const handleDigitKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (isBusy) return;
     if (e.key === 'Backspace') {
       if (otpDigits[index]) {
         setOtpDigits((prev) => {
@@ -193,6 +196,7 @@ function VerifyEmailForm({
 
   const handleOtpPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
     e.preventDefault();
+    if (isBusy) return;
     const text = e.clipboardData?.getData('text') ?? '';
     const normalized = normalizeVerificationOtpInput(text);
     if (!EMAIL_VERIFICATION_OTP_REGEX.test(normalized)) {
@@ -206,7 +210,7 @@ function VerifyEmailForm({
 
   const handleResendCode = async () => {
     const signal = requestScopeRef.current?.signal;
-    if (!sessionReady || !signal || signal.aborted || isResending || cooldownSeconds > 0) return;
+    if (!sessionReady || !signal || signal.aborted || isBusy || cooldownSeconds > 0) return;
     setErrorMessage(null);
     setResendInfoMessage(null);
     setStatusAnnouncement(null);
@@ -243,7 +247,7 @@ function VerifyEmailForm({
         setStatusAnnouncement(res.data.message);
         setCooldownSeconds(res.data.cooldownSeconds || EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS);
       } else {
-        const res = await authClient.requestVerificationEmail({ email: effectiveEmail });
+        const res = await authClient.requestVerificationEmail({ email: effectiveEmail }, signal);
         if (signal.aborted) return;
         if (!res.ok) {
           setErrorMessage(res.message);
@@ -264,7 +268,7 @@ function VerifyEmailForm({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const signal = requestScopeRef.current?.signal;
-    if (!sessionReady || !signal || signal.aborted || isSubmitting) return;
+    if (!sessionReady || !signal || signal.aborted || isBusy) return;
     setErrorMessage(null);
 
     if (!isAuthenticated && !isValidVerificationEmail(effectiveEmail)) {
@@ -452,9 +456,13 @@ function VerifyEmailForm({
                           autoComplete="email"
                           placeholder="name@example.com"
                           value={emailInput}
+                          readOnly={isBusy}
                           onChange={(e) => {
+                            if (isBusy) return;
                             setEmailInput(e.target.value);
                             setErrorMessage(null);
+                            setResendInfoMessage(null);
+                            setStatusAnnouncement(null);
                           }}
                           className={styles.inputField}
                           data-testid="verify-email-input"
@@ -489,6 +497,7 @@ function VerifyEmailForm({
                             autoComplete={index === 0 ? 'one-time-code' : 'off'}
                             maxLength={index === 0 ? EMAIL_VERIFICATION_OTP_LENGTH : 1}
                             value={digit}
+                            readOnly={isBusy}
                             onChange={(e) => handleDigitChange(index, e.target.value)}
                             onKeyDown={(e) => handleDigitKeyDown(index, e)}
                             onPaste={handleOtpPaste}
@@ -509,13 +518,13 @@ function VerifyEmailForm({
                       <button
                         type="button"
                         onClick={handleResendCode}
-                        disabled={isResending || cooldownSeconds > 0}
+                        disabled={isBusy || cooldownSeconds > 0}
                         className={`${styles.resendBtn} ${
-                          isResending || cooldownSeconds > 0 ? styles.resendBtnDisabled : ''
+                          isBusy || cooldownSeconds > 0 ? styles.resendBtnDisabled : ''
                         }`}
                         data-testid="verify-resend-btn"
                         data-sakuga-button={
-                          !isResending && cooldownSeconds <= 0 ? 'verify-resend' : undefined
+                          !isBusy && cooldownSeconds <= 0 ? 'verify-resend' : undefined
                         }
                       >
                         <RefreshCw
@@ -533,7 +542,7 @@ function VerifyEmailForm({
 
                     <button
                       type="submit"
-                      disabled={isSubmitting}
+                      disabled={isBusy}
                       className={styles.submitBtn}
                       data-testid="verify-submit-btn"
                     >

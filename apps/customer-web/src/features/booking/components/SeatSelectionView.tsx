@@ -2,7 +2,6 @@
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { AlertTriangle, Check, Ticket, X } from 'lucide-react';
 import type { SeatMapDto } from '@platform/contracts';
 import { useSessionSnapshot } from '../../auth/model/session-context.ts';
@@ -68,7 +67,6 @@ export const SeatSelectionView: React.FC<SeatSelectionViewProps> = ({
   initialShowtimeId,
   initialSelectedSeatIds = DEFAULT_SEAT_IDS,
 }) => {
-  const router = useRouter();
   const { status: authStatus, snapshot, refresh } = useSessionSnapshot();
   const resolvedShowtimeId = initialShowtimeId || DEFAULT_SHOWTIME_FIXTURE.showtimeId;
   const inventoryKey = JSON.stringify([initialMovieId, resolvedShowtimeId]);
@@ -80,6 +78,7 @@ export const SeatSelectionView: React.FC<SeatSelectionViewProps> = ({
   const serverMeta = readyInventory?.data;
   const [alertError, setAlertError] = useState<string | null>(null);
   const [verificationRequiredError, setVerificationRequiredError] = useState<string | null>(null);
+  const [sessionConfirmationRequested, setSessionConfirmationRequested] = useState(false);
   const didInitialSessionRefreshRef = useRef(false);
 
   const seats = readyInventory?.seats;
@@ -181,10 +180,10 @@ export const SeatSelectionView: React.FC<SeatSelectionViewProps> = ({
   }, [authStatus, snapshot?.user.emailVerified, refresh]);
 
   useEffect(() => {
-    if (snapshot?.user.emailVerified) {
+    if (authStatus !== 'authenticated' || snapshot?.user.emailVerified !== false) {
       setVerificationRequiredError(null);
     }
-  }, [snapshot?.user.emailVerified]);
+  }, [authStatus, snapshot?.user.emailVerified]);
 
   useEffect(() => {
     const handleCheckDock = () => {
@@ -259,30 +258,27 @@ export const SeatSelectionView: React.FC<SeatSelectionViewProps> = ({
   const isUnverifiedAuthenticated =
     authStatus === 'authenticated' && snapshot !== null && !snapshot.user.emailVerified;
 
-  const handleConfirmSeats = (event: React.MouseEvent<HTMLAnchorElement>) => {
-    if (!readyInventory || selectedSeatIds.length === 0) {
-      event.preventDefault();
-      setAlertError('Vui lòng chọn ít nhất 1 ghế để tiếp tục.');
-      return;
-    }
+  const canContinue = (authStatus === 'unauthenticated' && !snapshot) ||
+    (authStatus === 'authenticated' && snapshot?.user.emailVerified === true);
+  const sessionGateMessage = sessionConfirmationRequested && !canContinue && !isUnverifiedAuthenticated
+    ? authStatus === 'error'
+      ? 'Chưa thể kiểm tra trạng thái đăng nhập. Chọn Xác nhận để thử lại.'
+      : authStatus === 'pending_logout'
+        ? 'Chưa thể xác nhận đăng xuất. Vui lòng hoàn tất đăng xuất trước khi tiếp tục.'
+        : 'Đang kiểm tra trạng thái đăng nhập. Vui lòng chờ.'
+    : null;
 
-    if (authStatus !== 'authenticated' || !snapshot) {
-      return;
-    }
-
-    event.preventDefault();
+  const handleBlockedConfirmation = () => {
     setAlertError(null);
-    setVerificationRequiredError(null);
-
-    if (!snapshot.user.emailVerified) {
+    if (isUnverifiedAuthenticated) {
       setVerificationRequiredError(
         'Tài khoản của bạn chưa xác minh địa chỉ email. Hệ thống yêu cầu xác minh email trước khi giữ ghế hoặc thanh toán vé (BR-02).'
       );
       return;
     }
 
-    // Verified customer proceeds cleanly to `/combo` without leaking an orphaned hold (`#5`).
-    router.push(comboUrl);
+    setSessionConfirmationRequested(true);
+    if (authStatus === 'error') void refresh();
   };
 
   return (
@@ -366,7 +362,7 @@ export const SeatSelectionView: React.FC<SeatSelectionViewProps> = ({
         </section>
 
         {/* Email Verification Required Guidance (A-02 / BR-02) */}
-        {(verificationRequiredError || isUnverifiedAuthenticated) && (
+        {isUnverifiedAuthenticated && (
           <div
             className={styles.verificationGateBanner}
             role={verificationRequiredError ? 'alert' : undefined}
@@ -454,8 +450,11 @@ export const SeatSelectionView: React.FC<SeatSelectionViewProps> = ({
           seatsMap={seatsMap}
           maxSeats={MAX_SEATS_PER_BOOKING}
           onRemoveSeat={handleRemoveSeat}
-          checkoutUrl={comboUrl}
-          onConfirm={handleConfirmSeats}
+          checkoutUrl={canContinue ? comboUrl : null}
+          onBlockedConfirm={handleBlockedConfirmation}
+          sessionFeedback={sessionGateMessage && (
+            <div className={styles.alertToast} role="alert">{sessionGateMessage}</div>
+          )}
           isDocked={isDocked}
         />
       </div>

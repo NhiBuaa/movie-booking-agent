@@ -219,7 +219,32 @@ test.describe('A-02 Email Verification E2E & Accessibility', () => {
     await expect(page.getByTestId('otp-box-0')).toHaveValue(latest.otp![0]!);
     await expect(page.getByTestId('otp-box-5')).toHaveValue(latest.otp![5]!);
 
-    await page.getByTestId('verify-submit-btn').click();
+    const releaseVerify = Promise.withResolvers<void>();
+    await page.route('**/api/auth/verification/verify', async (route) => {
+      await releaseVerify.promise;
+      await route.continue();
+    }, { times: 1 });
+    try {
+      const sent = page.waitForRequest('**/api/auth/verification/verify');
+      await page.getByTestId('verify-submit-btn').click();
+      await sent;
+      const emailInput = page.getByLabel('Địa chỉ Email');
+      await expect(emailInput).not.toBeEditable();
+      await expect(page.getByTestId('verify-resend-btn')).toBeDisabled();
+      await emailInput.press('End');
+      await emailInput.press('Backspace');
+      await expect(emailInput).toHaveValue(email);
+      await testInfo.attach('R02 pending verification', {
+        contentType: 'image/png',
+        body: await page.screenshot({
+          path: testInfo.outputPath('r02-verify-pending.png'),
+          mask: [page.getByTestId('verify-otp-grid')],
+          maskColor: '#181818',
+        }),
+      });
+    } finally {
+      releaseVerify.resolve();
+    }
     await expect(page.getByTestId('verify-email-success')).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Email đã được xác minh' })).toBeFocused();
     await expect(page.getByTestId('verify-success-login-link')).toHaveAttribute('href', '/auth/login');
@@ -283,18 +308,45 @@ test.describe('A-02 Email Verification E2E & Accessibility', () => {
     await page.getByRole('button', { name: /Ghế C4,/i }).click();
     await expect(page.getByRole('button', { name: /Ghế C4,/i })).toHaveAttribute('aria-pressed', 'true');
 
-    await page.goto(
-      `${stack.webBaseUrl}/booking/chuyen-tau-cuoi-he/seats?showtimeId=${returnedShowtimeId}&time=19%3A30`
-    );
-    await page.getByRole('button', { name: /Ghế C5,/i }).click();
-    await expect(page.getByRole('button', { name: /Ghế C5,/i })).toHaveAttribute('aria-pressed', 'true');
+    const releaseSession = Promise.withResolvers<void>();
+    await page.route('**/api/auth/get-session', async (route) => {
+      await releaseSession.promise;
+      await route.fulfill({
+        status: 503,
+        json: { code: AuthErrorCode.AUTH_UNAVAILABLE, message: 'Không thể kiểm tra trạng thái đăng nhập.' },
+      });
+    });
+    const confirm = page.getByRole('button', { name: /^XÁC NHẬN$/i });
+    try {
+      await page.goto(
+        `${stack.webBaseUrl}/booking/chuyen-tau-cuoi-he/seats?showtimeId=${returnedShowtimeId}&time=19%3A30`
+      );
+      await page.getByRole('button', { name: /Ghế C5,/i }).click();
+      await expect(page.getByRole('button', { name: /Ghế C5,/i })).toHaveAttribute('aria-pressed', 'true');
+      await confirm.press('Enter');
+      await expect(page.getByRole('alert').filter({ hasText: 'Đang kiểm tra trạng thái đăng nhập.' })).toBeInViewport();
+      await expect(page.getByRole('link', { name: /^XÁC NHẬN$/i })).toHaveCount(0);
+      await testInfo.attach('R01 unresolved session', {
+        contentType: 'image/png',
+        body: await page.screenshot({ path: testInfo.outputPath('r01-session-loading.png') }),
+      });
+    } finally {
+      releaseSession.resolve();
+    }
+    await expect(page.getByRole('alert').filter({ hasText: 'Chưa thể kiểm tra trạng thái đăng nhập.' })).toBeInViewport();
+    await testInfo.attach('R01 session refresh error', {
+      contentType: 'image/png',
+      body: await page.screenshot({ path: testInfo.outputPath('r01-session-error.png') }),
+    });
+    await page.unroute('**/api/auth/get-session');
+    await confirm.press('Enter');
     await expect(page.getByTestId('booking-verification-gate')).toBeVisible();
     await page.screenshot({
       path: testInfo.outputPath('booking-gate.png'),
       fullPage: false,
     });
 
-    await page.getByRole('link', { name: /XÁC NHẬN/i }).click();
+    await confirm.press('Enter');
     await expect(page.getByTestId('booking-verification-gate')).toHaveAttribute('role', 'alert');
 
     // Follow verify-email CTA preserving exact showtime returnTo

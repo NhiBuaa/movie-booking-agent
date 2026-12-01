@@ -16,8 +16,9 @@ interface BookingOrderBarProps {
   seatsMap: Record<string, Seat>;
   maxSeats?: number;
   onRemoveSeat: (seatId: string) => void;
-  checkoutUrl?: string;
-  onConfirm?: (event: React.MouseEvent<HTMLAnchorElement>) => void;
+  checkoutUrl: string | null;
+  onBlockedConfirm: () => void;
+  sessionFeedback?: React.ReactNode;
   isDocked?: boolean;
 }
 
@@ -28,8 +29,9 @@ export const BookingOrderBar = React.forwardRef<HTMLElement, BookingOrderBarProp
       seatsMap,
       maxSeats = 6,
       onRemoveSeat,
-      checkoutUrl = '/checkout/BK-2026-CHUYENTAU',
-      onConfirm,
+      checkoutUrl,
+      onBlockedConfirm,
+      sessionFeedback,
       isDocked = false,
     },
     ref
@@ -54,6 +56,7 @@ export const BookingOrderBar = React.forwardRef<HTMLElement, BookingOrderBarProp
         aria-label="Thanh tóm tắt đơn vé và đặt chỗ"
         data-docked={isDocked}
       >
+      {sessionFeedback}
       <div className={styles.container}>
         {/* Left Section: Selected Seats & Badges */}
         <div className={styles.leftSection}>
@@ -111,11 +114,10 @@ export const BookingOrderBar = React.forwardRef<HTMLElement, BookingOrderBarProp
 
         {/* Right Section: Confirmation CTA Button */}
         <div className={styles.rightSection}>
-          {hasSeatsSelected ? (
+          {hasSeatsSelected && checkoutUrl ? (
             <Link
               href={checkoutUrl}
               className={styles.confirmBtn}
-              onClick={onConfirm}
             >
               <span>XÁC NHẬN</span>
               <ArrowRight size={16} color="#000000" className={styles.btnArrow} aria-hidden="true" />
@@ -124,11 +126,12 @@ export const BookingOrderBar = React.forwardRef<HTMLElement, BookingOrderBarProp
             <button
               type="button"
               className={styles.confirmBtn}
-              disabled
-              title="Vui lòng chọn ít nhất 1 ghế để tiếp tục"
+              disabled={!hasSeatsSelected}
+              onClick={onBlockedConfirm}
+              title={hasSeatsSelected ? undefined : 'Vui lòng chọn ít nhất 1 ghế để tiếp tục'}
             >
               <span>XÁC NHẬN</span>
-              <ArrowRight size={16} color="#8f8f8f" className={styles.btnArrow} aria-hidden="true" />
+              <ArrowRight size={16} color={hasSeatsSelected ? "#000000" : "#8f8f8f"} className={styles.btnArrow} aria-hidden="true" />
             </button>
           )}
         </div>

@@ -1,6 +1,7 @@
 import {
   AuthenticatedSendVerificationResponseSchema,
   PublicVerificationRequestResponseSchema,
+  RegisterSystemErrorResponseSchema,
   UNIFIED_VERIFICATION_REJECTED_MESSAGE,
   UNIFIED_VERIFICATION_RESEND_MESSAGE,
   UNIFIED_VERIFICATION_SYSTEM_ERROR_MESSAGE,
@@ -1365,6 +1366,40 @@ describe('A-02 (009) Email Verification integration (OTP lifecycle, anti-enumera
       query.mockRestore();
     }
   });
+
+  it.each(['email_verification_challenges', 'audit_outbox_events'] as const)(
+    'rolls back A-01 and returns a system error when the A-02 write fails in %s',
+    async (table) => {
+      await env.pool.query(`CREATE UNIQUE INDEX test_a02_single_write ON "${table}" ((true))`);
+      try {
+        const first = await registerCustomer('existing-a02@example.com', '198.51.100.41');
+        expect(first.status).toBe(200);
+        const neutral = await first.json();
+        const state = () => env.pool.query(`
+          SELECT (SELECT count(*) FROM users) AS users,
+                 (SELECT count(*) FROM accounts) AS accounts,
+                 (SELECT count(*) FROM user_role_assignments) AS roles,
+                 (SELECT count(*) FROM email_verification_challenges) AS challenges,
+                 (SELECT count(*) FROM claim_check_payloads) AS claims,
+                 (SELECT count(*) FROM outbox_events) AS events,
+                 (SELECT count(*) FROM audit_outbox_events) AS audits
+        `);
+        const before = (await state()).rows;
+        const failed = await registerCustomer('new-a02@example.com', '198.51.100.42');
+        expect(failed.status).toBe(500);
+        expect(failed.headers.getSetCookie()).toEqual([]);
+        expect(RegisterSystemErrorResponseSchema.parse(await failed.json()).code).toBe('INTERNAL_ERROR');
+        expect((await state()).rows).toEqual(before);
+
+        const duplicate = await registerCustomer('existing-a02@example.com', '198.51.100.43');
+        expect(duplicate.status).toBe(200);
+        expect(await duplicate.json()).toEqual(neutral);
+        expect((await state()).rows).toEqual(before);
+      } finally {
+        await env.pool.query('DROP INDEX test_a02_single_write');
+      }
+    }
+  );
 
   it('starts registration OTP lifetime at issuance and mirrors the remaining cooldown after commit', async () => {
     const email = 'registration-issue-clock@example.com';

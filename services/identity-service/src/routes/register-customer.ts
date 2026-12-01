@@ -66,10 +66,19 @@ function jsonResponse(
   return new Response(JSON.stringify(body), { status, headers });
 }
 
-function isPostgresUniqueViolation(err: unknown): boolean {
+function isDuplicateRegistrationContact(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
-  const candidate = err as { code?: unknown; cause?: { code?: unknown } };
-  return candidate.code === '23505' || candidate.cause?.code === '23505';
+  const candidate = err as {
+    code?: unknown;
+    constraint?: unknown;
+    cause?: { code?: unknown; constraint?: unknown };
+  };
+  return [candidate, candidate.cause].some(
+    (error) => error?.code === '23505' &&
+      (error.constraint === 'users_email_unique' ||
+        error.constraint === 'users_phone_number_uidx' ||
+        error.constraint === 'users_phone_number_canonical_uidx')
+  );
 }
 
 function extractFieldErrors(issues: ReadonlyArray<{ path: PropertyKey[]; message: string }>): Record<string, string> {
@@ -404,7 +413,7 @@ export function createRegisterCustomerHandler(
           200
         );
       } catch (err) {
-        if (isPostgresUniqueViolation(err)) {
+        if (isDuplicateRegistrationContact(err)) {
           // Concurrent duplicate request (23505 on email or canonical phone) rolls back cleanly
           // and returns unified neutral 200 OK without overwriting existing credentials.
           ctx.logStep('register_race_absorbed', performance.now() - started, 'REGISTER_RACE_ABSORBED', 'ok');
