@@ -16,6 +16,14 @@ Từ thư mục gốc repository:
 npm ci
 ```
 
+### Chỉ chạy một stack khi kiểm thử thủ công
+
+Trên cùng một Docker Engine, chỉ chạy tối đa **một stack Docker Compose của Movie Booking Agent** dành cho kiểm thử thủ công tại mỗi thời điểm. Quy tắc áp dụng cho cả `dev`, `prd` chạy cục bộ và mọi worktree, kể cả khi dùng tên Compose project khác nhau.
+
+1. Trước khi khởi động, dùng `docker compose ls` để kiểm tra stack của dự án đang chạy. Nếu stack đang phục vụ đúng bản cần kiểm thử, dùng lại stack đó.
+2. Khi cần đổi bản, phối hợp với phiên đang giữ stack để dừng đúng Compose project cũ và giữ nguyên các volume dữ liệu. Xác nhận stack cũ đã dừng hẳn rồi mới khởi động stack mới.
+3. Mỗi lượt kiểm thử có một phiên chịu trách nhiệm khởi động, chuyển và bàn giao stack. Khi bàn giao, ghi tên Compose project, worktree, bản đang chạy và URL kiểm thử.
+
 ## 2. Chạy stack phát triển (`docker-compose.dev.yml`)
 
 Stack `dev` khởi chạy PostgreSQL 16, Redis 7, job migrate schema tự động (`identity-migrate`), `identity-service` (cổng `4010`, mount sẵn `./services/identity-service/data` và cấu hình mặc định `DEV_INTERNAL_SERVICE_KEY`) và `customer-web` Next.js (cổng `3000`, hỗ trợ cả `/auth/register` lẫn `/auth/login`).
