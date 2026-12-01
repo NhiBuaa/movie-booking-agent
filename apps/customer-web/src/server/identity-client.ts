@@ -11,6 +11,7 @@ import {
   type AuthSnapshot,
   type LogoutCurrentResult,
 } from '@platform/contracts';
+import { fetchIdentity } from './identity-transport.ts';
 
 export const AUTH_BODY_CAP_BYTES = 16 * 1024;
 export const DEFAULT_IDENTITY_TIMEOUT_MS = 8_000;
@@ -56,6 +57,12 @@ export function resolveIdentityBaseUrl(explicit?: string): string | null {
   try {
     const parsed = new URL(raw.trim());
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    if (process.env.NODE_ENV === 'production' && (
+      parsed.protocol !== 'https:' ||
+      parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash
+    )) {
       return null;
     }
     return parsed.origin;
@@ -171,7 +178,7 @@ function mapUpstreamErrorCode(rawCode: unknown, fallback: AuthErrorCode): AuthEr
 }
 
 export function createAuthFacadeHandler(options: AuthFacadeOptions = {}) {
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = options.fetchImpl ?? fetchIdentity;
   const timeoutMs = options.timeoutMs ?? DEFAULT_IDENTITY_TIMEOUT_MS;
 
   return async function handleAuthFacade(request: Request, pathSegments: string[]): Promise<Response> {

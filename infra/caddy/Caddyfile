@@ -1,4 +1,25 @@
 {$SITE_ADDRESS:localhost} {
 	encode gzip
-	reverse_proxy customer-web:3000
+
+	handle /api/v1/notifications/webhooks/resend {
+		@notPost not method POST
+		respond @notPost 405
+		reverse_proxy notification-service:4020 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	handle /api/auth/verification/* {
+		reverse_proxy customer-web:3000 {
+			header_up X-Real-IP {remote_host}
+			header_up X-Verification-Ingress-Key {env.VERIFICATION_INGRESS_KEY}
+		}
+	}
+
+	handle {
+		reverse_proxy customer-web:3000 {
+			header_up X-Real-IP {remote_host}
+			header_up -X-Verification-Ingress-Key
+		}
+	}
 }

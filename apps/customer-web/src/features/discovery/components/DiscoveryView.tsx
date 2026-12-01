@@ -8,6 +8,7 @@ import { FeaturedCinemas } from './FeaturedCinemas';
 import { ExclusiveVouchers } from './ExclusiveVouchers';
 import { CommunityReviews } from './CommunityReviews';
 import { DiscoveryMotion } from './DiscoveryMotion';
+import { getQuickBookingShowtimes } from '../../../server/catalog-adapter.ts';
 import {
   MOVIES_FIXTURE,
   CINEMAS_FIXTURE,
@@ -27,7 +28,7 @@ export const DiscoveryView: React.FC = () => {
       <SearchBar />
 
       {/* 3. Quick Booking Band */}
-      <QuickBookingBar />
+      <QuickBookingBar showtimes={getQuickBookingShowtimes()} />
 
       {/* 4. AI Assistant Strip */}
       <AgentStrip />

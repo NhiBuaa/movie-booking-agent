@@ -31,9 +31,9 @@ Cinoragent tập trung khám phá phim, tra cứu rạp, tìm suất chiếu và
 
 ## Tính năng chính
 
-- **Đã triển khai:** Customer Web thích ứng với kích thước màn hình, có khám phá phim và chi tiết rạp từ dữ liệu mẫu. Web và Identity Service hỗ trợ đăng ký, đăng nhập bằng email hoặc số điện thoại Việt Nam và quản lý phiên.
+- **Đã triển khai:** Customer Web thích ứng với kích thước màn hình, có khám phá phim và chi tiết rạp từ dữ liệu mẫu. Web và Identity Service hỗ trợ đăng ký, xác minh email, đăng nhập bằng email hoặc số điện thoại Việt Nam và quản lý phiên.
 - **Mô phỏng:** Buaa AI dùng quy tắc phía trình duyệt và dữ liệu mẫu. Giữ ghế, đơn hàng, thanh toán và vé QR dùng bộ điều hợp lưu trong bộ nhớ của Web.
-- **Dự kiến:** Agent Service dùng mô hình ngôn ngữ, giao dịch thật qua Cinema Core, email giao dịch, Customer Mobile và Organizer Web, Mobile.
+- **Dự kiến:** Agent Service dùng mô hình ngôn ngữ, giao dịch thật qua Cinema Core, các luồng email giao dịch khác, Customer Mobile và Organizer Web, Mobile.
 
 ## Chạy thử nhanh
 
@@ -50,7 +50,7 @@ Mở `http://localhost:3000` để xem các trang công khai. Đăng nhập và 
 
 ### Docker Compose kèm Identity
 
-Dùng Docker và Compose v2 để chạy Customer Web, Identity Service, PostgreSQL và Redis với tài khoản thử mẫu.
+Dùng Docker và Compose v2 để chạy Customer Web, Identity và Notification cùng PostgreSQL, Redis, Debezium và Kafka. Profile `seed` tạo tài khoản thử mẫu.
 
 ```bash
 docker compose -f docker-compose.dev.yml --profile seed up --build
@@ -66,7 +66,8 @@ Mở `http://localhost:3000`. Bộ dịch vụ phát triển mở các cổng c�
 | Đặt vé, thanh toán và vé QR | Mô phỏng | Bộ điều hợp đặt vé trong bộ nhớ và xác nhận thanh toán cho luồng chạy local. |
 | Buaa AI | Mô phỏng | Bản thử hội thoại theo quy tắc trên Customer Web. |
 | Khôi phục mật khẩu | Đang phát triển | Đã có đặc tả và kế hoạch dự thảo. Màn hình hiện thông báo khôi phục chưa khả dụng. |
-| Xác minh email, giao dịch thật và các ứng dụng khác | Dự kiến | Gửi email, runtime độc lập cho Cinema Core và Agent, Customer Mobile, Organizer Web và Organizer Mobile. |
+| Xác minh email (A-02) | Đã triển khai Giai đoạn 1 | Customer Web và chuỗi gửi email qua Identity và Notification. Xem [hướng dẫn chạy và nghiệm thu](docs/05-specs/009-email-verification/quickstart.md). |
+| Giao dịch thật và các ứng dụng khác | Dự kiến | Runtime độc lập cho Cinema Core và Agent, Customer Mobile, Organizer Web và Organizer Mobile. |
 
 **Ví dụ trong mã hiện tại.** Identity ghi tài khoản khách hàng, quyền được gán và sự kiện `CUSTOMER_REGISTERED` vào outbox trong cùng một giao dịch PostgreSQL. Các route đặt vé được bảo vệ xác minh phiên và quyền sở hữu của khách hàng phía máy chủ. [Mã đăng ký](services/identity-service/src/routes/register-customer.ts) · [Đặc tả BFF](docs/05-specs/002-web-bff-routes/spec.md)
 

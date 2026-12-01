@@ -8,9 +8,35 @@
   fill: var(--color-rosso-corsa);
 }
 
+.authCanvas {
+  display: none;
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 90;
+}
+
 @media (prefers-reduced-motion: no-preference) {
-  .wedges[data-playing] {
+  .wedges[data-playing],
+  .authCanvas[data-sakuga-action] {
     display: block;
+  }
+
+  .scope [data-sakuga-input] {
+    transform: scale(var(--sakuga-input-scale, 1));
+  }
+
+  .scope [data-sakuga-confirm] {
+    transform: var(--sakuga-confirm-transform, none);
+  }
+
+  .scope [data-sakuga-confirm][data-sakuga-invert] {
+    background-color: var(--color-bianco-ferrari);
+    border-color: var(--color-bianco-ferrari);
+    color: var(--color-carbone-nero);
+    transition: none;
   }
 
   .scope [data-sakuga-pressing] {

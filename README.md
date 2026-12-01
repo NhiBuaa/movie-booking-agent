@@ -31,9 +31,9 @@ Cinoragent brings film discovery, cinema listings, showtimes, and the booking fl
 
 ## Key Features
 
-- **Implemented:** Responsive Customer Web with film discovery and cinema details backed by sample data. The Web and Identity Service support account registration, sign-in with email or a Vietnamese phone number, and session management.
+- **Implemented:** Responsive Customer Web with film discovery and cinema details backed by sample data. The Web and Identity Service support account registration, email verification, sign-in with email or a Vietnamese phone number, and session management.
 - **Simulated:** Buaa AI uses client-side rules and fixtures. Seat holds, orders, payments, and QR tickets use in-memory adapters on the Web.
-- **Planned:** An LLM-backed Agent Service, live Cinema Core transactions, transactional email, Customer Mobile, and Organizer Web and Mobile.
+- **Planned:** An LLM-backed Agent Service, live Cinema Core transactions, other transactional email flows, Customer Mobile, and Organizer Web and Mobile.
 
 ## Quick Start
 
@@ -50,7 +50,7 @@ Open `http://localhost:3000` to explore the public pages. Sign-in and registrati
 
 ### Docker Compose with Identity
 
-With Docker and Compose v2, start Customer Web, Identity Service, PostgreSQL, and Redis with sample test accounts.
+With Docker and Compose v2, start Customer Web, Identity and Notification with PostgreSQL, Redis, Debezium and Kafka. The seed profile creates sample test accounts.
 
 ```bash
 docker compose -f docker-compose.dev.yml --profile seed up --build
@@ -66,7 +66,8 @@ Open `http://localhost:3000`. The development stack publishes database and Redis
 | Booking, payments, and QR tickets | Simulated | In-memory booking adapters and payment confirmation for the local flow. |
 | Buaa AI | Simulated | Rule-based conversation demo in Customer Web. |
 | Password recovery | In development | Specification and draft plan. The current screen indicates that recovery is unavailable. |
-| Email verification, live transactions, and other apps | Planned | Email delivery, independent Cinema Core and Agent runtimes, Customer Mobile, Organizer Web, and Organizer Mobile. |
+| Email verification (A-02) | Phase 1 implemented | Customer Web and the Identity-to-Notification delivery pipeline. See the [setup and acceptance guide](docs/05-specs/009-email-verification/quickstart.md). |
+| Live transactions and other apps | Planned | Independent Cinema Core and Agent runtimes, Customer Mobile, Organizer Web, and Organizer Mobile. |
 
 **In the code today.** Identity writes the customer account, role assignment, and `CUSTOMER_REGISTERED` outbox event in one PostgreSQL transaction. Protected booking routes verify the customer’s session and ownership on the server. [Registration implementation](services/identity-service/src/routes/register-customer.ts) · [BFF specification](docs/05-specs/002-web-bff-routes/spec.md)
 

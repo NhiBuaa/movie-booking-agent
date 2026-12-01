@@ -2,6 +2,7 @@ services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
+    command: ["postgres", "-c", "wal_level=logical", "-c", "max_wal_senders=4", "-c", "max_replication_slots=4", "-c", "max_slot_wal_keep_size=${IDENTITY_CDC_MAX_SLOT_WAL_KEEP_SIZE:-2GB}"]
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-cinema_identity}
       POSTGRES_USER: ${POSTGRES_USER:-cinema_identity}
@@ -10,6 +11,7 @@ services:
       - prd_pg_data:/var/lib/postgresql/data
     networks:
       - internal
+      - cdc-database
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 10s
@@ -65,11 +67,40 @@ services:
       IDENTITY_REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env.prod}@redis:6379/0
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET in .env.prod}
       IDENTITY_RATE_LIMIT_HMAC_SECRET: ${IDENTITY_RATE_LIMIT_HMAC_SECRET:?Set IDENTITY_RATE_LIMIT_HMAC_SECRET in .env.prod}
-      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:-}
+      OTP_HMAC_SECRET: ${OTP_HMAC_SECRET:?Set OTP_HMAC_SECRET in .env.prod}
+      CLAIM_CHECK_ENCRYPTION_KEY: ${CLAIM_CHECK_ENCRYPTION_KEY:?Set CLAIM_CHECK_ENCRYPTION_KEY in .env.prod}
+      EMAIL_VERIFICATION_STRICT_LIMITER: ${EMAIL_VERIFICATION_STRICT_LIMITER:-true}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:?Set INTERNAL_SERVICE_KEY in .env.prod}
+      CLAIM_CHECK_SERVICE_KEY: ${CLAIM_CHECK_SERVICE_KEY:?Set CLAIM_CHECK_SERVICE_KEY in .env.prod}
+      IDENTITY_TLS_CERT_FILE: /run/cinora/identity-tls/chain.pem
+      IDENTITY_TLS_KEY_FILE: /run/cinora/identity-tls/key.pem
+      IDENTITY_INTERNAL_CA_FILE: /run/cinora/identity-tls/ca.pem
+      IDENTITY_AUDIT_COLLECTOR_URL: ${IDENTITY_AUDIT_COLLECTOR_URL:-}
       IDENTITY_TRUSTED_WEB_ORIGINS: ${IDENTITY_TRUSTED_WEB_ORIGINS:?Set https:// IDENTITY_TRUSTED_WEB_ORIGINS in .env.prod}
       IDENTITY_TRUSTED_NATIVE_SCHEMES: ${IDENTITY_TRUSTED_NATIVE_SCHEMES:-cinora-customer://}
+    volumes:
+      - type: bind
+        source: ${IDENTITY_TLS_CERT_FILE:?Set the Identity certificate chain host path in IDENTITY_TLS_CERT_FILE}
+        target: /run/cinora/identity-tls/chain.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${IDENTITY_TLS_KEY_FILE:?Set the Identity private key host path in IDENTITY_TLS_KEY_FILE}
+        target: /run/cinora/identity-tls/key.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${IDENTITY_INTERNAL_CA_FILE:?Set the CA bundle host path in IDENTITY_INTERNAL_CA_FILE}
+        target: /run/cinora/identity-tls/ca.pem
+        read_only: true
+        bind:
+          create_host_path: false
     networks:
-      - internal
+      internal:
+        aliases:
+          - identity.internal
     depends_on:
       postgres:
         condition: service_healthy
@@ -89,12 +120,22 @@ services:
       PORT: "3000"
       HOSTNAME: "0.0.0.0"
       NEXT_TELEMETRY_DISABLED: "1"
-      IDENTITY_SERVICE_URL: http://identity-service:4010
+      IDENTITY_SERVICE_URL: https://identity.internal:4010
+      IDENTITY_INTERNAL_CA_FILE: /run/cinora/identity-tls/ca.pem
+      TRUST_PROXY: "true"
+      VERIFICATION_INGRESS_KEY: ${VERIFICATION_INGRESS_KEY:?Set VERIFICATION_INGRESS_KEY in .env.prod}
       WEB_ALLOWED_ORIGINS: ${WEB_ALLOWED_ORIGINS:?Set https:// WEB_ALLOWED_ORIGINS in .env.prod}
       IDENTITY_TRUSTED_WEB_ORIGINS: ${IDENTITY_TRUSTED_WEB_ORIGINS:?Set https:// IDENTITY_TRUSTED_WEB_ORIGINS in .env.prod}
-      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:-}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:?Set INTERNAL_SERVICE_KEY in .env.prod}
       CINEMA_CORE_WEBHOOK_SECRET: ${CINEMA_CORE_WEBHOOK_SECRET:?Set CINEMA_CORE_WEBHOOK_SECRET in .env.prod}
       CINEMA_CORE_TICKET_SECRET: ${CINEMA_CORE_TICKET_SECRET:?Set CINEMA_CORE_TICKET_SECRET in .env.prod}
+    volumes:
+      - type: bind
+        source: ${IDENTITY_INTERNAL_CA_FILE:?Set the CA bundle host path in IDENTITY_INTERNAL_CA_FILE}
+        target: /run/cinora/identity-tls/ca.pem
+        read_only: true
+        bind:
+          create_host_path: false
     networks:
       - internal
     depends_on:
@@ -106,6 +147,7 @@ services:
     restart: unless-stopped
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+      VERIFICATION_INGRESS_KEY: ${VERIFICATION_INGRESS_KEY:?Set VERIFICATION_INGRESS_KEY in .env.prod}
     ports:
       - "${PRD_HTTP_PORT:-80}:80"
       - "${PRD_HTTPS_PORT:-443}:443"
@@ -119,12 +161,178 @@ services:
       customer-web:
         condition: service_healthy
 
+  notification-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${NOTIFICATION_POSTGRES_DB:-notification}
+      POSTGRES_USER: ${NOTIFICATION_POSTGRES_USER:-notification}
+      POSTGRES_PASSWORD: ${NOTIFICATION_POSTGRES_PASSWORD:?Set NOTIFICATION_POSTGRES_PASSWORD in .env.prod}
+    volumes:
+      - prd_notification_pg_data:/var/lib/postgresql/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  kafka:
+    image: apache/kafka:3.9.0
+    restart: unless-stopped
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: "broker,controller"
+      KAFKA_LISTENERS: "PLAINTEXT://:9092,CONTROLLER://:9093"
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://kafka:9092"
+      KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@kafka:9093"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_LOG_DIRS: "/var/lib/kafka/data"
+      CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+    volumes:
+      - prd_kafka_data:/var/lib/kafka/data
+    networks:
+      - internal
+      - cdc-broker
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+
+  debezium-connect:
+    image: quay.io/debezium/connect:3.0
+    restart: unless-stopped
+    environment:
+      BOOTSTRAP_SERVERS: kafka:9092
+      GROUP_ID: "1"
+      CONFIG_STORAGE_TOPIC: "connect_configs"
+      OFFSET_STORAGE_TOPIC: "connect_offsets"
+      STATUS_STORAGE_TOPIC: "connect_statuses"
+      CONFIG_STORAGE_REPLICATION_FACTOR: "1"
+      OFFSET_STORAGE_REPLICATION_FACTOR: "1"
+      STATUS_STORAGE_REPLICATION_FACTOR: "1"
+      KEY_CONVERTER: "org.apache.kafka.connect.storage.StringConverter"
+      VALUE_CONVERTER: "org.apache.kafka.connect.json.JsonConverter"
+      CONNECT_CONFIG_PROVIDERS: "env"
+      CONNECT_CONFIG_PROVIDERS_ENV_CLASS: "org.apache.kafka.common.config.provider.EnvVarConfigProvider"
+      CONNECT_CONFIG_PROVIDERS_ENV_PARAM_ALLOWLIST_PATTERN: "^IDENTITY_CDC_PASSWORD$"
+      IDENTITY_CDC_PASSWORD: ${IDENTITY_CDC_PASSWORD:?Set IDENTITY_CDC_PASSWORD in .env.prod}
+    networks:
+      - cdc-database
+      - cdc-broker
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8083/connectors >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+  identity-cdc-provision:
+    image: postgres:16-alpine
+    restart: "no"
+    environment:
+      PGHOST: postgres
+      PGDATABASE: ${POSTGRES_DB:-cinema_identity}
+      PGUSER: ${POSTGRES_USER:-cinema_identity}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.prod}
+      IDENTITY_CDC_PASSWORD: ${IDENTITY_CDC_PASSWORD:?Set IDENTITY_CDC_PASSWORD in .env.prod}
+    volumes:
+      - ./infra/debezium/provision-identity-cdc.sql:/provision-identity-cdc.sql:ro
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        if [ "$${#IDENTITY_CDC_PASSWORD}" -lt 32 ] || [ "$$IDENTITY_CDC_PASSWORD" = "$$PGPASSWORD" ]; then
+          echo "IDENTITY_CDC_PASSWORD must be independent and at least 32 characters" >&2
+          exit 1
+        fi
+        psql -X -q --single-transaction --set ON_ERROR_STOP=1 --file /provision-identity-cdc.sql >/dev/null 2>&1 ||
+          { echo "Identity CDC role provisioning failed" >&2; exit 1; }
+    networks:
+      - cdc-database
+    depends_on:
+      identity-migrate:
+        condition: service_completed_successfully
+
+  debezium-init:
+    image: node:24.19.0-slim
+    restart: "no"
+    environment:
+      DEBEZIUM_CONNECT_URL: http://debezium-connect:8083
+      IDENTITY_DB_HOST: postgres
+      IDENTITY_DB_NAME: ${POSTGRES_DB:-cinema_identity}
+    volumes:
+      - ./infra/debezium:/debezium:ro
+    entrypoint: ["node", "/debezium/register-connectors.mjs"]
+    networks:
+      - cdc-broker
+    depends_on:
+      debezium-connect:
+        condition: service_healthy
+      identity-cdc-provision:
+        condition: service_completed_successfully
+
+  notification-service:
+    build:
+      context: .
+      dockerfile: services/notification-service/Dockerfile
+      target: prd
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      NOTIFICATION_BIND_HOST: "0.0.0.0"
+      NOTIFICATION_PORT: "4020"
+      NOTIFICATION_DATABASE_URL: ${NOTIFICATION_DATABASE_URL:-}
+      PGHOST: notification-db
+      PGUSER: ${NOTIFICATION_POSTGRES_USER:-notification}
+      PGPASSWORD: ${NOTIFICATION_POSTGRES_PASSWORD:?Set NOTIFICATION_POSTGRES_PASSWORD in .env.prod}
+      PGDATABASE: ${NOTIFICATION_POSTGRES_DB:-notification}
+      IDENTITY_INTERNAL_URL: https://identity.internal:4010
+      IDENTITY_INTERNAL_CA_FILE: /run/cinora/identity-tls/ca.pem
+      CLAIM_CHECK_SERVICE_KEY: ${CLAIM_CHECK_SERVICE_KEY:?Set CLAIM_CHECK_SERVICE_KEY in .env.prod}
+      KAFKA_BROKERS: kafka:9092
+      RESEND_API_KEY: ${RESEND_API_KEY:?Set RESEND_API_KEY in .env.prod}
+      RESEND_FROM_EMAIL: ${RESEND_FROM_EMAIL:?Set RESEND_FROM_EMAIL in .env.prod}
+      RESEND_WEBHOOK_SECRET: ${RESEND_WEBHOOK_SECRET:?Set RESEND_WEBHOOK_SECRET in .env.prod}
+      NOTIFICATION_ALERT_WEBHOOK_URL: ${NOTIFICATION_ALERT_WEBHOOK_URL:-}
+    volumes:
+      - type: bind
+        source: ${IDENTITY_INTERNAL_CA_FILE:?Set the CA bundle host path in IDENTITY_INTERNAL_CA_FILE}
+        target: /run/cinora/identity-tls/ca.pem
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - internal
+    depends_on:
+      notification-db:
+        condition: service_healthy
+      identity-service:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
 networks:
   internal:
     driver: bridge
+  cdc-database:
+    internal: true
+  cdc-broker:
+    internal: true
 
 volumes:
   prd_pg_data:
   prd_redis_data:
+  prd_notification_pg_data:
+  prd_kafka_data:
   caddy_data:
   caddy_config:

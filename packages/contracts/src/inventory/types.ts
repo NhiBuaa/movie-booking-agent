@@ -19,6 +19,7 @@ export interface SeatStateDto {
  */
 export interface SeatMapDto {
   showtimeId: string;
+  showTime?: string; // Local start time, "HH:mm", when supplied by inventory
   auditoriumId: string;
   auditoriumName: string;
   movieId: string;

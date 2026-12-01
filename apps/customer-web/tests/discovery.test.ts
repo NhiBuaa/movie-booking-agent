@@ -5,8 +5,8 @@ import {
   CINEMAS_FIXTURE,
   VOUCHERS_FIXTURE,
   REVIEWS_FIXTURE,
-  QUICK_BOOKING_OPTIONS,
 } from '../src/features/discovery/model/discovery-fixtures.ts';
+import { getQuickBookingShowtimes, resolveCanonicalShowtime } from '../src/server/catalog-adapter.ts';
 
 test('Discovery fixtures: Movie catalog integrity', () => {
   assert.ok(MOVIES_FIXTURE.length >= 4, 'Must have at least 4 movies for the gallery');
@@ -40,9 +40,18 @@ test('Discovery fixtures: Community Reviews CineScore', () => {
   assert.ok(REVIEWS_FIXTURE[0].quote.includes('Chuyến tàu cuối hè'));
 });
 
-test('Quick Booking: Options cascading structure', () => {
-  assert.ok(QUICK_BOOKING_OPTIONS.cinemas.length >= 3);
-  assert.ok(QUICK_BOOKING_OPTIONS.movies.length >= 3);
-  assert.ok(QUICK_BOOKING_OPTIONS.dates.length >= 3);
-  assert.ok(QUICK_BOOKING_OPTIONS.showtimes.length >= 3);
+test('Quick Booking: every option identifies its published movie, cinema, date and showing', () => {
+  const options = getQuickBookingShowtimes();
+  assert.deepEqual([...new Set(options.map(({ movieId }) => movieId))], [
+    'chuyen-tau-cuoi-he', 'thanh-pho-khong-ngu',
+  ]);
+  assert.equal(new Set(options.map(({ id }) => id)).size, options.length);
+  for (const option of options) {
+    const showtime = resolveCanonicalShowtime(option.id);
+    assert.ok(showtime);
+    assert.equal(showtime.movieId, option.movieId);
+    assert.equal(showtime.cinemaId, option.cinemaId);
+    assert.equal(showtime.showDate, option.date);
+    assert.equal(showtime.showTime, option.time);
+  }
 });

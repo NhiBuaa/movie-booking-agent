@@ -238,6 +238,47 @@
   color: var(--color-bianco-ferrari);
 }
 
+.verificationGateBanner {
+  padding: 14px 18px;
+  background-color: rgba(217, 119, 6, 0.14);
+  border: 1px solid var(--color-warning, #d97706);
+  border-left: 3px solid var(--color-warning, #d97706);
+  color: var(--color-bianco-ferrari);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.verificationGateCta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 0 16px;
+  background-color: var(--color-rosso-corsa);
+  border: 1px solid var(--color-rosso-corsa);
+  color: var(--color-bianco-ferrari);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.verificationGateCta:hover {
+  background-color: #b72217;
+}
+
+.verificationGateCta:focus-visible {
+  outline: 2px solid var(--color-bianco-ferrari);
+  outline-offset: 2px;
+}
+
 /* Seat Map Wrapper */
 .seatMapSection {
   width: 100%;

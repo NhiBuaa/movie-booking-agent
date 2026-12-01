@@ -49,12 +49,16 @@ describe('A-01 (007) RegisterView, PasswordGuideIndicator, Sakuga gating & Regis
     // Non-nested links inside label for accessibility
     expect(document.querySelector('label[for="reg-terms"] a')).toBeNull();
 
-    // Sakuga gating (ADR-0037): ONLY Google, Apple, 2 eye toggles have data-sakuga-button; canvas present for checkbox
+    // Confirm and Input have their own motion bindings. SSO and eye toggles remain Secondary.
     expect(googleBtn).toHaveAttribute('data-sakuga-button');
     expect(appleBtn).toHaveAttribute('data-sakuga-button');
     expect(eyeBtn1).toHaveAttribute('data-sakuga-button');
     expect(eyeBtn2).toHaveAttribute('data-sakuga-button');
     expect(submitBtn).not.toHaveAttribute('data-sakuga-button');
+    expect(submitBtn).toHaveAttribute('data-sakuga-confirm');
+    for (const field of [fullNameInput, phoneInput, emailInput, passwordInput, confirmInput]) {
+      expect(field).toHaveAttribute('data-sakuga-input');
+    }
     expect(fullNameInput).not.toHaveAttribute('data-sakuga-button');
     expect(phoneInput).not.toHaveAttribute('data-sakuga-button');
     expect(emailInput).not.toHaveAttribute('data-sakuga-button');
@@ -140,11 +144,14 @@ describe('A-01 (007) RegisterView, PasswordGuideIndicator, Sakuga gating & Regis
       '/auth/forgot-password'
     );
     const resendBtn = screen.getByTestId('resend-verification-btn');
-    expect(resendBtn).toBeDisabled();
-    expect(resendBtn).not.toHaveAttribute('data-sakuga-button');
-    expect(screen.getByTestId('resend-unavailable-notice')).toHaveTextContent(
-      /Tính năng gửi lại đang chuẩn bị/i
-    );
+    expect(resendBtn).not.toBeDisabled();
+    expect(resendBtn).toHaveAttribute('data-sakuga-button');
+    expect(screen.getByTestId('go-verify-email-link')).toHaveAttribute('href', '/auth/verify-email');
+    expect(screen.queryByTestId('resend-unavailable-notice')).toBeNull();
+    expect(screen.getByTestId('registration-success-view')).not.toHaveAttribute('aria-live');
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: /Yêu cầu đăng ký đã được tiếp nhận/i })).toHaveFocus();
+    });
   });
 
   it('keeps form active and displays honest errors on 503 outage, 400 blocklist, or 429 rate-limit', async () => {
@@ -223,6 +230,18 @@ describe('A-01 (007) RegisterView, PasswordGuideIndicator, Sakuga gating & Regis
     rerender(<RegistrationSuccessView resendCapability="cooldown" cooldownSeconds={45} />);
     const cooldownBtn = screen.getByTestId('resend-verification-btn');
     expect(cooldownBtn).toBeDisabled();
+    expect(cooldownBtn).not.toHaveAttribute('data-sakuga-button');
     expect(cooldownBtn).toHaveTextContent(/chờ 45s/i);
+  });
+
+  it('assigns Primary to OTP entry and Secondary to the other receipt actions', () => {
+    render(<RegistrationSuccessView resendCapability="available" />);
+
+    const otp = screen.getByRole('link', { name: 'Nhập mã OTP xác minh email' });
+    expect(otp).toHaveAttribute('data-sakuga-confirm');
+    expect(otp).not.toHaveAttribute('data-sakuga-button');
+    expect(screen.getByRole('link', { name: 'Quay về đăng nhập' })).toHaveAttribute('data-sakuga-button');
+    expect(screen.getByRole('link', { name: 'Khôi phục mật khẩu' })).toHaveAttribute('data-sakuga-button');
+    expect(screen.getByTestId('resend-verification-btn')).toHaveAttribute('data-sakuga-button');
   });
 });

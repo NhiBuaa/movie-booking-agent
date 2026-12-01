@@ -9,18 +9,20 @@ interface SubNavHeaderProps {
   backHref?: string;
   backLabel?: string;
   breadcrumbCurrent: string;
+  sakuga?: boolean;
 }
 
 export const SubNavHeader: React.FC<SubNavHeaderProps> = ({
   backHref = '/',
   backLabel = 'Quay lại Khám phá',
   breadcrumbCurrent,
+  sakuga,
 }) => {
   return (
     <div className={styles.subnav} role="navigation" aria-label="Auth Sub Navigation">
       <div className={styles.subnavInner}>
         <div className={styles.subnavLeft}>
-          <Link href={backHref} className={styles.backBtn} data-testid="subnav-back-btn">
+          <Link href={backHref} className={styles.backBtn} data-testid="subnav-back-btn" data-sakuga-button={sakuga || undefined}>
             <ArrowLeft size={16} color="#ffffff" aria-hidden="true" />
             <span>{backLabel}</span>
           </Link>
@@ -28,7 +30,7 @@ export const SubNavHeader: React.FC<SubNavHeaderProps> = ({
           <span className={styles.subnavDivider} aria-hidden="true" />
 
           <div className={styles.breadcrumbSec} aria-label="Breadcrumb">
-            <Link href="/" className={styles.breadcrumbLink}>
+            <Link href="/" className={styles.breadcrumbLink} data-sakuga-button={sakuga || undefined}>
               Trang chủ
             </Link>
             <span aria-hidden="true">/</span>

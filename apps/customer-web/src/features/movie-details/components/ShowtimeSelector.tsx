@@ -212,9 +212,9 @@ const ShowtimeSlotCard: React.FC<ShowtimeSlotCardProps> = ({
   cinema,
   movieId,
 }) => {
-  const bookingHref = `/booking/${encodeURIComponent(movieId)}/seats?time=${encodeURIComponent(
-    slot.time
-  )}&cinema=${encodeURIComponent(cinema.cinemaSlug)}`;
+  const bookingHref = `/booking/${encodeURIComponent(movieId)}/seats?showtimeId=${encodeURIComponent(
+    slot.id
+  )}&time=${encodeURIComponent(slot.time)}&cinema=${encodeURIComponent(cinema.cinemaSlug)}`;
 
   return (
     <Link

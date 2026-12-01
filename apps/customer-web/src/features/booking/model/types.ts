@@ -4,9 +4,9 @@
  * and features-based frontend architecture.
  */
 
-export type SeatType = 'standard' | 'vip' | 'sweetbox';
+import type { SeatStatus, SeatType } from '@platform/contracts';
 
-export type SeatStatus = 'available' | 'selected' | 'reserved' | 'held';
+export type { SeatStatus, SeatType };
 
 export interface Seat {
   id: string; // e.g. "A1", "H7", "J1"

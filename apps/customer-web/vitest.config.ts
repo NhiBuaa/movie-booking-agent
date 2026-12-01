@@ -13,7 +13,7 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     setupFiles: ['./tests/vitest.setup.ts'],
-    include: ['tests/**/*.test.tsx', 'tests/auth-*.test.ts'],
+    include: ['tests/**/*.test.tsx', 'tests/auth-*.test.ts', 'tests/verification-bff.test.ts'],
     exclude: ['tests/auth-flow.test.ts', 'e2e/**'],
   },
 });

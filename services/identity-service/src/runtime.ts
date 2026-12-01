@@ -1,20 +1,26 @@
 import type http from 'node:http';
+import type https from 'node:https';
 import { pathToFileURL } from 'node:url';
 import Redis from 'ioredis';
+import pg from 'pg';
+import { createHttpAuditCollectorTransport, startAuditMaintenanceLoop } from './audit-relay.ts';
 import { createIdentityAuthService } from './auth.ts';
 import { loadRegistrationBlocklist } from './blocklist.ts';
 import { loadIdentityConfig, type IdentityConfig } from './config.ts';
 import { createIdentityDb } from './db/client.ts';
 import { createRedisLoginLimiter } from './login-limiter.ts';
 import { createRegisterRateLimiter } from './register-limiter.ts';
+import { createEmailVerificationHandlers, createPublicVerificationIssuer } from './routes/email-verification.ts';
 import { createLogoutCurrentHandler } from './routes/logout-current.ts';
 import { createRegisterCustomerHandler } from './routes/register-customer.ts';
 import { createSessionTouchHandler } from './routes/session-touch.ts';
 import { createIdentityHttpServer } from './server.ts';
+import { createVerificationLimiter } from './verification-limiter.ts';
+import { startPublicVerificationRequestWorker } from './verification-request-intake.ts';
 
 export interface StartedIdentityRuntime {
   config: IdentityConfig;
-  server: http.Server;
+  server: http.Server | https.Server;
   baseUrl: string;
   close(): Promise<void>;
 }
@@ -50,12 +56,26 @@ export async function startConfiguredIdentityRuntime(
     },
   });
 
+  const verificationLimiter = createVerificationLimiter({
+    redis,
+    hmacSecret: config.rateLimitHmacSecret,
+    strictRedis: config.strictVerificationLimiter,
+  });
+
   const registerV1 = createRegisterCustomerHandler({
     config,
     pool,
     now,
     rateLimiter: registerRateLimiter,
+    verificationLimiter,
     withHashConcurrencySlot: limiter.withHashConcurrencySlot,
+  });
+
+  const verificationHandlers = createEmailVerificationHandlers({
+    config,
+    pool,
+    rateLimiter: verificationLimiter,
+    now,
   });
 
   const server = createIdentityHttpServer({
@@ -63,6 +83,7 @@ export async function startConfiguredIdentityRuntime(
     handlers: {
       ...authService.handlers,
       registerV1,
+      ...verificationHandlers,
     },
   });
 
@@ -75,13 +96,47 @@ export async function startConfiguredIdentityRuntime(
     throw new Error('Identity server did not bind to an expected TCP port.');
   }
 
+  const auditMaintenanceLoop = startAuditMaintenanceLoop({
+    pool,
+    now,
+    transport: config.auditCollectorUrl
+      ? createHttpAuditCollectorTransport(config.auditCollectorUrl)
+      : undefined,
+    onLog(entry) {
+      const log = entry.outcome === 'error' ? console.error : console.info;
+      log(JSON.stringify(entry));
+    },
+  });
+  const publicRequestWorkerPool = new pg.Pool({
+    connectionString: config.databaseUrl,
+    max: 1,
+    connectionTimeoutMillis: 3_000,
+  });
+  const logPublicRequestWorkerFailure = (code: string) => {
+    console.error(JSON.stringify({ component: 'public-verification-worker', outcome: 'error', code }));
+  };
+  publicRequestWorkerPool.on('error', () => logPublicRequestWorkerFailure('WORKER_DB_ERROR'));
+  const publicRequestWorker = startPublicVerificationRequestWorker({
+    pool: publicRequestWorkerPool,
+    encryptionKey: config.claimCheckEncryptionKey,
+    now,
+    issue: createPublicVerificationIssuer({ config, now }),
+    onFailure: logPublicRequestWorkerFailure,
+  });
+  const scheme = config.tlsCertPem && config.tlsKeyPem ? 'https' : 'http';
+
   return {
     config,
     server,
-    baseUrl: config.bindHost === '0.0.0.0' ? `http://127.0.0.1:${addr.port}` : `http://${config.bindHost}:${addr.port}`,
+    baseUrl:
+      config.bindHost === '0.0.0.0'
+        ? `${scheme}://127.0.0.1:${addr.port}`
+        : `${scheme}://${config.bindHost}:${addr.port}`,
     async close() {
+      auditMaintenanceLoop.stop();
+      await publicRequestWorker.stop();
       await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
-      await Promise.allSettled([pool.end(), redis.quit()]);
+      await Promise.allSettled([pool.end(), publicRequestWorkerPool.end(), redis.quit()]);
     },
   };
 }
