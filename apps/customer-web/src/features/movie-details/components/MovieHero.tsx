@@ -23,9 +23,14 @@ import styles from '../styles/movie-hero.module.css';
 interface MovieHeroProps {
   movie: MovieDetailData;
   onOpenTrailer: () => void;
+  communityStatus?: 'OK' | 'UNCONFIGURED' | 'DEGRADED';
 }
 
-export const MovieHero: React.FC<MovieHeroProps> = ({ movie, onOpenTrailer }) => {
+export const MovieHero: React.FC<MovieHeroProps> = ({
+  movie,
+  onOpenTrailer,
+  communityStatus = 'OK',
+}) => {
   const [isFavorited, setIsFavorited] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -187,13 +192,19 @@ export const MovieHero: React.FC<MovieHeroProps> = ({ movie, onOpenTrailer }) =>
                   </div>
 
                   <Link
-                    href={`/movies/${movie.slug}/review`}
+                    href="#reviews"
                     className={styles.ratingBox}
-                    title="Xem & Viết đánh giá phim"
+                    title="Xem đánh giá phim"
                     style={{ textDecoration: 'none' }}
                   >
                     <MessageSquare size={14} color="#ffffff" aria-hidden="true" />
-                    <span>4.8 / 5  ·  1.250 ĐÁNH GIÁ</span>
+                    <span>
+                      {communityStatus !== 'OK'
+                        ? 'TẠM CHƯA TẢI ĐƯỢC ĐÁNH GIÁ'
+                        : movie.reviewsCount === 0
+                          ? 'CHƯA CÓ ĐÁNH GIÁ CÔNG KHAI'
+                          : `${movie.cineScore.toFixed(1)} / 5  ·  ${movie.reviewsCount} ĐÁNH GIÁ`}
+                    </span>
                   </Link>
                 </div>
               </div>
@@ -228,7 +239,6 @@ export const MovieHero: React.FC<MovieHeroProps> = ({ movie, onOpenTrailer }) =>
             <Link
               href={`/movies/${movie.slug}/trailers`}
               className={styles.mediaCard}
-              aria-label="Xem trailer và video"
               title="Xem Official Movie Trailers & Video Teasers"
               data-testid="hero-media-trailer-card"
             >
@@ -263,7 +273,6 @@ export const MovieHero: React.FC<MovieHeroProps> = ({ movie, onOpenTrailer }) =>
             <Link
               href={`/movies/${movie.slug}/gallery`}
               className={styles.mediaCard}
-              aria-label="Xem thư viện ảnh và hậu trường"
               title="Xem Thư viện ảnh & Hậu trường"
               data-testid="hero-media-gallery-card"
             >

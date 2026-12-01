@@ -43,7 +43,8 @@ test('Home links and submit actions navigate without Sakuga marks', async ({ pag
   await expect(submit).not.toHaveAttribute('data-sakuga-button');
   if (isMobile) await submit.tap();
   else await submit.click();
-  await expect(page).toHaveURL(url => url.pathname === '/search' && url.searchParams.get('q') === 'chuyến tàu');
+  await expect(page).toHaveURL(url => url.pathname === '/search' && !url.searchParams.has('q'));
+  await expect(page.getByText(/Chuyến tàu cuối hè/i).first()).toBeVisible();
 
   await page.goto('/');
   await expect(page.getByRole('region', { name: 'Hero Spotlight' }).getByRole('link', {

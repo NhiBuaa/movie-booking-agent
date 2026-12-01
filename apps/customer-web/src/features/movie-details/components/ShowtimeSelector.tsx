@@ -212,9 +212,35 @@ const ShowtimeSlotCard: React.FC<ShowtimeSlotCardProps> = ({
   cinema,
   movieId,
 }) => {
-  const bookingHref = `/booking/${encodeURIComponent(movieId)}/seats?time=${encodeURIComponent(
-    slot.time
-  )}&cinema=${encodeURIComponent(cinema.cinemaSlug)}`;
+  const isStopped =
+    slot.status === 'sold_out' ||
+    slot.salesState === 'CLOSED' ||
+    slot.salesState === 'CANCELLED' ||
+    slot.availabilityState === 'SALES_STOPPED' ||
+    slot.priceConfirmed === false;
+
+  const bookingHref = `/showtimes/${encodeURIComponent(slot.id)}/seats?movieId=${encodeURIComponent(
+    movieId,
+  )}&cinemaId=${encodeURIComponent(cinema.cinemaId)}`;
+
+  if (isStopped) {
+    return (
+      <span
+        aria-disabled="true"
+        className={styles.slotCard}
+        style={{ opacity: 0.48, cursor: 'not-allowed' }}
+        title={`Suất ${slot.time} không còn mở bán trực tuyến`}
+        data-testid={`slot-stopped-${slot.time}-${cinema.cinemaSlug}`}
+      >
+        <span className={styles.slotStatus}>
+          {slot.priceConfirmed === false ? 'Chưa công bố giá' : 'Ngừng bán'}
+        </span>
+        <span className={styles.slotTime}>{slot.time}</span>
+        <span className={styles.slotScreen}>{slot.screen}</span>
+        <span className={styles.slotPrice}>{slot.priceFormatted}</span>
+      </span>
+    );
+  }
 
   return (
     <Link

@@ -23,6 +23,10 @@ export interface ShowtimeSlot {
   priceFormatted: string;
   availableSeats: number;
   isHot?: boolean;
+  salesState?: string;
+  availabilityState?: string;
+  priceConfirmed?: boolean;
+  localDate?: string;
 }
 
 export interface ShowtimeFormatGroup {

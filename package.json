@@ -13,8 +13,10 @@
     "test:contracts": "npm test --workspace=@platform/contracts",
     "test:identity": "npm test --workspace=@platform/identity-service",
     "test:identity:unit": "npm run test:unit --workspace=@platform/identity-service",
-    "test:all": "npm run test:contracts && npm run test",
-    "typecheck": "npm run typecheck --workspace=@platform/contracts && npm run typecheck --workspace=@platform/identity-service && npm run typecheck --workspace=apps/customer-web",
-    "build": "npm run build --workspace=apps/customer-web"
+    "test:discovery:unit": "npm run test:unit --workspace=@platform/catalog-service && npm run test:unit --workspace=@platform/cinema-core && npm run test:unit --workspace=@platform/community-service",
+    "test:discovery:integration": "node scripts/test-discovery-integration.mjs",
+    "test:all": "npm run test:contracts && npm run test:discovery:unit && npm run test",
+    "typecheck": "npm run typecheck --workspace=@platform/contracts && npm run typecheck --workspace=@platform/identity-service && npm run typecheck --workspace=@platform/catalog-service && npm run typecheck --workspace=@platform/cinema-core && npm run typecheck --workspace=@platform/community-service && npm run typecheck --workspace=apps/customer-web",
+    "build": "npm run build --workspace=@platform/catalog-service && npm run build --workspace=@platform/cinema-core && npm run build --workspace=@platform/community-service && npm run build --workspace=apps/customer-web"
   }
 }

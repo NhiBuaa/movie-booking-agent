@@ -16,17 +16,22 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import type { MovieDetailData } from '../model/types.ts';
-import { S22B_PHOTO_GALLERY, type MoviePhotoItem } from '../model/media-fixtures.ts';
+import type { MoviePhotoItem } from '../model/media-fixtures.ts';
+import panelStyles from '../../discovery/styles/discovery-panels.module.css';
 import styles from '../styles/movie-gallery.module.css';
 
 interface MovieGalleryViewProps {
   movie: MovieDetailData;
+  photos?: MoviePhotoItem[];
 }
 
 type CategoryFilter = 'all' | 'stills' | 'bts' | 'posters';
 type ViewMode = 'mosaic' | 'grid';
 
-export const MovieGalleryView: React.FC<MovieGalleryViewProps> = ({ movie }) => {
+export const MovieGalleryView: React.FC<MovieGalleryViewProps> = ({
+  movie,
+  photos: S22B_PHOTO_GALLERY = [],
+}) => {
   const [selectedCategory, setSelectedCategory] = useState<CategoryFilter>('all');
   const [viewMode, setViewMode] = useState<ViewMode>('mosaic');
   const [activeLightboxIndex, setActiveLightboxIndex] = useState<number | null>(null);
@@ -40,7 +45,7 @@ export const MovieGalleryView: React.FC<MovieGalleryViewProps> = ({ movie }) => 
   // 5 column groupings for mosaic
   const columns: MoviePhotoItem[][] = [[], [], [], [], []];
   filteredPhotos.forEach((photo, idx) => {
-    const colIdx = (photo.column ? photo.column - 1 : idx % 5);
+    const colIdx = Math.min(4, Math.max(0, photo.column ? photo.column - 1 : idx % 5));
     columns[colIdx].push(photo);
   });
 
@@ -208,7 +213,11 @@ export const MovieGalleryView: React.FC<MovieGalleryViewProps> = ({ movie }) => 
         </nav>
 
         {/* 05 / Photo mosaic — 5 columns 15 tiles (Figma Node 580:954) */}
-        {viewMode === 'mosaic' ? (
+        {filteredPhotos.length === 0 ? (
+          <div className={panelStyles.emptyPanelBoxTall}>
+            Hiện chưa có hình ảnh được duyệt cho mục này từ Catalog.
+          </div>
+        ) : viewMode === 'mosaic' ? (
           <div className={styles.mosaicGrid} role="region" aria-label="Tường ảnh mosaic 5 cột">
             {columns.map((colPhotos, colIdx) => (
               <div key={`col-${colIdx}`} className={styles.mosaicColumn}>

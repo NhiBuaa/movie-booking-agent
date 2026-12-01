@@ -341,6 +341,6 @@
 }
 
 .slotSeatsHot {
-  color: var(--color-rosso-corsa, #da291c);
+  color: #FF5A4E;
   font-weight: 500;
 }

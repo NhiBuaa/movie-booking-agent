@@ -2,37 +2,55 @@ import React from 'react';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { CinemaDetailView } from '@/features/cinemas/components/CinemaDetailView.tsx';
-import { CINEMA_DETAIL_FIXTURES, CINEMA_DIRECTORY_FIXTURES } from '@/features/cinemas/model/cinema-fixtures.ts';
+import { mapCinemaDetailToViewProps } from '@/features/discovery/model/owner-mappers.ts';
+import { DiscoveryStatusBanner } from '@/features/discovery/components/DiscoveryStatusBanner.tsx';
+import panelStyles from '@/features/discovery/styles/discovery-panels.module.css';
+import { loadCinemaDetailData } from '@/server/discovery-public.ts';
+
+export const dynamic = 'force-dynamic';
 
 interface CinemaDetailPageProps {
-  params: Promise<{
-    cinemaId: string;
-  }>;
+  params: Promise<{ cinemaId: string }>;
 }
 
-export async function generateMetadata({ params }: CinemaDetailPageProps): Promise<Metadata> {
+export async function generateMetadata({
+  params,
+}: CinemaDetailPageProps): Promise<Metadata> {
   const { cinemaId } = await params;
-  const cinema = CINEMA_DETAIL_FIXTURES[cinemaId] || CINEMA_DETAIL_FIXTURES['cgv-vincom-dong-khoi'];
-
-  if (!cinema) {
-    return {
-      title: 'Không tìm thấy rạp chiếu | CINORAGENT',
-    };
+  const data = await loadCinemaDetailData(cinemaId);
+  if (!data.cinema) {
+    return { title: 'Chi tiết cụm rạp | Cinora' };
   }
-
   return {
-    title: `${cinema.name} — Chi tiết rạp & Lịch chiếu | CINORAGENT`,
-    description: `Lịch chiếu phim hôm nay và tuần này tại ${cinema.name}. Trải nghiệm phòng chiếu IMAX, Dolby Atmos đỉnh cao.`,
+    title: `${data.cinema.name} | Hệ thống rạp Cinora`,
+    description: `Lịch chiếu và thông tin cụm rạp ${data.cinema.name} (${data.cinema.address}).`,
   };
 }
 
 export default async function CinemaDetailPage({ params }: CinemaDetailPageProps) {
   const { cinemaId } = await params;
-  const cinema = CINEMA_DETAIL_FIXTURES[cinemaId] || CINEMA_DETAIL_FIXTURES['cgv-vincom-dong-khoi'];
+  const data = await loadCinemaDetailData(cinemaId);
 
-  if (!cinema) {
+  if (data.coreStatus === 'NOT_FOUND') {
     notFound();
   }
 
-  return <CinemaDetailView cinema={cinema} />;
+  const cinema = mapCinemaDetailToViewProps(data);
+  if (!cinema) {
+    return (
+      <main className={panelStyles.pageContainer}>
+        <DiscoveryStatusBanner
+          issues={data.issues}
+          title="Không thể tải dữ liệu cụm rạp"
+        />
+      </main>
+    );
+  }
+
+  return (
+    <>
+      <DiscoveryStatusBanner issues={data.issues} />
+      <CinemaDetailView cinema={cinema} />
+    </>
+  );
 }

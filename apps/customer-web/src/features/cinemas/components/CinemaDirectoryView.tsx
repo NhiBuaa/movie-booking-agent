@@ -77,7 +77,7 @@ export const CinemaDirectoryView: React.FC<CinemaDirectoryViewProps> = ({ initia
         {/* 04. Filters & View toggles */}
         <div className={styles.filterRow}>
           <div className={styles.filterPillsGroup}>
-            <button type="button" className={styles.regionSelectBtn} aria-label="Chọn khu vực">
+            <button type="button" className={styles.regionSelectBtn} title="Chọn khu vực">
               <MapPin size={14} color="#da291c" aria-hidden="true" />
               <span>Khu vực: TP. Hồ Chí Minh</span>
               <ChevronDown size={14} aria-hidden="true" />
@@ -192,7 +192,7 @@ export const CinemaDirectoryView: React.FC<CinemaDirectoryViewProps> = ({ initia
             Dữ liệu vị trí và khoảng cách được tính toán dựa trên định vị trình duyệt của bạn.
           </p>
           <p className={styles.transitionNote}>
-            Minh họa định hướng thị giác · Chuẩn Wireframe Monochrome Light Mode · Chuyển tiếp tương tác sang S18
+            Lịch chiếu và tình trạng ghế được đối chiếu trực tiếp từ hệ thống rạp tại thời điểm chọn.
           </p>
         </div>
       </div>

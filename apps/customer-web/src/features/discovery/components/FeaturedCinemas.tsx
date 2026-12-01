@@ -14,7 +14,7 @@ export const FeaturedCinemas: React.FC<FeaturedCinemasProps> = ({ cinemas }) => 
       <div className={styles.sectionHeader} data-discovery-reveal>
         <h2 className={styles.heading}>CỤM RẠP NỔI BẬT & CÔNG NGHỆ PHÒNG CHIẾU</h2>
         <Link href="/cinemas" className={styles.allLink}>
-          <span>TẤT CẢ 18 CỤM RẠP</span>
+          <span>TẤT CẢ {cinemas.length} CỤM RẠP</span>
           <ArrowRight size={14} aria-hidden="true" />
         </Link>
       </div>

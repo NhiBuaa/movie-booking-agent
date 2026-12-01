@@ -189,7 +189,7 @@ sự hiện diện của màn hình/scaffold để khẳng định giao dịch, 
   Đã chọn **thứ hạng A**: tìm kiếm ưu tiên truy vấn, tên phim/alias khớp chính xác đứng trước;
   sở thích chỉ sắp xếp các kết quả phù hợp tương đương, trang khám phá có thể cá nhân hóa mạnh hơn.
   Giữ đúng bộ lọc theo [BR-42](docs/03-product/use-cases.md#4-quy-tắc-đã-thống-nhất).
-  Cách xác định/hết hạn phiên khách, retention và xử lý tín hiệu cũ khi đặt lại/bật lại giữ tại OPEN-11.
+  Hạn phiên khách, vòng đời hồ sơ tài khoản và cách xử lý tín hiệu cũ khi bật lại/đặt lại theo [Clarifications của D-01](docs/05-specs/009-movie-cinema-showtime-discovery/spec.md#clarifications), gồm cập nhật ngày 2026-12-01. OPEN-11 giữ cách nhận diện phiên và các phần thực thi, kiểm chứng còn mở.
   Công thức/trọng số/ngưỡng xếp hạng, hợp đồng tracking và tiêu chí chất lượng cần đặc tả/kiểm chứng
   trước triển khai. Các quyết định mục tiêu này chưa cho phép triển khai thu thập dữ liệu.
   [Nghiên cứu kiến trúc search](docs/99-notes/movie-search-architecture-research.md) so PostgreSQL hybrid,

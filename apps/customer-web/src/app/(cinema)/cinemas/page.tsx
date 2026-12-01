@@ -1,13 +1,25 @@
 import React from 'react';
 import type { Metadata } from 'next';
 import { CinemaDirectoryView } from '@/features/cinemas/components/CinemaDirectoryView.tsx';
-import { CINEMA_DIRECTORY_FIXTURES } from '@/features/cinemas/model/cinema-fixtures.ts';
+import { mapCinemaDirectoryToViewProps } from '@/features/discovery/model/owner-mappers.ts';
+import { DiscoveryStatusBanner } from '@/features/discovery/components/DiscoveryStatusBanner.tsx';
+import { loadCinemaDirectoryData } from '@/server/discovery-public.ts';
+
+export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Danh bạ cụm rạp | CINORAGENT',
-  description: 'Khám phá không gian rạp chiếu phim đỉnh cao tại Hà Nội, TP. Hồ Chí Minh và toàn quốc với công nghệ IMAX, Dolby Atmos.',
+  title: 'Hệ thống cụm rạp Cinora | Khám phá rạp chiếu',
+  description: 'Danh sách cụm rạp chiếu phim và định dạng phòng chiếu trực tuyến.',
 };
 
-export default function CinemasPage() {
-  return <CinemaDirectoryView initialCinemas={CINEMA_DIRECTORY_FIXTURES} />;
+export default async function CinemasDirectoryPage() {
+  const data = await loadCinemaDirectoryData();
+  const initialCinemas = mapCinemaDirectoryToViewProps(data);
+
+  return (
+    <>
+      <DiscoveryStatusBanner issues={data.issues} />
+      <CinemaDirectoryView initialCinemas={initialCinemas} />
+    </>
+  );
 }

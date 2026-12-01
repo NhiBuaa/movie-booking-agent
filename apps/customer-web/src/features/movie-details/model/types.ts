@@ -12,11 +12,14 @@ export interface MovieCastMember {
 export interface ShowtimeSlot {
   id: string;
   time: string; // e.g. "18:15", "19:30", "20:45", "21:30"
-  format: '2D' | 'IMAX';
+  format: string;
   screen: string;
   price: number;
   priceFormatted: string;
   status: 'available' | 'almost_full' | 'sold_out';
+  salesState?: string;
+  availabilityState?: string;
+  priceConfirmed?: boolean;
 }
 
 export interface CinemaShowtimeGroup {
@@ -43,6 +46,8 @@ export interface MovieReviewItem {
   date: string;
   comment: string;
   likes: number;
+  hasSpoiler?: boolean;
+  spoilerLabel?: string;
 }
 
 export interface RelatedMovieCard {

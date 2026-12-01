@@ -95,6 +95,12 @@ services:
       INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:-}
       CINEMA_CORE_WEBHOOK_SECRET: ${CINEMA_CORE_WEBHOOK_SECRET:?Set CINEMA_CORE_WEBHOOK_SECRET in .env.prod}
       CINEMA_CORE_TICKET_SECRET: ${CINEMA_CORE_TICKET_SECRET:?Set CINEMA_CORE_TICKET_SECRET in .env.prod}
+      CATALOG_SERVICE_URL: ${CATALOG_SERVICE_URL:-http://catalog-service:4021}
+      CINEMA_CORE_URL: ${CINEMA_CORE_URL:-http://cinema-core:4022}
+      COMMUNITY_SERVICE_URL: ${COMMUNITY_SERVICE_URL:-http://community-service:4023}
+      DISCOVERY_STRICT_OWNERS: ${DISCOVERY_STRICT_OWNERS:-true}
+      DISCOVERY_LEASE_SIGNING_SECRET: ${DISCOVERY_LEASE_SIGNING_SECRET:-}
+      DIAGNOSTIC_EXPORT_TOKEN: ${DIAGNOSTIC_EXPORT_TOKEN:-}
     networks:
       - internal
     depends_on:
@@ -119,6 +125,226 @@ services:
       customer-web:
         condition: service_healthy
 
+  d01-postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    command:
+      - "postgres"
+      - "-c"
+      - "wal_level=logical"
+      - "-c"
+      - "max_wal_senders=6"
+      - "-c"
+      - "max_replication_slots=6"
+    environment:
+      POSTGRES_USER: ${D01_POSTGRES_ADMIN_USER:-d01_admin}
+      POSTGRES_PASSWORD: ${D01_POSTGRES_ADMIN_PASSWORD:-}
+      POSTGRES_DB: postgres
+    volumes:
+      - ./infra/d01/postgres/init:/docker-entrypoint-initdb.d:ro
+      - prd_d01_pg_data:/var/lib/postgresql/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${D01_POSTGRES_ADMIN_USER:-d01_admin} -d postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  d01-fence-postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${D01_FENCE_ADMIN_USER:-fence_admin}
+      POSTGRES_PASSWORD: ${D01_FENCE_ADMIN_PASSWORD:-}
+      POSTGRES_DB: postgres
+    volumes:
+      - ./infra/d01/fence-postgres/init:/docker-entrypoint-initdb.d:ro
+      - prd_d01_fence_data:/var/lib/postgresql/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${D01_FENCE_ADMIN_USER:-fence_admin} -d postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  d01-redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["sh", "-c", "redis-server --appendonly yes --requirepass \"$REDIS_PASSWORD\""]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env.prod}
+    volumes:
+      - prd_d01_redis_data:/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD", "sh", "-c", "redis-cli -a \"$REDIS_PASSWORD\" ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  typesense:
+    image: typesense/typesense:27.1
+    restart: unless-stopped
+    environment:
+      TYPESENSE_API_KEY: ${TYPESENSE_API_KEY:-}
+      TYPESENSE_DATA_DIR: /data
+      TYPESENSE_ENABLE_CORS: "false"
+    volumes:
+      - prd_d01_typesense_data:/data
+    networks:
+      - internal
+
+  d01-kafka:
+    image: apache/kafka:3.9.0
+    restart: unless-stopped
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: "broker,controller"
+      KAFKA_LISTENERS: "PLAINTEXT://:9092,CONTROLLER://:9093"
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://d01-kafka:9092"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT"
+      KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_INTER_BROKER_LISTENER_NAME: "PLAINTEXT"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@d01-kafka:9093"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+    volumes:
+      - prd_d01_kafka_data:/var/lib/kafka/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 15s
+      retries: 10
+
+  d01-kafka-init:
+    image: apache/kafka:3.9.0
+    depends_on:
+      d01-kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: d01-kafka:9092
+      KAFKA_TOPIC_PREFIX: ${D01_KAFKA_TOPIC_PREFIX:-prd}
+    volumes:
+      - ./infra/d01/kafka/create-topics.sh:/scripts/create-topics.sh:ro
+    entrypoint: ["/bin/sh", "/scripts/create-topics.sh"]
+    networks:
+      - internal
+    restart: "no"
+
+  d01-debezium:
+    image: quay.io/debezium/connect:3.0
+    restart: unless-stopped
+    depends_on:
+      d01-postgres:
+        condition: service_healthy
+      d01-kafka:
+        condition: service_healthy
+    environment:
+      BOOTSTRAP_SERVERS: d01-kafka:9092
+      GROUP_ID: ${D01_KAFKA_TOPIC_PREFIX:-prd}-debezium-connect
+      CONFIG_STORAGE_TOPIC: ${D01_KAFKA_TOPIC_PREFIX:-prd}.debezium.configs
+      OFFSET_STORAGE_TOPIC: ${D01_KAFKA_TOPIC_PREFIX:-prd}.debezium.offsets
+      STATUS_STORAGE_TOPIC: ${D01_KAFKA_TOPIC_PREFIX:-prd}.debezium.statuses
+      CONFIG_STORAGE_REPLICATION_FACTOR: "1"
+      OFFSET_STORAGE_REPLICATION_FACTOR: "1"
+      STATUS_STORAGE_REPLICATION_FACTOR: "1"
+    networks:
+      - internal
+
+  catalog-service:
+    build:
+      context: .
+      dockerfile: services/catalog-service/Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "4021"
+      HOST: "0.0.0.0"
+      CATALOG_DATABASE_URL: ${CATALOG_DATABASE_URL:-}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:-}
+    networks:
+      - internal
+    depends_on:
+      d01-postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4021/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+
+  cinema-core:
+    build:
+      context: .
+      dockerfile: services/cinema-core/Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "4022"
+      HOST: "0.0.0.0"
+      CINEMA_CORE_DATABASE_URL: ${CINEMA_CORE_DATABASE_URL:-}
+      RECOVERY_FENCE_DATABASE_URL: ${RECOVERY_FENCE_DATABASE_URL:-}
+      DISCOVERY_REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env.prod}@d01-redis:6379/0
+      DISCOVERY_REDIS_GUEST_PREFIX: ${D01_REDIS_GUEST_PREFIX:-prd:guest:}
+      DISCOVERY_REDIS_QUEUE_PREFIX: ${D01_REDIS_QUEUE_PREFIX:-prd:queue:}
+      TYPESENSE_URL: ${TYPESENSE_URL:-http://typesense:8108}
+      TYPESENSE_API_KEY: ${TYPESENSE_API_KEY:-}
+      TYPESENSE_COLLECTION_PREFIX: ${D01_TYPESENSE_COLLECTION_PREFIX:-prd}
+      KAFKA_BROKERS: ${KAFKA_BROKERS:-d01-kafka:9092}
+      KAFKA_TOPIC_PREFIX: ${D01_KAFKA_TOPIC_PREFIX:-prd}
+      CATALOG_SERVICE_URL: ${CATALOG_SERVICE_URL:-http://catalog-service:4021}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:-}
+      SEMANTIC_PROVIDER_MODE: ${SEMANTIC_PROVIDER_MODE:-disabled}
+    networks:
+      - internal
+    depends_on:
+      d01-postgres:
+        condition: service_healthy
+      d01-fence-postgres:
+        condition: service_healthy
+      d01-redis:
+        condition: service_healthy
+      catalog-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4022/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      start_period: 15s
+      retries: 5
+
+  community-service:
+    build:
+      context: .
+      dockerfile: services/community-service/Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "4023"
+      HOST: "0.0.0.0"
+      COMMUNITY_DATABASE_URL: ${COMMUNITY_DATABASE_URL:-}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:-}
+    networks:
+      - internal
+    depends_on:
+      d01-postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4023/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+
 networks:
   internal:
     driver: bridge
@@ -128,3 +354,8 @@ volumes:
   prd_redis_data:
   caddy_data:
   caddy_config:
+  prd_d01_pg_data:
+  prd_d01_fence_data:
+  prd_d01_redis_data:
+  prd_d01_typesense_data:
+  prd_d01_kafka_data:

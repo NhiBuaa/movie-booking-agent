@@ -2,6 +2,7 @@
 
 import React from 'react';
 import Link from 'next/link';
+import Image from 'next/image';
 import titleMotion from '@/components/motion/title-reveal.module.css';
 import type { MovieItem } from '../model/types.ts';
 import styles from '../styles/hero-banner.module.css';
@@ -16,11 +17,13 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ movie }) => {
 
   return (
     <section className={styles.heroSection} aria-label="Hero Spotlight" data-discovery-hero>
-      <img
+      <Image
         src={movie.backdropUrl || movie.posterUrl}
         alt=""
+        fill
+        priority
+        sizes="100vw"
         className={styles.backdrop}
-        fetchPriority="high"
       />
 
       <div className={styles.container}>
@@ -41,15 +44,12 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ movie }) => {
           <Link href={`/movies/${movie.slug}`} className={`${styles.cta} ${styles.btnPrimary}`}>
             Đặt vé ngay
           </Link>
-          <button
-            type="button"
+          <Link
+            href={`/movies/${movie.slug}/trailers`}
             className={`${styles.cta} ${styles.btnSecondary}`}
-            onClick={() => {
-              alert(`Mở video trailer của phim: ${movie.title}`);
-            }}
           >
             Xem trailer
-          </button>
+          </Link>
         </div>
       </div>
     </section>

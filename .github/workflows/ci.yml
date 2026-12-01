@@ -84,6 +84,7 @@ jobs:
       - name: Validate dev and prod Docker Compose configs
         run: |
           docker compose -f docker-compose.dev.yml config --quiet
+          docker compose -f docker-compose.dev.yml --profile d01 config --quiet
           POSTGRES_PASSWORD="ci_dummy_pg_password_32_characters" \
           REDIS_PASSWORD="ci_dummy_redis_password_32_characters" \
           IDENTITY_BASE_URL="https://example.invalid" \
@@ -96,7 +97,7 @@ jobs:
           docker compose -f docker-compose.prod.yml config --quiet
 
       - name: Build dev Docker images
-        run: docker compose -f docker-compose.dev.yml build
+        run: docker compose -f docker-compose.dev.yml --profile d01 build
 
       - name: Set up Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -109,6 +110,9 @@ jobs:
 
       - name: Run identity integration tests (Testcontainers)
         run: npm run test:identity
+
+      - name: Run discovery integration tests (Testcontainers)
+        run: npm run test:discovery:integration
 
   documentation:
     name: Documentation integrity

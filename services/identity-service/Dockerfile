@@ -13,6 +13,9 @@ COPY --chown=node:node packages/design-tokens/package.json ./packages/design-tok
 COPY --chown=node:node packages/shared-logic/package.json ./packages/shared-logic/package.json
 COPY --chown=node:node packages/ui/package.json ./packages/ui/package.json
 COPY --chown=node:node services/identity-service/package.json ./services/identity-service/package.json
+COPY --chown=node:node services/catalog-service/package.json ./services/catalog-service/package.json
+COPY --chown=node:node services/cinema-core/package.json ./services/cinema-core/package.json
+COPY --chown=node:node services/community-service/package.json ./services/community-service/package.json
 RUN npm ci --ignore-scripts
 
 FROM base AS prd-deps
@@ -24,6 +27,9 @@ COPY --chown=node:node packages/design-tokens/package.json ./packages/design-tok
 COPY --chown=node:node packages/shared-logic/package.json ./packages/shared-logic/package.json
 COPY --chown=node:node packages/ui/package.json ./packages/ui/package.json
 COPY --chown=node:node services/identity-service/package.json ./services/identity-service/package.json
+COPY --chown=node:node services/catalog-service/package.json ./services/catalog-service/package.json
+COPY --chown=node:node services/cinema-core/package.json ./services/cinema-core/package.json
+COPY --chown=node:node services/community-service/package.json ./services/community-service/package.json
 RUN npm ci --omit=dev --workspace=@platform/identity-service --workspace=@platform/contracts --include-workspace-root --ignore-scripts
 
 FROM deps AS dev

@@ -33,7 +33,7 @@ Timeout tra cứu mã thao tác cũ, không mặc định tạo lệnh mới. To
   Không bắt đăng nhập hoặc hỏi sở thích lúc bắt đầu; người mới khám phá ngay theo danh mục/ngữ cảnh.
 - **Khi LLM/embedding gián đoạn:** giữ tìm kiếm từ khóa/bộ lọc/danh mục và dữ liệu hợp lệ có sẵn;
   tìm kiếm trực tiếp không phụ thuộc hội thoại Agent theo
-  [ADR-0035](../06-decisions/0035-search-module-in-cinema-core.md). Cách suy giảm khi chính index lỗi cần đặc tả riêng.
+  [ADR-0035](../06-decisions/0035-search-module-in-cinema-core.md). Khi chỉ mục lỗi mà nguồn phim, rạp và lịch còn hoạt động, giữ duyệt, chi tiết, lịch, tìm theo tên/alias và bộ lọc. Tạm dừng tìm theo nội dung, sửa lỗi gõ và xếp hạng cá nhân hóa ở nhánh dự phòng. Dữ liệu công bố, trạng thái và điều kiện suất luôn theo nguồn có thẩm quyền, kể cả khi chỉ mục đang hoạt động nhưng chậm đồng bộ.
 - **Thứ hạng đã chốt:** BR-42 ưu tiên truy vấn, tên phim/alias khớp chính xác đứng trước;
   hồ sơ sở thích chỉ điều chỉnh giữa các kết quả có độ phù hợp tương đương. Trang khám phá có thể
   cá nhân hóa mạnh hơn, vẫn giữ đúng bộ lọc. Công thức/trọng số và ngưỡng tương đương cần đặc tả/đánh giá.
@@ -41,8 +41,8 @@ Timeout tra cứu mã thao tác cũ, không mặc định tạo lệnh mới. To
   tìm theo truy vấn/bộ lọc vẫn dùng được. Đặt lại không xóa đơn/vé; chưa thêm xem/xóa từng tương tác.
   BR-41: khi đăng nhập, không nhập hành vi phiên khách; giữ hồ sơ tài khoản hiện có và học tiếp từ
   tương tác sau đăng nhập khi cá nhân hóa được bật. Chấp nhận không chuyển tín hiệu khách vào hồ sơ lâu dài.
-  Retention, thời hạn phiên khách và xử lý tín hiệu cũ khi đặt lại/bật lại còn OPEN-11;
-  đây chưa là đặc tả đầy đủ luồng nâng cấp hoặc bằng chứng tracking đã triển khai.
+  Mặc định tắt cho khách và tài khoản chưa chọn cài đặt. Khi bật lại, tài khoản dùng hồ sơ còn được giữ và khách chỉ dùng dữ liệu trong đúng phiên còn hạn. Đặt lại xóa dữ liệu đã học và chỉ học từ tín hiệu mới sau đó khi đang bật.
+- **Vòng đời và dữ liệu tìm theo nội dung:** [Clarifications 2026-11-30](../05-specs/009-movie-cinema-showtime-discovery/spec.md#clarifications) ghi thời hạn phiên khách, mức lưu tối đa 7 ngày cho tín hiệu gốc của tài khoản và giới hạn chỉ gửi nội dung phim công bố hoặc phần truy vấn mô tả tối thiểu đã lọc. Theo [Clarifications 2026-12-01](../05-specs/009-movie-cinema-showtime-discovery/spec.md#session-2026-12-01), hồ sơ sở thích tài khoản không tự hết hạn vì ít hoạt động. Khi phiên khách hết hạn, cá nhân hóa trở về Tắt và chỉ bắt đầu phiên mới rỗng khi khách chủ động bật. Tắt rồi bật lại trong cùng phiên còn hạn giữ mốc 24 giờ từ lần bật đầu tiên. Nhật ký chẩn đoán dùng trường kỹ thuật đã duyệt. OPEN-11 tiếp tục giữ phần thiết kế và kiểm chứng còn mở.
 
 ### A-01 — Đăng ký tài khoản
 

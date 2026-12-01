@@ -16,14 +16,19 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import type { MovieDetailData } from '../model/types.ts';
-import { S22A_VIDEO_PLAYLIST, type MovieVideoItem } from '../model/media-fixtures.ts';
+import type { MovieVideoItem } from '../model/media-fixtures.ts';
+import panelStyles from '../../discovery/styles/discovery-panels.module.css';
 import styles from '../styles/movie-trailers.module.css';
 
 interface MovieTrailersViewProps {
   movie: MovieDetailData;
+  videos?: MovieVideoItem[];
 }
 
-export const MovieTrailersView: React.FC<MovieTrailersViewProps> = ({ movie }) => {
+export const MovieTrailersView: React.FC<MovieTrailersViewProps> = ({
+  movie,
+  videos: S22A_VIDEO_PLAYLIST = [],
+}) => {
   const [selectedVideoIndex, setSelectedVideoIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [volume, setVolume] = useState(85);
@@ -33,16 +38,18 @@ export const MovieTrailersView: React.FC<MovieTrailersViewProps> = ({ movie }) =
   const [selectedResolution, setSelectedResolution] = useState('1080p Full HD');
   const [autoplay, setAutoplay] = useState(true);
 
-  const activeVideo: MovieVideoItem = S22A_VIDEO_PLAYLIST[selectedVideoIndex];
+  const activeVideo: MovieVideoItem | undefined =
+    S22A_VIDEO_PLAYLIST[selectedVideoIndex] ?? S22A_VIDEO_PLAYLIST[0];
+  const activeDuration = Math.max(1, activeVideo?.durationSeconds ?? 1);
   const scrubberRef = useRef<HTMLDivElement>(null);
 
   // Auto increment simulated playback if playing
   useEffect(() => {
     let interval: NodeJS.Timeout | null = null;
-    if (isPlaying) {
+    if (isPlaying && activeVideo) {
       interval = setInterval(() => {
         setCurrentTimeSec((prev) => {
-          if (prev >= activeVideo.durationSeconds) {
+          if (prev >= activeDuration) {
             setIsPlaying(false);
             return 0;
           }
@@ -53,7 +60,7 @@ export const MovieTrailersView: React.FC<MovieTrailersViewProps> = ({ movie }) =
     return () => {
       if (interval) clearInterval(interval);
     };
-  }, [isPlaying, activeVideo.durationSeconds]);
+  }, [isPlaying, activeVideo, activeDuration]);
 
   const formatTime = (secs: number) => {
     const m = Math.floor(secs / 60);
@@ -61,7 +68,7 @@ export const MovieTrailersView: React.FC<MovieTrailersViewProps> = ({ movie }) =
     return `${m < 10 ? '0' : ''}${m}:${s < 10 ? '0' : ''}${s}`;
   };
 
-  const playedPercent = Math.min(100, Math.max(0, (currentTimeSec / activeVideo.durationSeconds) * 100));
+  const playedPercent = Math.min(100, Math.max(0, (currentTimeSec / activeDuration) * 100));
 
   const handleSelectVideo = (index: number) => {
     setSelectedVideoIndex(index);
@@ -206,12 +213,32 @@ export const MovieTrailersView: React.FC<MovieTrailersViewProps> = ({ movie }) =
             data-testid="sidebar-to-gallery-link"
           >
             <ImageIcon size={14} aria-hidden="true" />
-            <span>XEM TOÀN BỘ 24 ẢNH HẬU TRƯỜNG →</span>
+            <span>XEM THƯ VIỆN ẢNH PHIM ({movie.galleryCount}) →</span>
           </Link>
         </aside>
 
         {/* Right Section: 04. Player + 05. Controls + 06. Synopsis */}
         <div className={styles.playerColumn}>
+          {!activeVideo ? (
+            <div className={panelStyles.panelCard}>
+              <p className={panelStyles.eyebrowDanger}>
+                Chưa có trailer được duyệt
+              </p>
+              <p className={panelStyles.bodyCopy}>
+                Phim {movie.title} hiện chưa có video trailer hoặc teaser công khai từ Catalog.
+              </p>
+              <div className={panelStyles.actionRow}>
+                <Link
+                  href={`/movies/${movie.slug}#showtimes`}
+                  className={styles.actionBookBtn}
+                >
+                  <span>XEM LỊCH CHIẾU &amp; ĐẶT VÉ</span>
+                  <ArrowRight size={14} aria-hidden="true" />
+                </Link>
+              </div>
+            </div>
+          ) : (
+            <>
           {/* 04 / Cinematic video player (Figma Node 577:908) */}
           <div className={styles.videoPlayerViewport}>
             <Image
@@ -384,6 +411,8 @@ export const MovieTrailersView: React.FC<MovieTrailersViewProps> = ({ movie }) =
               <ArrowRight size={14} aria-hidden="true" />
             </Link>
           </div>
+            </>
+          )}
         </div>
       </main>
     </div>

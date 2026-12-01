@@ -3,16 +3,36 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { Zap, ChevronDown, Check, ArrowRight } from 'lucide-react';
-import { QUICK_BOOKING_OPTIONS } from '../model/discovery-fixtures';
+import type { QuickBookingDynamicOptions } from '../model/owner-mappers';
+import panelStyles from '../styles/discovery-panels.module.css';
 import styles from '../styles/quick-booking.module.css';
 
-export const QuickBookingBar: React.FC = () => {
+interface QuickBookingBarProps {
+  options?: QuickBookingDynamicOptions;
+}
+
+const EMPTY_OPTIONS: QuickBookingDynamicOptions = {
+  cinemas: [],
+  movies: [],
+  dates: [],
+  showtimes: [],
+};
+
+export const QuickBookingBar: React.FC<QuickBookingBarProps> = ({
+  options: QUICK_BOOKING_OPTIONS = EMPTY_OPTIONS,
+}) => {
   const router = useRouter();
 
+  const [selectedCinemaId, setSelectedCinemaId] = useState<string>('');
   const [selectedCinema, setSelectedCinema] = useState<string>('');
+  const [selectedMovieId, setSelectedMovieId] = useState<string>('');
   const [selectedMovie, setSelectedMovie] = useState<string>('');
+  const [selectedDateId, setSelectedDateId] = useState<string>('');
   const [selectedDate, setSelectedDate] = useState<string>('');
+  const [selectedShowtimeId, setSelectedShowtimeId] = useState<string>('');
   const [selectedShowtime, setSelectedShowtime] = useState<string>('');
+  const [bookingError, setBookingError] = useState<string | null>(null);
+  const [verifying, setVerifying] = useState(false);
 
   const [openDropdown, setOpenDropdown] = useState<'cinema' | 'movie' | 'date' | 'showtime' | null>(null);
 
@@ -29,14 +49,52 @@ export const QuickBookingBar: React.FC = () => {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  const filteredShowtimes = QUICK_BOOKING_OPTIONS.showtimes.filter((st) => {
+    if (selectedCinemaId && st.cinemaId !== selectedCinemaId) return false;
+    if (selectedMovieId && st.movieId !== selectedMovieId) return false;
+    if (selectedDateId && st.date !== selectedDateId) return false;
+    return true;
+  });
+
   const isMovieEnabled = Boolean(selectedCinema);
   const isDateEnabled = Boolean(selectedCinema && selectedMovie);
   const isShowtimeEnabled = Boolean(selectedCinema && selectedMovie && selectedDate);
-  const isReadyToBook = Boolean(selectedCinema && selectedMovie && selectedDate && selectedShowtime);
+  const isReadyToBook = Boolean(
+    selectedCinemaId && selectedMovieId && selectedDateId && selectedShowtimeId,
+  );
 
-  const handleBookNow = () => {
-    if (isReadyToBook) {
-      router.push(`/showtimes/st-3/seats?cinema=${encodeURIComponent(selectedCinema)}&movie=${encodeURIComponent(selectedMovie)}`);
+  const handleBookNow = async () => {
+    if (!isReadyToBook || verifying) return;
+    setVerifying(true);
+    setBookingError(null);
+    try {
+      const res = await fetch('/api/discovery/selection', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          movieId: selectedMovieId,
+          cinemaId: selectedCinemaId,
+          showtimeId: selectedShowtimeId,
+        }),
+      });
+      const json = (await res.json().catch(() => null)) as {
+        success?: boolean;
+        data?: { eligibleForBooking?: boolean; nextStep?: { seatRoute?: string; message?: string } };
+        error?: { message?: string };
+      } | null;
+      if (!res.ok || !json?.success || !json.data?.eligibleForBooking) {
+        setBookingError(
+          json?.error?.message ?? 'Suất chiếu không còn đủ điều kiện đặt vé.',
+        );
+        return;
+      }
+      router.push(
+        `/showtimes/${encodeURIComponent(selectedShowtimeId)}/seats?movieId=${encodeURIComponent(selectedMovieId)}&cinemaId=${encodeURIComponent(selectedCinemaId)}`,
+      );
+    } catch {
+      setBookingError('Không thể xác minh suất chiếu. Vui lòng thử lại.');
+    } finally {
+      setVerifying(false);
     }
   };
 
@@ -78,8 +136,12 @@ export const QuickBookingBar: React.FC = () => {
                     type="button"
                     className={`${styles.optionItem} ${selectedCinema === c.name ? styles.optionSelected : ''}`}
                     onClick={() => {
+                      setSelectedCinemaId(c.id);
                       setSelectedCinema(c.name);
-                      setOpenDropdown('movie'); // auto open next
+                      setSelectedShowtimeId('');
+                      setSelectedShowtime('');
+                      setBookingError(null);
+                      setOpenDropdown('movie');
                     }}
                   >
                     <span>{c.name}</span>
@@ -123,8 +185,12 @@ export const QuickBookingBar: React.FC = () => {
                     type="button"
                     className={`${styles.optionItem} ${selectedMovie === m.name ? styles.optionSelected : ''}`}
                     onClick={() => {
+                      setSelectedMovieId(m.id);
                       setSelectedMovie(m.name);
-                      setOpenDropdown('date'); // auto open next
+                      setSelectedShowtimeId('');
+                      setSelectedShowtime('');
+                      setBookingError(null);
+                      setOpenDropdown('date');
                     }}
                   >
                     <span>{m.name}</span>
@@ -168,8 +234,12 @@ export const QuickBookingBar: React.FC = () => {
                     type="button"
                     className={`${styles.optionItem} ${selectedDate === d.label ? styles.optionSelected : ''}`}
                     onClick={() => {
+                      setSelectedDateId(d.id);
                       setSelectedDate(d.label);
-                      setOpenDropdown('showtime'); // auto open next
+                      setSelectedShowtimeId('');
+                      setSelectedShowtime('');
+                      setBookingError(null);
+                      setOpenDropdown('showtime');
                     }}
                   >
                     <span>{d.label}</span>
@@ -207,22 +277,30 @@ export const QuickBookingBar: React.FC = () => {
               <div className={styles.popover} role="listbox">
                 <div className={styles.popoverHeading}>SUẤT CHIẾU</div>
                 <div className={styles.popoverDivider} />
-                {QUICK_BOOKING_OPTIONS.showtimes.map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    className={`${styles.optionItem} ${selectedShowtime === s.label ? styles.optionSelected : ''}`}
-                    onClick={() => {
-                      setSelectedShowtime(s.label);
-                      setOpenDropdown(null);
-                    }}
-                  >
-                    <span>{s.label}</span>
-                    {selectedShowtime === s.label && (
-                      <Check size={14} color="#da291c" strokeWidth={2.5} className={styles.checkIcon} aria-hidden="true" />
-                    )}
-                  </button>
-                ))}
+                {filteredShowtimes.length === 0 ? (
+                  <div className={panelStyles.inlineDropdownEmpty}>
+                    Chưa có suất chiếu mở đặt phù hợp cho lựa chọn này.
+                  </div>
+                ) : (
+                  filteredShowtimes.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      className={`${styles.optionItem} ${selectedShowtimeId === s.id ? styles.optionSelected : ''}`}
+                      onClick={() => {
+                        setSelectedShowtimeId(s.id);
+                        setSelectedShowtime(s.label);
+                        setBookingError(null);
+                        setOpenDropdown(null);
+                      }}
+                    >
+                      <span>{s.label}</span>
+                      {selectedShowtimeId === s.id && (
+                        <Check size={14} color="#da291c" strokeWidth={2.5} className={styles.checkIcon} aria-hidden="true" />
+                      )}
+                    </button>
+                  ))
+                )}
               </div>
             )}
           </div>
@@ -230,15 +308,20 @@ export const QuickBookingBar: React.FC = () => {
           {/* Button Đặt ngay */}
           <button
             type="button"
-            disabled={!isReadyToBook}
+            disabled={!isReadyToBook || verifying}
             className={`${styles.bookNowBtn} ${isReadyToBook ? styles.bookNowReady : styles.bookNowDisabled}`}
             onClick={handleBookNow}
           >
-            <span>Đặt ngay</span>
+            <span>{verifying ? 'Đang kiểm tra...' : 'Đặt ngay'}</span>
             {isReadyToBook && <ArrowRight size={16} className={styles.btnArrow} aria-hidden="true" />}
           </button>
         </div>
       </div>
+      {bookingError && (
+        <p role="alert" className={panelStyles.inlineAlert}>
+          {bookingError}
+        </p>
+      )}
     </section>
   );
 };

@@ -160,21 +160,54 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
                     </div>
 
                     <div className={styles.slotsRow}>
-                      {group.slots.map((slot) => (
-                        <Link
-                          key={slot.id}
-                          href={`/booking/${movie.slug}/seats?showtimeId=${slot.id}&cinemaId=${cinema.id}&time=${slot.time}`}
-                          className={`${styles.slotCard} ${slot.isHot ? styles.slotCardHot : ''}`}
-                          title={`Đặt vé suất ${slot.time}`}
-                        >
-                          <div className={styles.slotTimePrice}>
-                            {slot.time} · {slot.priceFormatted}
-                          </div>
-                          <div className={`${styles.slotSeats} ${slot.isHot ? styles.slotSeatsHot : ''}`}>
-                            Còn {slot.availableSeats} ghế trống
-                          </div>
-                        </Link>
-                      ))}
+                      {group.slots
+                        .filter((slot) => !slot.localDate || slot.localDate === activeDateId)
+                        .map((slot) => {
+                          const isStopped =
+                            slot.salesState === 'CLOSED' ||
+                            slot.salesState === 'CANCELLED' ||
+                            slot.availabilityState === 'SALES_STOPPED' ||
+                            slot.availableSeats <= 0 ||
+                            slot.priceConfirmed === false;
+
+                          if (isStopped) {
+                            return (
+                              <span
+                                key={slot.id}
+                                aria-disabled="true"
+                                className={styles.slotCard}
+                                style={{ opacity: 0.48, cursor: 'not-allowed' }}
+                              >
+                                <div className={styles.slotTimePrice}>
+                                  {slot.time} · {slot.priceFormatted}
+                                </div>
+                                <div className={styles.slotSeats}>
+                                  {slot.priceConfirmed === false
+                                    ? 'Chưa công bố giá vé'
+                                    : slot.availableSeats <= 0
+                                      ? 'Hết vé'
+                                      : 'Ngừng nhận đặt'}
+                                </div>
+                              </span>
+                            );
+                          }
+
+                          return (
+                            <Link
+                              key={slot.id}
+                              href={`/booking/${movie.slug}/seats?showtimeId=${encodeURIComponent(slot.id)}&cinemaId=${encodeURIComponent(cinema.id)}&time=${encodeURIComponent(slot.time)}`}
+                              className={`${styles.slotCard} ${slot.isHot ? styles.slotCardHot : ''}`}
+                              title={`Đặt vé suất ${slot.time}`}
+                            >
+                              <div className={styles.slotTimePrice}>
+                                {slot.time} · {slot.priceFormatted}
+                              </div>
+                              <div className={`${styles.slotSeats} ${slot.isHot ? styles.slotSeatsHot : ''}`}>
+                                Còn {slot.availableSeats} ghế trống
+                              </div>
+                            </Link>
+                          );
+                        })}
                     </div>
                   </div>
                 ))}
