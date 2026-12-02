@@ -13,6 +13,7 @@
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
     "erasableSyntaxOnly": true,
+    "experimentalDecorators": true,
     "skipLibCheck": true,
     "paths": {
       "@platform/contracts": ["../../packages/contracts/src/index.ts"],

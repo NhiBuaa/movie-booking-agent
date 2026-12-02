@@ -3,6 +3,7 @@
 import React, { useState, useMemo } from 'react';
 import Link from 'next/link';
 import type { DaySchedule, ShowtimeSlot, CinemaShowtimeGroup } from '../model/types.ts';
+import { recordShowtimeSelectionHandoff } from '../../booking/model/booking-session.ts';
 import styles from '../styles/showtime-selector.module.css';
 
 interface ShowtimeSelectorProps {
@@ -219,6 +220,7 @@ const ShowtimeSlotCard: React.FC<ShowtimeSlotCardProps> = ({
   return (
     <Link
       href={bookingHref}
+      onClick={() => recordShowtimeSelectionHandoff(slot.id)}
       className={styles.slotCard}
       title={`Đặt vé suất ${slot.time} tại ${cinema.cinemaName} (${slot.screen})`}
       data-testid={`slot-${slot.time}-${cinema.cinemaSlug}`}

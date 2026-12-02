@@ -34,6 +34,7 @@ export default defineConfig({
     include: [
       'tests/**/*.test.tsx',
       'tests/auth-*.test.ts',
+      'tests/booking-core-bff.test.ts',
       'tests/session-cache-fence.test.ts',
       'tests/edge-ingress-ip-trust.test.ts',
       'tests/recovery-bff-security.test.ts',

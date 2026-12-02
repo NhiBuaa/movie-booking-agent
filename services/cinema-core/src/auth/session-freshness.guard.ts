@@ -3,6 +3,7 @@ import type pg from 'pg';
 import {
   evaluateCoreGuardPrecedence,
   InternalCoreSessionAssertionClaimsSchema,
+  isCoreWriteAction,
   type CoreTransactionAction,
   type CoreWriteAction,
   type InternalCoreSessionAssertionClaims,
@@ -135,6 +136,22 @@ export class SessionFreshnessGuard {
   private readonly authorizeClient: IdentityAuthorizeActionClient;
   private readonly isStartupSynced: () => boolean;
 
+  get coreConfig(): CinemaCoreConfig {
+    return this.config;
+  }
+
+  verifyAssertionJwt(
+    jwt: string | null | undefined,
+    nowUtcSeconds?: number
+  ): { valid: true; claims: InternalCoreSessionAssertionClaims } | { valid: false } {
+    return verifyCoreAssertionJwtLocal({
+      jwt,
+      signingSecret: this.config.coreAssertionSigningSecret,
+      expectedIssuer: this.config.coreAssertionIssuer,
+      nowUtcSeconds,
+    });
+  }
+
   constructor(options: {
     pool: pg.Pool;
     config: CinemaCoreConfig;
@@ -204,9 +221,7 @@ export class SessionFreshnessGuard {
     if (
       !localRevoked &&
       localFreshnessHealthy &&
-      (params.action === 'CREATE_HOLD' ||
-        params.action === 'CREATE_ORDER' ||
-        params.action === 'CREATE_PAYMENT_INTENT')
+      isCoreWriteAction(params.action)
     ) {
       identityAuthorizeCall = await this.authorizeClient.authorizeAction({
         sub: claims.sub,

@@ -1,6 +1,12 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
-import * as schema from './revocations.schema.ts';
+import * as revocationsSchema from './revocations.schema.ts';
+import * as bookingSchema from './booking.schema.ts';
+
+const schema = {
+  ...revocationsSchema,
+  ...bookingSchema,
+};
 
 export type CinemaCoreDb = ReturnType<typeof drizzle<typeof schema>>;
 

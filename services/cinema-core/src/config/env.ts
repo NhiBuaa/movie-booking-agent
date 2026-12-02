@@ -16,6 +16,10 @@ const CinemaCoreEnvSchema = z.object({
   CORE_WATERMARK_POLL_MS: z.coerce.number().int().min(1000).max(30000).default(10000),
   CORE_HEARTBEAT_STALE_SECONDS: z.coerce.number().int().min(5).max(60).default(15),
   CORE_AUTHORIZE_TIMEOUT_MS: z.coerce.number().int().min(100).max(5000).default(1500),
+  CORE_BOOKING_HTTP_HOST: z.string().min(1).default('127.0.0.1'),
+  CORE_BOOKING_HTTP_PORT: z.coerce.number().int().min(0).max(65535).default(4010),
+  CORE_BOOKING_PUBLIC_ENABLED: z.enum(['true', 'false']).default('false'),
+  CORE_ASSERTION_VERIFICATION_MODE: z.enum(['HS256_TEST_ONLY', 'JWKS']).default('HS256_TEST_ONLY'),
 });
 
 export interface CinemaCoreConfig {
@@ -34,6 +38,10 @@ export interface CinemaCoreConfig {
   watermarkPollMs: number;
   heartbeatStaleSeconds: number;
   authorizeTimeoutMs: number;
+  coreBookingHttpHost: string;
+  coreBookingHttpPort: number;
+  coreBookingPublicEnabled: boolean;
+  coreAssertionVerificationMode: 'HS256_TEST_ONLY' | 'JWKS';
 }
 
 export function loadCinemaCoreConfig(
@@ -56,5 +64,9 @@ export function loadCinemaCoreConfig(
     watermarkPollMs: parsed.CORE_WATERMARK_POLL_MS,
     heartbeatStaleSeconds: parsed.CORE_HEARTBEAT_STALE_SECONDS,
     authorizeTimeoutMs: parsed.CORE_AUTHORIZE_TIMEOUT_MS,
+    coreBookingHttpHost: parsed.CORE_BOOKING_HTTP_HOST,
+    coreBookingHttpPort: parsed.CORE_BOOKING_HTTP_PORT,
+    coreBookingPublicEnabled: parsed.CORE_BOOKING_PUBLIC_ENABLED === 'true',
+    coreAssertionVerificationMode: parsed.CORE_ASSERTION_VERIFICATION_MODE,
   };
 }

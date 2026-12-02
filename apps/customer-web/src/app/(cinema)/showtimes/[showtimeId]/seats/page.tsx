@@ -3,10 +3,13 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { normalizeSeatRouteQueryValue } from '@platform/contracts';
 import { SeatSelectionView } from '@/features/booking/components/SeatSelectionView';
+import { isBookingCoreFeatureEnabled } from '@/server/booking-core-client.ts';
+
+export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
   title: 'Chọn ghế theo suất chiếu | CINORAGENT',
-  description: 'Chọn ghế xem phim phòng chiếu IMAX Laser, giữ chỗ 10 phút trực tiếp từ Cinema Core API.',
+  description: 'Chọn ghế xem phim phòng chiếu IMAX Laser, giữ chỗ 300 giây trực tiếp từ Cinema Core API.',
 };
 
 interface ShowtimeSeatsPageProps {
@@ -29,6 +32,7 @@ export default async function ShowtimeSeatsPage({ params, searchParams }: Showti
     <SeatSelectionView
       initialMovieId={normalizeSeatRouteQueryValue('movie', sp.movie)}
       initialShowtimeId={showtimeId}
+      coreBookingEnabled={isBookingCoreFeatureEnabled()}
     />
   );
 }
