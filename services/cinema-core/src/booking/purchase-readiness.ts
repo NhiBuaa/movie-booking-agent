@@ -4,13 +4,37 @@ import {
   PurchaseReadinessResponseSchema,
   type BookingErrorCode,
   type BookingPurchaseBranch,
+  type OrderView,
   type PurchaseHandoffRef,
   type PurchaseReadinessResponse,
+  type ReleaseOrderResponse,
 } from '@platform/contracts';
-import type {
-  BookingPurchaseHandlerSeam,
-} from '../../tests/fixtures/booking-purchase-boundary.ts';
 import type { DbReader } from './source-repository.ts';
+
+export interface BookingPurchaseHandlerSeam {
+  checkPurchaseReadiness(input: {
+    subjectUserId: string;
+    orderId: string;
+    expectedRevision: number;
+    expectedPurchaseGeneration: number;
+    branch: BookingPurchaseBranch;
+  }): Promise<PurchaseReadinessResponse>;
+  reviseOrderAtBoundary(input: {
+    subjectUserId: string;
+    orderId: string;
+    baseRevision: number;
+    operationId: string;
+    confirmationId: string;
+    quoteId: string;
+  }): Promise<{ httpStatus: number; errorCode?: string; order?: OrderView }>;
+  releaseOrderAtBoundary(input: {
+    subjectUserId: string;
+    orderId: string;
+    baseRevision: number;
+    holdId: string;
+    operationId: string;
+  }): Promise<{ httpStatus: number; errorCode?: string; release?: ReleaseOrderResponse }>;
+}
 
 export interface PurchaseBoundaryInspection {
   orderExists: boolean;

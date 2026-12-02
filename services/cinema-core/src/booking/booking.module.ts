@@ -7,7 +7,7 @@ import {
   type NestFastifyApplication,
 } from '@nestjs/platform-fastify';
 import type pg from 'pg';
-import type Redis from 'ioredis';
+import type { Redis } from 'ioredis';
 import type { IdentityRevocationConsumer } from '../auth/identity-revocation.consumer.ts';
 import type { RevocationSyncWorker } from '../auth/revocation-sync-worker.ts';
 import type { SessionFreshnessGuard } from '../auth/session-freshness.guard.ts';

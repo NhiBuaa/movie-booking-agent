@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
 import type pg from 'pg';
-import type Redis from 'ioredis';
+import type { Redis } from 'ioredis';
 import { BookingSseEventSchema, type BookingSseEvent } from '@platform/contracts';
 
 export const BOOKING_SSE_CHANNEL_PREFIX = 'booking:showtime:events:';

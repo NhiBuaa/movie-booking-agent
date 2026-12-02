@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type pg from 'pg';
-import type Redis from 'ioredis';
+import type { Redis } from 'ioredis';
 
 /**
  * Advisory Redis NX fast-path seat locks around authoritative PostgreSQL transactions.

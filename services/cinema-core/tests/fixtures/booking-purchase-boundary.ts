@@ -6,33 +6,11 @@ import type {
   PurchaseReadinessResponse,
   ReleaseOrderResponse,
 } from '@platform/contracts';
+import type { BookingPurchaseHandlerSeam } from '../../src/booking/purchase-readiness.ts';
 import { createTestUuidV7, TEST_IDS } from './booking.ts';
 import { PendingTaskImplementationError } from './booking-ports.ts';
 
-export interface BookingPurchaseHandlerSeam {
-  checkPurchaseReadiness(input: {
-    subjectUserId: string;
-    orderId: string;
-    expectedRevision: number;
-    expectedPurchaseGeneration: number;
-    branch: BookingPurchaseBranch;
-  }): Promise<PurchaseReadinessResponse>;
-  reviseOrderAtBoundary(input: {
-    subjectUserId: string;
-    orderId: string;
-    baseRevision: number;
-    operationId: string;
-    confirmationId: string;
-    quoteId: string;
-  }): Promise<{ httpStatus: number; errorCode?: string; order?: OrderView }>;
-  releaseOrderAtBoundary(input: {
-    subjectUserId: string;
-    orderId: string;
-    baseRevision: number;
-    holdId: string;
-    operationId: string;
-  }): Promise<{ httpStatus: number; errorCode?: string; release?: ReleaseOrderResponse }>;
-}
+export type { BookingPurchaseHandlerSeam };
 
 export async function loadBookingPurchaseHandlerSeam(
   _pool: pg.Pool

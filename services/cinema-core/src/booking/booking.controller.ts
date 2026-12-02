@@ -10,7 +10,7 @@ import {
 } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type pg from 'pg';
-import type Redis from 'ioredis';
+import type { Redis } from 'ioredis';
 import type {
   BookingOperationType,
   CreateOrderCommand,
@@ -19,7 +19,6 @@ import type {
 } from '@platform/contracts';
 import type { SessionFreshnessGuard } from '../auth/session-freshness.guard.ts';
 import type { CinemaCoreConfig } from '../config/env.ts';
-import type { BookingRaceDriverPort } from '../../tests/fixtures/booking-ports.ts';
 import {
   buildBookingErrorResult,
   extractBearerToken,
@@ -125,7 +124,7 @@ export class BookingController {
       try {
         redisSub = this.deps.redis.duplicate();
         const channel = `${BOOKING_SSE_CHANNEL_PREFIX}${showtimeId}`;
-        redisSub.on('message', (_ch, payload) => {
+        redisSub.on('message', (_ch: string, payload: string) => {
           try {
             writeEvent(JSON.parse(payload));
           } catch {
@@ -310,12 +309,42 @@ export class BookingController {
   }
 }
 
+export interface BookingRaceDriverAdapter {
+  readOrder(input: { assertionJwt: string; orderId: string }): Promise<{ httpStatus: number; code?: string }>;
+  lookupOperation(input: {
+    assertionJwt: string;
+    operationType: BookingOperationType;
+    operationId: string;
+  }): Promise<{ httpStatus: number; code?: string }>;
+  createOrder(input: {
+    assertionJwt: string;
+    showtimeId: string;
+    seatIds: string[];
+    operationId: string;
+    confirmationId: string;
+  }): Promise<{ httpStatus: number; code?: string; orderId?: string; holdId?: string }>;
+  reviseOrder(input: {
+    assertionJwt: string;
+    orderId: string;
+    baseRevision: number;
+    operationId: string;
+    confirmationId: string;
+  }): Promise<{ httpStatus: number; code?: string }>;
+  releaseOrder(input: {
+    assertionJwt: string;
+    orderId: string;
+    baseRevision: number;
+    holdId: string;
+    operationId: string;
+  }): Promise<{ httpStatus: number; code?: string }>;
+}
+
 export function createRaceDriverAdapter(deps: {
   pool: pg.Pool;
   guard: SessionFreshnessGuard;
   redis?: Redis;
   ownerInstanceId?: string;
-}): BookingRaceDriverPort {
+}): BookingRaceDriverAdapter {
   const ownerInstanceId = deps.ownerInstanceId ?? 'race-driver-core';
   return {
     async readOrder(input) {
