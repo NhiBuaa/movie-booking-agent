@@ -1,0 +1,295 @@
+/* Ferrari Dark Cinema B-03 Combo Order Panel Styles */
+
+.panel {
+  background-color: var(--color-carbone-nero, #000000);
+  color: var(--color-bianco-ferrari, #ffffff);
+  border: 1px solid var(--color-grafite, #303030);
+  border-radius: var(--radius-sharp, 0px);
+  padding: clamp(16px, 3vw, 28px);
+  display: grid;
+  gap: 20px;
+  font-family: var(--font-family-base, sans-serif);
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  border-bottom: 1px solid var(--color-grafite, #303030);
+  padding-bottom: 16px;
+}
+
+.eyebrow {
+  font-size: var(--text-caption, 11px);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--color-argento-chiaro, #d2d2d2);
+  margin: 0 0 6px;
+}
+
+.title {
+  font-size: clamp(1.125rem, 2.2vw, 1.5rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin: 0;
+}
+
+.shiftBanner {
+  background-color: var(--color-notte-profonda, #181818);
+  border-left: 3px solid var(--color-rosso-corsa, #da291c);
+  border-top: 1px solid var(--color-grafite, #303030);
+  border-right: 1px solid var(--color-grafite, #303030);
+  border-bottom: 1px solid var(--color-grafite, #303030);
+  padding: 12px 14px;
+  font-size: var(--text-body-sm, 12px);
+  color: var(--color-argento-chiaro, #d2d2d2);
+}
+
+.alertBox {
+  border: 1px solid var(--color-rosso-corsa, #da291c);
+  background-color: #1f0908;
+  padding: 16px;
+  display: grid;
+  gap: 12px;
+  border-radius: var(--radius-sharp, 0px);
+}
+
+.alertBox:focus {
+  outline: 2px solid var(--color-bianco-ferrari, #ffffff);
+  outline-offset: 2px;
+}
+
+.alertHeading {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--color-bianco-ferrari, #ffffff);
+}
+
+.alertText {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--color-argento-chiaro, #d2d2d2);
+}
+
+.reasonList {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--color-bianco-ferrari, #ffffff);
+}
+
+.actionRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.offerGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+}
+
+.offerCard {
+  background-color: var(--color-notte-profonda, #181818);
+  border: 1px solid var(--color-grafite, #303030);
+  border-radius: var(--radius-sharp, 0px);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.offerTitle {
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--color-bianco-ferrari, #ffffff);
+}
+
+.componentList {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 13px;
+  color: var(--color-argento-chiaro, #d2d2d2);
+  display: grid;
+  gap: 4px;
+}
+
+.priceValue {
+  font-variant-numeric: tabular-nums;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--color-bianco-ferrari, #ffffff);
+  margin: 0;
+}
+
+.stepperRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--color-grafite, #303030);
+}
+
+.stepperControls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.qtyValue {
+  min-width: 36px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.primaryBtn,
+.secondaryBtn,
+.stepBtn {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: var(--radius-sharp, 0px);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform var(--transition-fast, 150ms ease-out),
+    background-color var(--transition-fast, 150ms ease-out),
+    border-color var(--transition-fast, 150ms ease-out);
+}
+
+.primaryBtn {
+  background-color: var(--color-rosso-corsa, #da291c);
+  border: 1px solid var(--color-rosso-corsa, #da291c);
+  color: var(--color-bianco-ferrari, #ffffff);
+}
+
+.primaryBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.secondaryBtn,
+.stepBtn {
+  background-color: var(--color-notte-profonda, #181818);
+  border: 1px solid var(--color-grafite, #303030);
+  color: var(--color-bianco-ferrari, #ffffff);
+}
+
+.secondaryBtn:disabled,
+.stepBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.primaryBtn:active:not(:disabled),
+.secondaryBtn:active:not(:disabled),
+.stepBtn:active:not(:disabled) {
+  transform: var(--active-press-scale, scale(0.98));
+}
+
+.primaryBtn:focus-visible,
+.secondaryBtn:focus-visible,
+.stepBtn:focus-visible {
+  outline: 2px solid var(--color-bianco-ferrari, #ffffff);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .primaryBtn:hover:not(:disabled) {
+    background-color: var(--color-rosso-scuro, #9d2211);
+    border-color: var(--color-rosso-scuro, #9d2211);
+  }
+  .secondaryBtn:hover:not(:disabled),
+  .stepBtn:hover:not(:disabled) {
+    border-color: var(--color-bianco-ferrari, #ffffff);
+  }
+}
+
+.quoteSection,
+.orderSection,
+.handoverSection {
+  border-top: 1px solid var(--color-grafite, #303030);
+  padding-top: 16px;
+  display: grid;
+  gap: 12px;
+}
+
+.summaryTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.summaryRow {
+  border-bottom: 1px solid var(--color-grafite, #303030);
+}
+
+.summaryRow td,
+.summaryRow th {
+  padding: 10px 6px;
+  text-align: left;
+}
+
+.summaryAmount {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.statusNotice {
+  font-size: 12px;
+  color: var(--color-argento-chiaro, #d2d2d2);
+  margin: 0;
+}
+
+.emptyNotice {
+  border: 1px solid var(--color-grafite, #303030);
+  background-color: var(--color-notte-profonda, #181818);
+  padding: 16px;
+  font-size: 13px;
+  color: var(--color-argento-chiaro, #d2d2d2);
+}
+
+@media (max-width: 380px) {
+  .offerGrid {
+    grid-template-columns: 1fr;
+  }
+  .actionRow {
+    flex-direction: column;
+  }
+  .primaryBtn,
+  .secondaryBtn {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .primaryBtn,
+  .secondaryBtn,
+  .stepBtn {
+    transition: none;
+  }
+  .primaryBtn:active:not(:disabled),
+  .secondaryBtn:active:not(:disabled),
+  .stepBtn:active:not(:disabled) {
+    transform: none;
+  }
+}

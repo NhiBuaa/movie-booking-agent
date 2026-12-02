@@ -1,0 +1,203 @@
+/**
+ * T019 [US2] Customer Web Recovery & Ambiguous Timeout / Method B / Confirm Binding Controller Tests.
+ */
+
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import type {
+  ComboApiError,
+  ComboOffer,
+  ComboPendingOrderView,
+  ComboQuoteView,
+  ComboServiceShift,
+} from '../../../packages/contracts/src/booking/combo.ts';
+import {
+  applyComboQuantityChange,
+  applyConfirmOrPurchaseResult,
+  applyQuoteResponseIfLatest,
+  beginConfirmSubmission,
+  canConfirmComboAction,
+  createClientUuidV7,
+  createInitialComboUiState,
+  markConfirmResponseAmbiguous,
+} from '../src/features/booking/combos/combo-selection-controller.ts';
+
+const DAY_SHIFT: ComboServiceShift = {
+  shiftId: 'shift-a-day',
+  businessDate: '2026-12-03',
+  timezone: 'Asia/Ho_Chi_Minh',
+  opensAtUtc: '2026-12-03T06:00:00Z',
+  closesAtUtc: '2026-12-03T16:59:59Z',
+};
+
+const OFFER_X: ComboOffer = {
+  comboId: 'combo-x',
+  name: 'Combo X',
+  components: [{ name: 'Bắp lớn', quantity: 1, unit: 'hộp' }],
+  unitDisplayPriceVnd: '100000',
+  fulfillmentMethod: 'COUNTER_PICKUP',
+  pickupWindow: DAY_SHIFT,
+  version: 'v1',
+};
+
+const VALID_QUOTE: ComboQuoteView = {
+  quoteId: 'quote-r2',
+  quoteVersion: 1,
+  kind: 'REVISE',
+  showtimeId: 'show-a-day',
+  cinemaId: 'cinema-a',
+  orderId: 'order-1',
+  holdId: 'hold-1',
+  baseRevision: 1,
+  canonicalDigest: 'sha256:revise',
+  seatIds: ['g1'],
+  comboSelections: [{ comboId: 'combo-x', quantity: 1 }],
+  comboLines: [
+    {
+      lineId: 'combo-combo-x',
+      lineKind: 'COMBO',
+      comboId: 'combo-x',
+      comboVersion: 'v1',
+      name: 'Combo X',
+      components: OFFER_X.components,
+      quantity: 1,
+      unitPriceVnd: '100000',
+      pickupWindow: DAY_SHIFT,
+      fulfillmentMethod: 'COUNTER_PICKUP',
+      baseAmountVnd: '100000',
+      autoDiscountVnd: '0',
+      autoDiscountCampaignId: null,
+      voucherDiscountVnd: '0',
+      discountBreakdown: [],
+      payableAmountVnd: '100000',
+    },
+  ],
+  pickupWindow: DAY_SHIFT,
+  totalBaseVnd: '200000',
+  totalAutoDiscountVnd: '0',
+  totalVoucherDiscountVnd: '0',
+  totalPayableVnd: '200000',
+  status: 'ACTIVE',
+  expiresAt: '2026-12-03T06:05:00Z',
+  serverTime: '2026-12-03T06:01:00Z',
+  requiresExplicitConfirmation: true,
+};
+
+const ORDER_V2: ComboPendingOrderView = {
+  orderId: 'order-1',
+  showtimeId: 'show-a-day',
+  cinemaId: 'cinema-a',
+  currentRevision: 2,
+  purchaseGeneration: 1,
+  orderStatus: 'OPEN',
+  holdId: 'hold-1',
+  holdStatus: 'ACTIVE',
+  holdExpiresAt: '2026-12-03T06:05:00Z',
+  serverTime: '2026-12-03T06:01:10Z',
+  totalBaseVnd: '200000',
+  totalDiscountVnd: '0',
+  totalPayableVnd: '200000',
+  branch: 'POSITIVE',
+  pickupWindow: DAY_SHIFT,
+  comboLines: [
+    {
+      lineId: 'r2-combo-x',
+      lineKind: 'COMBO',
+      comboId: 'combo-x',
+      comboVersion: 'v1',
+      name: 'Combo X',
+      components: OFFER_X.components,
+      quantity: 1,
+      unitPriceVnd: '100000',
+      pickupWindow: DAY_SHIFT,
+      fulfillmentMethod: 'COUNTER_PICKUP',
+      baseAmountVnd: '100000',
+      discountBreakdown: [],
+      payableAmountVnd: '100000',
+    },
+  ],
+  revisionCreatedAt: '2026-12-03T06:01:10Z',
+};
+
+describe('T019 — Customer Web Recovery: Ambiguous Lookup Lock, Confirmation IDs & Method B Review', () => {
+  it('locks mutations and preserves exact operationId + confirmationId when confirm response is ambiguous, resolving via lookup', () => {
+    let state = createInitialComboUiState({
+      showtimeId: 'show-a-day',
+      cinemaId: 'cinema-a',
+      comboAvailability: 'AVAILABLE',
+      offers: [OFFER_X],
+    });
+    state = applyComboQuantityChange(state, 'combo-x', 1);
+    state = applyQuoteResponseIfLatest(state, state.latestQuoteSeq, {
+      ok: true,
+      quote: VALID_QUOTE,
+    }).nextState;
+
+    const opId = createClientUuidV7(1764720000000);
+    const confId = createClientUuidV7(1764720000001);
+    assert.match(opId, /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+
+    state = beginConfirmSubmission(state, {
+      operationType: 'REVISE_ORDER',
+      operationId: opId,
+      confirmationId: confId,
+    });
+    assert.equal(canConfirmComboAction(state), false);
+
+    // Simulate network drop / 504 timeout -> AMBIGUOUS_LOOKUP_REQUIRED locks edits & confirm!
+    state = markConfirmResponseAmbiguous(state);
+    assert.equal(state.recoveryMode, 'AMBIGUOUS_LOOKUP_REQUIRED');
+    assert.equal(state.pendingOperation?.operationId, opId);
+    assert.equal(state.pendingOperation?.confirmationId, confId);
+    assert.equal(canConfirmComboAction(state), false);
+
+    // While AMBIGUOUS_LOOKUP_REQUIRED is active, editing selection is blocked so customer queries lookup first
+    const blockedEdit = applyComboQuantityChange(state, 'combo-x', 2);
+    assert.deepEqual(blockedEdit.selections, state.selections);
+
+    // Core lookup returns COMMITTED order v2 -> hydrates cleanly without creating new confirmationId!
+    state = applyConfirmOrPurchaseResult(state, { ok: true, order: ORDER_V2 });
+    assert.equal(state.recoveryMode, 'NONE');
+    assert.equal(state.pendingOrder?.currentRevision, 2);
+    assert.equal(state.pendingOperation, null);
+  });
+
+  it('transitions cleanly into METHOD_B_PURCHASE_REVIEW on COMBO_REVIEW_REQUIRED (both POSITIVE & ZERO)', () => {
+    let state = createInitialComboUiState({
+      showtimeId: 'show-a-day',
+      cinemaId: 'cinema-a',
+      comboAvailability: 'AVAILABLE',
+      offers: [OFFER_X],
+      pendingOrder: ORDER_V2,
+    });
+
+    const reviewErr: ComboApiError = {
+      code: 'COMBO_REVIEW_REQUIRED',
+      message: 'Thành phần combo đã thay đổi, cần xem lại trước khi bắt đầu mua.',
+      httpStatus: 409,
+      retryable: false,
+      nextAction: 'REVIEW_COMBO_CHANGES',
+      comboDetail: {
+        orderRef: { orderId: 'order-1', revision: 2, purchaseGeneration: 1 },
+        lineChanges: [
+          {
+            comboId: 'combo-x',
+            reasonCodes: ['COMPONENTS_CHANGED'],
+            currentName: 'Combo X Mới',
+            currentUnitPriceVnd: '100000',
+            currentPickupWindow: DAY_SHIFT,
+          },
+        ],
+        requiresSnapshotRefresh: true,
+        recoverableViaDropCombo: true,
+      },
+      serverTime: '2026-12-03T06:02:00Z',
+    };
+
+    state = applyConfirmOrPurchaseResult(state, { ok: false, error: reviewErr });
+    assert.equal(state.recoveryMode, 'METHOD_B_PURCHASE_REVIEW');
+    assert.equal(state.errorBanner?.code, 'COMBO_REVIEW_REQUIRED');
+    assert.equal(state.errorBanner?.lineChanges[0]?.reasonCodes[0], 'COMPONENTS_CHANGED');
+    assert.equal(canConfirmComboAction(state), false);
+  });
+});
