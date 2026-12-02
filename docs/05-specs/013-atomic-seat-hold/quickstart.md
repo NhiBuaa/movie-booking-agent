@@ -30,12 +30,50 @@ npm run test:e2e --workspace=apps/customer-web
 | V-04 · Suất và bàn giao | FR-03, FR-06–07, FR-10 · AC-06, AC-15, AC-21 · SC-02 | [Neo suất và vòng đời](data-model.md). Hai thứ tự CREATE và writer phim/giờ/phòng/sơ đồ, phiên bản cũ và suất đã có vé. Chờ hủy chặn theo BR-12; bác hủy trước/sau T−5, còn lý do dừng khác, hold còn/hết hạn. Q47 xử lý giao dịch đã bắt đầu hợp lệ; giữ đối soát khi hold hết hạn. Harness B-05/B-06 kiểm biên, không gọi cổng/phát vé thật. |
 | V-05 · Cạnh tranh quyền ghế | FR-04–06, FR-08 · AC-07–09, AC-10–11 · SC-01, SC-03 | [Ràng buộc](data-model.md#thực-thể-và-ràng-buộc). Một ghế trống, 20 tài khoản × 10 vòng. Hai tập [X,Y]/[Y,Z], 10 vòng. Hai lệnh khác ID cùng tài khoản qua hai suất, chủ đang có hold và hai tài khoản/tập rời đủ điều kiện B-01. Giữ các bất biến trong ma trận Redis bên dưới. Đối chiếu đủ quyền người thắng, 0 quyền kể cả ghế riêng của người thua, 0 hold/đơn mồ côi, outcome bền vững và hạn gốc. |
 | V-06 · Replay và chuyển kênh | FR-02, FR-04–06, FR-08–09 · AC-10–12, AC-19 · SC-01, SC-03 | [Vòng đời thao tác](data-model.md#vòng-đời-thao-tác). 10 vòng gửi lại cùng lệnh, 10 vòng mất phản hồi sau commit; tách hai nhóm. Thử đang xử lý, hai worker/lease hoặc fence cũ, khác nội dung/chủ/loại lệnh, dọn terminal cạnh tranh claim, sau T−5/hết quote, và từ chối X rồi ghế trống. Ý định mới chỉ nhận với xác nhận/mã mới đủ điều kiện. Kiểm riêng Web↔Mobile, Web↔Buaa, Mobile↔Buaa, cùng chủ và khác chủ, kênh đích không có mã. |
-| V-07 · Restart Core | FR-04, FR-06, FR-08–09 · AC-14 · SC-01, SC-03–04 | [NFR-DUR-01](../nfr/recovery-and-correctness.md). Ngắt tiến trình có kiểm soát trước commit, sau commit trước phản hồi, sau phản hồi. Giữ DB/phụ thuộc và dữ liệu nguyên vẹn. Đo từ ngắt đến bước giữ trực tiếp và tra cứu phục hồi ≤5 phút từng bài. Lưu mốc ghi bền/đã phản hồi, kiểm outcome/hold/đơn/ghế/hạn trước-sau. Không còn bản ghi dở hoặc thành công giả. |
-| V-08 · Release, convert và dọn cũ | FR-05–06, FR-10 · AC-13, AC-15, AC-20 · SC-02–03 | [Hiệu lực và dọn](data-model.md#hiệu-lực-và-dọn). Tại hạn quyền cũ không dùng được. B-08 giải phóng và lặp, B-06 chuyển sang TICKET ở harness. Cho CREATE thay hold hết hạn và chạy dọn trễ. Chứng minh dọn cũ không gỡ TICKET/kỳ giữ sau hoặc xóa outcome/hồ sơ đang đối soát. |
+| V-07 · Restart Core | FR-04, FR-06, FR-08–09 · AC-14 · SC-01, SC-03–04 | [NFR-DUR-01](../nfr/recovery-and-correctness.md). Giữ ba mốc ngắt trước commit, sau commit trước phản hồi và sau phản hồi. Đo từ ngắt đến bước giữ trực tiếp và tra cứu phục hồi ≤5 phút từng bài. Giữ DB/phụ thuộc và dữ liệu. Lưu mốc ghi bền/phản hồi, so outcome, hold, đơn, ghế và hạn. Bắt buộc chạy [biến thể qua hạn khi Core dừng](#v-07--hold-hết-hạn-trong-lúc-core-dừng). |
+| V-08 · Release, convert và dọn cũ | FR-05–06, FR-10 · AC-13, AC-15, AC-20 · SC-02–03 | [Hiệu lực và dọn](data-model.md#hiệu-lực-và-dọn). Tại hạn quyền cũ không dùng được. Giữ ca B-08 lặp, CREATE thay hold đã hết hạn và dọn trễ. Bắt buộc chạy riêng [release và convert trước hạn rồi giữ mới](#v-08--giữ-mới-sau-release-hoặc-convert). Dọn cũ bảo toàn TICKET, hold khác, outcome và hồ sơ đối soát. |
 | V-09 · Thu hồi trong lúc ghi | FR-02, FR-04, FR-08–09 · AC-16–17 · SC-06 | [Kiểm lại dưới khóa](data-model.md#thứ-tự-ghi-và-điều-kiện-sau-chờ). Đặt điểm dừng sau live checks và trong lúc chờ khóa dùng chung consumer/backfill. Chạy hai thứ tự thu hồi/ghi bền và hết hạn bằng chứng theo ma trận bên dưới. Giữ đối chứng thu hồi ngoài phạm vi, mất phản hồi, heartbeat stale/backfill/replica chậm. SES-03 lúc khỏe đo từ Identity ghi bền tới điểm Core chậm nhất ≤5 giây. SES-05/06 dùng handler thật, mốc thứ tự Core và bằng chứng rollback. |
 | V-10 · Tải hỗn hợp | FR-03–06, FR-08 · SC-01, SC-03, SC-05 | Dùng bài NFR-COR-01 tích hợp B-01. Quy mô, mẫu và điểm đo ở mục dưới. Tách đọc và CREATE, giữ bất biến trong mẫu và phân loại đúng từ chối nghiệp vụ. |
 | V-11 · CHK023 và trình bày | FR-01–02, FR-08–09 · AC-02, AC-10, AC-12, AC-18 · SC-02, SC-06 | [Biên Buaa](contracts/booking-seat-hold.md#quyền-và-ranh-giới-kênh). Kiểm xác nhận đúng/sai phiên bản, ghi trực tiếp bị chặn, timeout/checkpoint/kết quả sai chủ thể không báo thành công, chỉ kết quả đã commit đúng ngữ cảnh được hiển thị. Dùng dữ liệu giả có dấu nhận diện và xem quyền công cụ, traffic tiến trình Agent, model input, prompt, checkpoint và model logs để chứng minh credential/token/bí mật không đi qua biên cấm. Chiếu trạng thái đúng khi LLM lỗi còn Web/Mobile hoạt động theo NFR-REL-01. Kiểm hạn/lỗi/chờ bằng tên đọc được, bàn phím, VoiceOver/TalkBack theo NFR-ACC-01 và B-01. |
-| V-12 · Migration và audit | FR-02, FR-04, FR-08 · SC-01, SC-06 | [M1–M4](data-model.md#migration-và-quay-lui). Kiểm DB trống/0004, thứ tự runner, lỗi DDL giữa chừng, chạy lặp và đọc lại sau tắt ghi. So dữ liệu thu hồi và kết quả hold/đơn. Thử lỗi nguồn audit cần ghi bền và lỗi collector, bảo toàn thứ tự từ chối quyền theo B-01. Kiểm dừng ghi không mất khả năng đọc/đối soát, không đọc từ fixture thay dữ liệu Core. |
+| V-12 · Migration và audit | FR-02, FR-04, FR-08 · SC-01, SC-06 | [M1–M4](data-model.md#migration-và-quay-lui). Chạy [ma trận migration](#v-12--ma-trận-migration-core) qua entry point thống nhất ở SHA triển khai. So kết quả hold/đơn. Thử lỗi ghi bền audit tại nguồn và lỗi collector, giữ thứ tự từ chối quyền theo B-01. Khi tắt ghi mới vẫn đọc/đối soát được và dùng đúng dữ liệu Core. |
+
+## V-07 — Hold hết hạn trong lúc Core dừng
+
+Trong bộ recovery B-01 T050, chạy thêm một biến thể sau khi H1 và đơn chờ đã commit. Lưu `createdAt`, `expiresAt`, outcome, đơn và quyền từng ghế. Dùng H1 gần hạn tự nhiên 300 giây, dừng Core trước `expiresAt`, khởi động lại sau `expiresAt` và giữ PostgreSQL/phụ thuộc cùng dữ liệu. Chưa chạy cleanup H1 trước phép kiểm chính. Giữ đủ ba mốc restart chuẩn và đo bước giữ trực tiếp, lookup phục hồi trong ≤5 phút từ lúc ngắt.
+
+Tra theo danh tính đủ quyền. Outcome lịch sử của H1 vẫn nguyên. Trạng thái hiện hành là hết hạn và quyền ghế H1 không còn hiệu lực kể cả khi trạng thái lưu chưa dọn. Gửi lại đúng lệnh gốc giữ nguyên outcome, hạn, 0 hold/đơn mới. Sau đó gửi xác nhận và mã mới đủ điều kiện để Core xét theo trạng thái hiện hành. Kiểm DB và phản hồi cho 0 quyền sai, 0 bản ghi mồ côi và 0 tác dụng lặp. Giữ bằng chứng thời gian DB, mốc dừng/khởi động, lookup và CREATE hợp lệ.
+
+## V-08 — Giữ mới sau release hoặc convert
+
+Chạy hai biến thể trên suite chung B-01 với tài khoản U, H1 đã commit và thời gian còn lại đủ để H2 tạo trước hạn gốc H1. Trong mỗi ca, trước chuyển trạng thái, thử CREATE khác của U với tập ghế khác và đủ các điều kiện độc lập. Core chỉ từ chối do giới hạn một hold hiệu lực, với 0 hold/đơn/quyền mới. Sau chuyển trạng thái, tra active hold dưới đúng quyền của U. U xác nhận lại tập ghế khác với mã thao tác mới. H2 phải thành công trước hạn gốc H1 khi các điều kiện khác đều đạt. Sau đó chạy delayed cleanup H1 và đối chiếu DB.
+
+| Biến thể | Chuyển trạng thái trước hạn gốc H1 | Kết quả cần giữ sau H2 và cleanup |
+| --- | --- | --- |
+| V-08A · B-08 release | Gọi B-08 qua handler B-01 đã tích hợp. Kiểm H1 ra khỏi active hold ngay khi release ghi bền và lần lặp release không gỡ thêm quyền. | Một hold H2 hiệu lực cho U. Outcome và hạn gốc H1, outcome H2 và mọi quyền ghế hiện hành được bảo toàn. |
+| V-08B · B-06 convert | Harness hợp đồng B-06 có thẩm quyền chuyển H1 thành TICKET. Kiểm H1 ra khỏi active hold ngay khi convert ghi bền. Dùng đối chứng đủ điều kiện để chứng minh ghế đã có TICKET không thể giữ lại, tách khỏi việc U đang có H2. | Một hold H2 hiệu lực cho U. Cleanup giữ nguyên TICKET, quyền H2 và các outcome, hạn gốc H1. |
+
+B-01 T021 nhận vector và đối chứng ở tầng giao dịch. B-01 T045 chạy hai biến thể trên CREATE/B-08 đã ghép, dùng harness cho B-06 và giữ kết quả theo lớp. Cổng, callback và phát hành vé thật thuộc B-05/B-06.
+
+## V-12 — Ma trận migration Core
+
+Kiểm tại SHA tích hợp của owner B-01/Core trên PostgreSQL cô lập bằng manifest version/checksum, runner và artifact đóng gói thực. Lưu lịch sử/schema và số liệu đối chiếu discovery, revocation trước/sau. Với trường hợp nền chưa có một nhóm dữ liệu, xác nhận nhóm đó được tạo đúng từ migration có thẩm quyền. Mọi hàng đều phải kiểm 0 bản ghi migration trùng và 0 mất dữ liệu có trước.
+
+| Ca | Nền hoặc thao tác | Kỳ vọng |
+| --- | --- | --- |
+| M01 | DB trống | Một lịch sử duy nhất theo 0001 → 0002 → 0003 → 0004 → Booking. |
+| M02 | DB D-01 có 0001–0003 và `schema_migrations(id, applied_at)` | Xác minh dấu hiệu baseline, bảo toàn ID/timestamp gốc và dữ liệu discovery. Ghi checksum theo manifest đã xác minh rồi chỉ áp 0004 và các bước còn thiếu. |
+| M03 | DB có 0004 từ runner cũ, chưa có ledger tương ứng | Chứng minh đủ schema/cột/ràng buộc/chỉ mục và trạng thái revocation theo baseline owner. Tiếp nhận 0004 đúng một lần dưới khóa, giữ nguyên dữ liệu, áp các bước thiếu theo thứ tự. |
+| M04 | DB có cả hai nhóm, nếu owner xác nhận đó là trạng thái có thể vận hành | Xác minh riêng từng nhóm trước khi tiếp nhận. Chỉ áp phần còn thiếu. Nếu owner loại trừ trạng thái này, ghi căn cứ và kiểm từ chối nền hỗn hợp không được xác nhận. |
+| M05 | Ledger/schema/checksum lệch, ID trùng hoặc 0004 áp dở | Dừng trước DDL Booking và traffic. Ghi nguyên nhân truy vết được, giữ nguyên dữ liệu và lịch sử đã commit. |
+| M06 | Hai tiến trình migration cạnh tranh trên cùng DB | Một khóa chung và một connection giữ khóa. Bên đến sau đọc lại ledger dưới khóa, 0 DDL hoặc bản ghi lặp. |
+| M07 | Ngắt trước commit trong migration | DDL/DML có thể rollback và bản ghi ledger cùng hoàn nguyên cho bước lỗi, giữ nguyên bước đã commit. |
+| M08 | Chạy lại sau rollback hoặc mất phản hồi commit | Xác minh ledger/schema dưới khóa, chạy đúng phần còn thiếu. Nếu chưa xác định được trạng thái, dừng để phục hồi theo quy trình có quyền. |
+| M09 | Chạy lại sau thành công | No-op. Lịch sử, checksum và dữ liệu giữ nguyên. |
+| M10 | Build image production | Kiểm đủ SQL 0001–0004 và Booking ở đường manifest thực đọc, đúng checksum và thứ tự. |
+| M11 | Compose migration dev, prod và Core startup | Cả ba dùng cùng runner/ledger. Đối chiếu đường gọi trong image và hành vi với DB vừa nâng cấp. Core chỉ mở sau khi migration hoàn tất hoặc đã xác minh nền đúng. |
+| M12 | So dữ liệu trước/sau trên từng trạng thái có dữ liệu | Giữ discovery và trạng thái/sequence/phiên bị thu hồi của Identity tại Core. Xác minh kết quả đọc liên quan sau nâng cấp. |
+| M13 | Kiểm lịch sử và bất biến sau M01–M12 | Mỗi version ghi đúng một lần, checksum đúng, 0 mất dữ liệu có trước và giữ phân quyền DB từng service. |
+| M14 | Tách dữ liệu thử | Seed D-01 chỉ dùng trong DB thử có quyền riêng và tắt ở production. Fixture Web/D-01 không đi vào dữ liệu Booking thật. |
 
 ## V-02 và V-09 — Ma trận quyền CREATE
 
