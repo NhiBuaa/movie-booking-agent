@@ -2,7 +2,7 @@
 
 - **Nhánh** · `docs/apply-order-voucher`
 - **Ngày** · 2026-12-02
-- **Trạng thái** · Dự thảo Plan v0.1.0
+- **Trạng thái** · Dự thảo Plan v0.1.1
 - **Đầu vào** · [Spec B-04 v0.1.2](spec.md) tại `f8b96ec7e2ee9974ab69da84ee38c079e0cc7585`. Maintainer duyệt pass và cho phép Gate Plan trong hội thoại B-04. [CI của bản Spec đã duyệt](https://github.com/NhiBuaa/movie-booking-agent/actions/runs/46853995136)
 
 ## Tóm tắt
@@ -62,9 +62,9 @@ Thiết kế tuân biên service/database và transaction cục bộ ngắn. Kh�
 
 ## Trình tự triển khai và kiểm chứng dự kiến
 
-1. **Thống nhất biên và dữ liệu với B-01/B-03.** Đối chiếu revision, nguồn, khóa, dữ liệu gửi kênh và owner file. Qua bước khi contracts và model khớp các snapshot mẫu, gồm Sweetbox và combo.
+1. **Thống nhất biên và dữ liệu với B-01/B-03.** Đối chiếu revision, nguồn, khóa, dữ liệu gửi kênh và owner file. Qua bước khi contracts và model khớp các snapshot mẫu, gồm Sweetbox và combo. Chốt với B-01/Core các phạm vi đếm sức chứa và ánh xạ khóa nguồn cho phép chuyển mã ròng, với B-05/B-06/L-10 liên kết thao tác bền và predicate Q107 trên toàn bộ thao tác chưa kết luận.
 2. **Tính giá độc lập và ghép báo giá Core.** Dùng fixtures nghiệp vụ và oracle nhỏ để đối chiếu điều kiện, nhóm hợp lệ, trần, làm tròn, định thứ tự và phần phân bổ hiển thị. Sau đó kiểm báo giá có phiên bản, lỗi tra cứu và xác nhận đúng nội dung.
-3. **Ghép quyền lượt với transaction cha.** Kiểm race, chống lặp, rollback, Q107, audit và restart trên PostgreSQL thật cô lập. Chỉ chuyển bước khi kiểm cả trạng thái bên thắng/thua, TTL, đối tượng gốc và 0 tác dụng phụ ngoài dự kiến.
+3. **Ghép quyền lượt với transaction cha.** Kiểm race, chống lặp, rollback, Q107, audit và restart trên PostgreSQL thật cô lập. Chỉ chuyển bước khi kiểm cả trạng thái bên thắng/thua, TTL, đối tượng gốc và 0 tác dụng phụ ngoài dự kiến. [C02](quickstart.md#c02--đổi-mã-và-sức-chứa) kiểm đổi mã cùng nguồn đang kín và giới hạn riêng. [C04](quickstart.md#c04--q107-khi-nhiều-thao-tác-cùng-gắn-voucher) kiểm thao tác 0đ cũ chưa rõ dù thao tác mới hơn đã kết luận.
 4. **Kiểm các biên mua/hủy và kênh.** Kiểm B-05/B-06, R-02/R-07 với dữ liệu đã mua. Chạy R04/R05 trong các bộ phù hợp. Khi phụ thuộc chưa có, ghi rõ kết quả ở mức giả lập hợp đồng và các ca còn thiếu nghiệm thu. Kiểm mã hợp đồng, accessibility và ngưỡng NFR chỉ ở phạm vi đã chạy.
 5. **Kiểm điều kiện trước phát hành theo từng kênh.** Kiểm cùng SHA, dữ liệu start sạch và replay phiên bản cũ. Giữ huyết thống snapshot và quyền lượt khi chuyển đường mới. Không coi client mô phỏng, CI tài liệu hoặc mock cổng là bằng chứng tích hợp mua thật.
 
