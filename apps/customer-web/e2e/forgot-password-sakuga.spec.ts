@@ -227,8 +227,6 @@ test.describe('S31 — Forgot Password Sakuga Motion Alignment', () => {
     for (let i = 0; i < 6; i += 1) {
       await page.getByTestId(`recovery-otp-box-${i}`).fill(OTP_CODE[i]!);
     }
-    if (isMobile) await page.getByTestId('recovery-verify-otp-btn').tap();
-    else await page.getByTestId('recovery-verify-otp-btn').click();
 
     const main = page.locator('#main-content');
     const wedges = main.locator('[data-sakuga-wedges]');
@@ -257,6 +255,7 @@ test.describe('S31 — Forgot Password Sakuga Motion Alignment', () => {
       await expect(wedges).toBeHidden({ timeout: 1500 });
     } else {
       // Hold pointer down briefly to verify sakugaStyles.scope actually applies transform scale + will-change
+      await eyeNew.scrollIntoViewIfNeeded();
       const box = await eyeNew.boundingBox();
       expect(box).not.toBeNull();
       await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);

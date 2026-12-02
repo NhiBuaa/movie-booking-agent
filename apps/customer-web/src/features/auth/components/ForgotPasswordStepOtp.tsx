@@ -3,6 +3,7 @@
 import React, { useRef } from 'react';
 import Link from 'next/link';
 import { AlertCircle, Clock, ArrowLeft } from 'lucide-react';
+import { OTP_CODE_REGEX } from '@platform/contracts';
 import styles from '../styles/auth.module.css';
 
 export interface ForgotPasswordStepOtpProps {
@@ -10,7 +11,7 @@ export interface ForgotPasswordStepOtpProps {
   digits: readonly string[];
   onDigitsChange: (nextDigits: string[]) => void;
   onChangeEmail: () => void;
-  onSubmitOtp: (e: React.FormEvent) => void;
+  onSubmitOtp: (otpCode: string) => void;
   onResendOtp: () => void;
   submitting: boolean;
   resending: boolean;
@@ -37,32 +38,28 @@ export const ForgotPasswordStepOtp: React.FC<ForgotPasswordStepOtpProps> = ({
   showTryLoginLink = false,
 }) => {
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const busy = submitting || resending;
 
   const focusBox = (idx: number) => {
     const clamped = Math.max(0, Math.min(5, idx));
     inputRefs.current[clamped]?.focus();
   };
 
-  const applyPasteDigits = (startIdx: number, pastedText: string) => {
-    const cleaned = pastedText.replace(/[\s-]+/g, '').replace(/\D+/g, '');
-    if (!cleaned) return;
-    const next = [...digits];
-    // Fill from start if 6 digits are pasted at once so users don't lose leading zero
-    const anchor = cleaned.length >= 6 ? 0 : startIdx;
-    let cursor = anchor;
-    for (let i = 0; i < cleaned.length && cursor < 6; i += 1, cursor += 1) {
-      next[cursor] = cleaned[i]!;
-    }
-    onDigitsChange(next);
-    focusBox(Math.min(5, cursor));
+  const applyPastedCode = (text: string) => {
+    if (busy) return;
+    const code = text.replace(/[\s-]+/g, '');
+    if (!OTP_CODE_REGEX.test(code)) return;
+    focusBox(5);
+    onDigitsChange(code.split(''));
   };
 
   const handleBoxChange = (idx: number, rawValue: string) => {
-    const onlyDigits = rawValue.replace(/\D+/g, '');
-    if (onlyDigits.length > 1) {
-      applyPasteDigits(idx, onlyDigits);
+    if (busy) return;
+    if (rawValue.length > 1) {
+      applyPastedCode(rawValue);
       return;
     }
+    const onlyDigits = rawValue.replace(/\D+/g, '');
     const next = [...digits];
     next[idx] = onlyDigits.slice(-1);
     onDigitsChange(next);
@@ -72,6 +69,7 @@ export const ForgotPasswordStepOtp: React.FC<ForgotPasswordStepOtpProps> = ({
   };
 
   const handleBoxKeyDown = (idx: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (busy) return;
     if (e.key === 'Backspace') {
       if (!digits[idx] && idx > 0) {
         e.preventDefault();
@@ -90,10 +88,17 @@ export const ForgotPasswordStepOtp: React.FC<ForgotPasswordStepOtpProps> = ({
   };
 
   const otpJoined = digits.join('');
-  const canSubmitOtp = /^\d{6}$/.test(otpJoined) && !submitting && !resending;
+  const canSubmitOtp = OTP_CODE_REGEX.test(otpJoined) && !busy;
 
   return (
-    <form className={styles.form} onSubmit={onSubmitOtp} noValidate>
+    <form
+      className={styles.form}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (canSubmitOtp) onSubmitOtp(otpJoined);
+      }}
+      noValidate
+    >
       <div className={styles.authCardHeader}>
         <span className={styles.stepBadgePill}>Bước 2 / 3 · Xác thực OTP 6 chữ số</span>
         <h1 className={styles.authHeading}>Xác Thực Mã OTP</h1>
@@ -150,7 +155,7 @@ export const ForgotPasswordStepOtp: React.FC<ForgotPasswordStepOtpProps> = ({
 
       <fieldset style={{ border: 'none', padding: 0, margin: 0 }}>
         <legend className={styles.label} style={{ marginBottom: 10 }}>
-          Nhập 6 chữ số OTP (giữ nguyên số 0 ở đầu nếu có)
+          Nhập 6 chữ số OTP (giữ nguyên số 0 ở đầu nếu có). Mã sẽ tự xác thực khi nhập đủ.
         </legend>
 
         <div className={styles.otpGrid} style={{ gap: 6 }}>
@@ -167,11 +172,12 @@ export const ForgotPasswordStepOtp: React.FC<ForgotPasswordStepOtpProps> = ({
               autoComplete={idx === 0 ? 'one-time-code' : 'off'}
               aria-label={`Chữ số thứ ${idx + 1} trên 6`}
               value={digits[idx] ?? ''}
+              readOnly={busy}
               onChange={(e) => handleBoxChange(idx, e.target.value)}
               onKeyDown={(e) => handleBoxKeyDown(idx, e)}
               onPaste={(e) => {
                 e.preventDefault();
-                applyPasteDigits(idx, e.clipboardData.getData('text'));
+                applyPastedCode(e.clipboardData.getData('text'));
               }}
               className={styles.otpBox}
               data-sakuga-input=""

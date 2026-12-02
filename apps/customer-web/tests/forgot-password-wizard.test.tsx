@@ -127,7 +127,12 @@ describe('T039 — ForgotPasswordWizardView 3-Step Flow, Stale Guard & Zero-Auto
       expect((screen.getByTestId(`recovery-otp-box-${i}`) as HTMLInputElement).value).toBe('012345'[i]);
     }
 
-    fireEvent.click(screen.getByTestId('recovery-verify-otp-btn'));
+
+    expect(fetchMock.mock.calls[1]?.[0]).toBe('/api/auth/forgot-password/verify-otp');
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({
+      email: 'alice.cinora@example.com',
+      otpCode: '012345',
+    });
 
     // Step 3: Reached without storing resetGrantToken in Web Storage or URL
     await waitFor(() => expect(screen.getByTestId('recovery-new-password-input')).toBeInTheDocument());
@@ -163,6 +168,50 @@ describe('T039 — ForgotPasswordWizardView 3-Step Flow, Stale Guard & Zero-Auto
     expect(document.querySelectorAll('[data-sakuga-input]').length).toBe(0);
     expect(document.querySelectorAll('[data-sakuga-wedges]').length).toBe(1);
     expect(document.querySelectorAll('[data-sakuga-fx-canvas]').length).toBe(1);
+  });
+
+  it('verifies on the sixth typed digit once and waits for user action after a rejection', async () => {
+    let finishVerification!: (response: Response) => void;
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ success: true }))
+      .mockImplementationOnce(() => new Promise((resolve) => { finishVerification = resolve; }))
+      .mockResolvedValueOnce(Response.json({
+        success: true,
+        verified: true,
+        resetGrantToken: 'rgt_ram_only_secret_token_002',
+        grantExpiresAt: '2026-11-30T19:30:00.000Z',
+      }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<ForgotPasswordWizardView />);
+    fireEvent.change(screen.getByTestId('recovery-email-input'), { target: { value: 'customer@example.test' } });
+    fireEvent.click(screen.getByTestId('recovery-send-otp-btn'));
+    const firstDigit = await screen.findByTestId('recovery-otp-box-0');
+    for (const malformed of ['0123457', '01234x5']) {
+      fireEvent.paste(firstDigit, { clipboardData: { getData: () => malformed } });
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    for (const [index, digit] of [...'01234'].entries()) {
+      fireEvent.change(screen.getByTestId(`recovery-otp-box-${index}`), { target: { value: digit } });
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const lastDigit = screen.getByTestId('recovery-otp-box-5');
+    fireEvent.change(lastDigit, { target: { value: '5' } });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(lastDigit).toHaveAttribute('readonly');
+    fireEvent.submit(lastDigit.closest('form')!);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await act(async () => finishVerification(Response.json({ message: 'Mã OTP không hợp lệ.' }, { status: 400 })));
+    expect(screen.getByRole('alert')).toHaveTextContent('Mã OTP không hợp lệ.');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByTestId('recovery-verify-otp-btn'));
+    const heading = await screen.findByRole('heading', { name: 'Thiết Lập Mật Khẩu Mới' });
+    expect(heading).toHaveFocus();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('discards stale in-flight response via recoveryFlowSeqRef when user changes email and never auto-resends after cooldown', async () => {
@@ -223,7 +272,6 @@ describe('T039 — ForgotPasswordWizardView 3-Step Flow, Stale Guard & Zero-Auto
     fireEvent.paste(screen.getByTestId('recovery-otp-box-0'), {
       clipboardData: { getData: () => '123456' },
     } as unknown as ClipboardEvent);
-    fireEvent.click(screen.getByTestId('recovery-verify-otp-btn'));
     expect(fetchMock).toHaveBeenCalledTimes(3);
 
     fireEvent.click(screen.getByTestId('recovery-change-email-btn'));
@@ -284,7 +332,6 @@ describe('T039 — ForgotPasswordWizardView 3-Step Flow, Stale Guard & Zero-Auto
     fireEvent.paste(screen.getByTestId('recovery-otp-box-0'), {
       clipboardData: { getData: () => '111111' },
     } as unknown as ClipboardEvent);
-    fireEvent.click(screen.getByTestId('recovery-verify-otp-btn'));
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
     fireEvent.click(screen.getByTestId('recovery-resend-otp-btn'));
@@ -376,7 +423,6 @@ describe('T039 — ForgotPasswordWizardView 3-Step Flow, Stale Guard & Zero-Auto
     fireEvent.paste(screen.getByTestId('recovery-otp-box-0'), {
       clipboardData: { getData: () => '012345' },
     } as unknown as ClipboardEvent);
-    fireEvent.click(screen.getByTestId('recovery-verify-otp-btn'));
     await waitFor(() => expect(screen.getByTestId('recovery-new-password-input')).toBeInTheDocument());
 
     const strongPwd = 'BrandNewStrongPassphrase2026!';
@@ -394,7 +440,6 @@ describe('T039 — ForgotPasswordWizardView 3-Step Flow, Stale Guard & Zero-Auto
     fireEvent.paste(screen.getByTestId('recovery-otp-box-0'), {
       clipboardData: { getData: () => '654321' },
     } as unknown as ClipboardEvent);
-    fireEvent.click(screen.getByTestId('recovery-verify-otp-btn'));
     await waitFor(() => expect(screen.getByTestId('recovery-new-password-input')).toHaveValue(''));
     expect(screen.getByTestId('recovery-confirm-password-input')).toHaveValue('');
   });
@@ -443,7 +488,6 @@ describe('T039 — ForgotPasswordWizardView 3-Step Flow, Stale Guard & Zero-Auto
     fireEvent.paste(screen.getByTestId('recovery-otp-box-0'), {
       clipboardData: { getData: () => '012345' },
     } as unknown as ClipboardEvent);
-    fireEvent.click(screen.getByTestId('recovery-verify-otp-btn'));
     await waitFor(() => expect(screen.getByTestId('recovery-new-password-input')).toBeInTheDocument());
 
     const pwd = 'AckLossStrongPassword2026!';
@@ -516,7 +560,6 @@ describe('T039 — ForgotPasswordWizardView 3-Step Flow, Stale Guard & Zero-Auto
     fireEvent.paste(screen.getByTestId('recovery-otp-box-0'), {
       clipboardData: { getData: () => '012345' },
     } as unknown as ClipboardEvent);
-    fireEvent.click(screen.getByTestId('recovery-verify-otp-btn'));
     await waitFor(() => expect(screen.getByTestId('recovery-new-password-input')).toBeInTheDocument());
 
     fireEvent.change(screen.getByTestId('recovery-new-password-input'), { target: { value: pwd } });

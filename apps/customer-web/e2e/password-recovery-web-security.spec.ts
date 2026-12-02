@@ -82,8 +82,6 @@ test('T042 — autoComplete semantics, 0-secret in DOM/URL/Storage/Cookie, Hotli
   for (let i = 0; i < 6; i += 1) {
     await page.getByTestId(`recovery-otp-box-${i}`).fill(OTP_SECRET[i]!);
   }
-  if (isMobile) await page.getByTestId('recovery-verify-otp-btn').tap();
-  else await page.getByTestId('recovery-verify-otp-btn').click();
 
   // 4. Step 3 New Password: autoComplete=new-password, ZERO grant/OTP leak in DOM/URL/Storage/Cookie
   const pwdInput = page.getByTestId('recovery-new-password-input');

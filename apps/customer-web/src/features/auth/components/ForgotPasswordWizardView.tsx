@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { CheckCircle2 } from 'lucide-react';
 import {
   normalizeAndValidateRecoveryEmail,
+  OTP_CODE_REGEX,
   PasswordRecoveryConfirmResponseSchema,
   PasswordRecoveryVerifyOtpResponseSchema,
   PUBLIC_RECOVERY_ERROR_MESSAGES,
@@ -268,21 +269,19 @@ export const ForgotPasswordWizardView: React.FC<ForgotPasswordWizardViewProps> =
     setStep('EMAIL');
   };
 
-  const handleVerifyOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (submitting || resending) return;
-    const otpCode = digits.join('');
-    if (!/^\d{6}$/.test(otpCode)) {
+  const handleVerifyOtp = async (otpCode: string) => {
+    if (submitting || resending || activeControllerRef.current) return;
+    if (!OTP_CODE_REGEX.test(otpCode)) {
       const msg = 'Mã OTP phải gồm đúng 6 chữ số (ví dụ: 012345).';
       setErrorMessage(msg);
       setStatusAnnouncement(msg);
       return;
     }
 
-    abortInFlightRequest();
     const seqAtSend = recoveryFlowSeqRef.current;
     setConfirmAckLost(false);
     setErrorMessage(null);
+    setStatusAnnouncement('Đang xác thực mã OTP.');
     setSubmitting(true);
     const controller = new AbortController();
     activeControllerRef.current = controller;
@@ -299,7 +298,9 @@ export const ForgotPasswordWizardView: React.FC<ForgotPasswordWizardViewProps> =
       if (res.ok) {
         const parsed = PasswordRecoveryVerifyOtpResponseSchema.safeParse(res.json);
         if (!parsed.success) {
-          setErrorMessage(PUBLIC_RECOVERY_ERROR_MESSAGES.INTERNAL_ERROR);
+          const msg = PUBLIC_RECOVERY_ERROR_MESSAGES.INTERNAL_ERROR;
+          setErrorMessage(msg);
+          setStatusAnnouncement(msg);
           return;
         }
         // Keep grant token strictly in React RAM state
@@ -331,6 +332,14 @@ export const ForgotPasswordWizardView: React.FC<ForgotPasswordWizardViewProps> =
         setSubmitting(false);
       }
     }
+  };
+
+  const handleOtpDigitsChange = (nextDigits: string[]) => {
+    if (submitting || resending || activeControllerRef.current) return;
+    const nextOtp = nextDigits.join('');
+    if (nextOtp === digits.join('')) return;
+    setDigits(nextDigits);
+    if (OTP_CODE_REGEX.test(nextOtp)) void handleVerifyOtp(nextOtp);
   };
 
   const handleConfirmNewPassword = async (newPassword: string, confirmPassword: string) => {
@@ -498,7 +507,7 @@ export const ForgotPasswordWizardView: React.FC<ForgotPasswordWizardViewProps> =
               <ForgotPasswordStepOtp
                 enteredEmail={enteredEmail}
                 digits={digits}
-                onDigitsChange={setDigits}
+                onDigitsChange={handleOtpDigitsChange}
                 onChangeEmail={handleChangeEmail}
                 onSubmitOtp={handleVerifyOtp}
                 onResendOtp={handleResendOtp}

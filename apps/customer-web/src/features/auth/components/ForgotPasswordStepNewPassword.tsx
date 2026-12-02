@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { AlertCircle, CheckCircle2, Eye, EyeOff, Lock, ShieldAlert } from 'lucide-react';
 import { validateResetPasswordPairClient } from '@platform/contracts';
@@ -20,6 +20,11 @@ export const ForgotPasswordStepNewPassword: React.FC<ForgotPasswordStepNewPasswo
   errorMessage,
   showTryLoginLink = false,
 }) => {
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, []);
+
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showNew, setShowNew] = useState(false);
@@ -49,7 +54,7 @@ export const ForgotPasswordStepNewPassword: React.FC<ForgotPasswordStepNewPasswo
     <form className={styles.form} onSubmit={handleSubmit} noValidate>
       <div className={styles.authCardHeader}>
         <span className={styles.stepBadgePill}>Bước 3 / 3 · Thiết lập mật khẩu mới</span>
-        <h1 className={styles.authHeading}>Thiết Lập Mật Khẩu Mới</h1>
+        <h1 ref={headingRef} tabIndex={-1} className={styles.authHeading}>Thiết Lập Mật Khẩu Mới</h1>
         <p className={styles.authSubheading}>
           Tuân thủ quy tắc bảo mật tài khoản Cinora (PWD-001–004). Mật khẩu mới phải dài{' '}
           <strong>15–128 ký tự chuẩn Unicode NFC</strong> và không thuộc danh sách mật khẩu bị lộ.

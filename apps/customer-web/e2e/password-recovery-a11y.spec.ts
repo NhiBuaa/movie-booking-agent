@@ -103,25 +103,24 @@ test('T041 — M6 WCAG 2.2 AA axe-core, 320px reflow, 200% zoom, and OTP paste/a
     await page.setViewportSize({ width: 1280, height: 800 });
   }
 
-  // Test pasting '012-345' preserves leading zero AND keyboard navigation works cleanly
   const box0 = page.getByTestId('recovery-otp-box-0');
+  await page.getByTestId('recovery-otp-box-5').press('ArrowLeft');
+  await expect(page.getByTestId('recovery-otp-box-4')).toBeFocused();
+
+  // A full paste sends one verification request, preserving the leading zero.
   await box0.focus();
+  const verificationRequest = page.waitForRequest('**/api/auth/forgot-password/verify-otp');
   await box0.evaluate((el) => {
     const dt = new DataTransfer();
     dt.setData('text/plain', '012-345');
     el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
   });
-  for (let i = 0; i < 6; i += 1) {
-    await expect(page.getByTestId(`recovery-otp-box-${i}`)).toHaveValue('012345'[i]!);
-  }
+  expect((await verificationRequest).postDataJSON()).toEqual({
+    email: 'a11y.customer@example.com',
+    otpCode: '012345',
+  });
 
-  // Also test typing '012345' overwrite cleanly via Backspace/ArrowLeft
-  await page.getByTestId('recovery-otp-box-5').press('ArrowLeft');
-  await expect(page.getByTestId('recovery-otp-box-4')).toBeFocused();
-
-  if (isMobile) await page.getByTestId('recovery-verify-otp-btn').tap();
-  else await page.getByTestId('recovery-verify-otp-btn').click();
-
+  await expect(page.getByRole('heading', { name: 'Thiết Lập Mật Khẩu Mới' })).toBeFocused();
   await expect(page.getByTestId('recovery-new-password-input')).toBeVisible();
   const axeStep3 = await new AxeBuilder({ page }).withTags(WCAG_AA_TAGS).analyze();
   expect(axeStep3.violations).toEqual([]);
