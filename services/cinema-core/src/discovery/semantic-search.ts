@@ -4,6 +4,9 @@ import type { DiscoveryIssueCode } from '@platform/contracts';
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 const URL_RE = /https?:\/\/\S+/i;
 const PHONE_OR_ID_RE = /(?:\+?\d[\d\s-]{7,}\d|\b\d{9,14}\b)/;
+const SENSITIVE_PII_HINT_RE =
+  /(?:\b(?:cccd|cmnd|passport|otp|password|mat khau|token|secret|stk|so tai khoan|ma don|booking id|email|sdt)\b|(?:tôi|toi|mình|minh|em|anh|chị|chi)\s+(?:là|la|tên|ten)\s+[A-ZÀ-Ỹ][a-zà-ỹ]+)/i;
+const SAFE_MOVIE_CHARS_RE = /^[\p{L}\p{N}\s,.:;!?'"()+\-/&–—]+$/u;
 
 export type SemanticProviderMode = 'cloudflare' | 'stub' | 'disabled';
 
@@ -49,7 +52,9 @@ export function sanitizeQueryForSemanticEmbedding(
   if (
     EMAIL_RE.test(collapsed) ||
     URL_RE.test(collapsed) ||
-    PHONE_OR_ID_RE.test(collapsed)
+    PHONE_OR_ID_RE.test(collapsed) ||
+    SENSITIVE_PII_HINT_RE.test(collapsed) ||
+    !SAFE_MOVIE_CHARS_RE.test(collapsed)
   ) {
     return { eligible: false, reason: 'PII_OR_SENSITIVE_PATTERN' };
   }
@@ -233,7 +238,11 @@ export class SemanticSearchAdapter {
           authorization: `Bearer ${this.cloudflareApiToken}`,
           'content-type': 'application/json',
         },
-        body: JSON.stringify({ text: [formattedInput] }),
+        body: JSON.stringify(
+          role === 'query'
+            ? { queries: [formattedInput] }
+            : { documents: [formattedInput], text: [formattedInput] },
+        ),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
       if (!res.ok) {

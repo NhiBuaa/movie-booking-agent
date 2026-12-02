@@ -117,18 +117,27 @@ async function measureProfile(browser, profileName, options) {
       const unselectedTab = page.locator('button[role="tab"][aria-selected="false"]').first();
       const anyTab = page.locator('button[role="tab"]').first();
       const searchInput = page.locator('input[type="search"], input[placeholder*="Tìm"]').first();
+      const genericBtn = page.locator('#main-content button:not([disabled]), #main-content a[href]').first();
       const target = (await unselectedTab.count())
         ? unselectedTab
         : (await anyTab.count())
           ? anyTab
-          : searchInput;
+          : (await searchInput.count())
+            ? searchInput
+            : genericBtn;
       if (await target.count()) {
         await target.scrollIntoViewIfNeeded();
         await page.waitForTimeout(150);
-        await target.click();
         const tag = await target.evaluate((el) => el.tagName);
-        if (tag === 'INPUT') {
-          await page.keyboard.press('a');
+        if (tag === 'A') {
+          await page.mouse.click(10, 10);
+          await target.focus();
+          await page.keyboard.press('Shift');
+        } else {
+          await target.click();
+          if (tag === 'INPUT') {
+            await page.keyboard.press('a');
+          }
         }
         await page.waitForTimeout(150);
         await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -194,6 +203,24 @@ async function main() {
       }),
       await measureProfile(browser, 'desktop-search-1440x900', {
         path: '/search',
+        viewport: { width: 1440, height: 900 },
+        dpr: 1,
+        throttle: false,
+      }),
+      await measureProfile(browser, 'desktop-movie-detail-1440x900', {
+        path: '/movies/chuyen-tau-cuoi-he',
+        viewport: { width: 1440, height: 900 },
+        dpr: 1,
+        throttle: false,
+      }),
+      await measureProfile(browser, 'desktop-cinema-detail-1440x900', {
+        path: '/cinemas/cgv-vincom-dong-khoi',
+        viewport: { width: 1440, height: 900 },
+        dpr: 1,
+        throttle: false,
+      }),
+      await measureProfile(browser, 'desktop-selection-gate-1440x900', {
+        path: '/booking/chuyen-tau-cuoi-he/seats',
         viewport: { width: 1440, height: 900 },
         dpr: 1,
         throttle: false,

@@ -182,4 +182,60 @@ describe('T007 Discovery BFF Client — Auth Boundary, Guest Lease & Safe Degrad
     assert.equal(diags.length, 1);
     assert.equal(JSON.stringify(diags).includes('nguyen van a'), false);
   });
+
+  it('fails closed with IDENTITY_UNCONFIRMED when session cookie exists without identityBaseUrl and rejects missing origin', async () => {
+    const scope = await resolveDiscoveryScope(
+      new Request('http://localhost:3000/api/discovery/search', {
+        method: 'POST',
+        headers: { cookie: 'better-auth.session_token=tok_no_identity' },
+      }),
+      { identityBaseUrl: null },
+    );
+    assert.equal(scope.scopeType, 'PUBLIC');
+    assert.equal(scope.identityUnconfirmed, true);
+    assert.deepEqual(scope.issues, ['IDENTITY_UNCONFIRMED']);
+
+    assert.equal(
+      validatePostQueryRequestOrigin(
+        new Request('http://localhost:3000/api/discovery/search', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+        }),
+      ),
+      false,
+    );
+
+    const prevAllowedOrigins = process.env.WEB_ALLOWED_ORIGINS;
+    delete process.env.WEB_ALLOWED_ORIGINS;
+    try {
+      assert.equal(
+        validateMutationRequestCsrf(
+          new Request('http://localhost:4305/api/discovery/selection', {
+            method: 'POST',
+            headers: {
+              origin: 'http://127.0.0.1:4305',
+              'content-type': 'application/json',
+            },
+          }),
+        ),
+        true,
+      );
+      assert.equal(
+        validateMutationRequestCsrf(
+          new Request('http://localhost:4305/api/discovery/selection', {
+            method: 'POST',
+            headers: {
+              origin: 'http://127.0.0.1:9999',
+              'content-type': 'application/json',
+            },
+          }),
+        ),
+        false,
+      );
+    } finally {
+      if (prevAllowedOrigins !== undefined) {
+        process.env.WEB_ALLOWED_ORIGINS = prevAllowedOrigins;
+      }
+    }
+  });
 });

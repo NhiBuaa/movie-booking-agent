@@ -5,6 +5,11 @@ export interface OpaqueSearchCursorPayload {
   pageIndex: number;
   indexGeneration: number;
   snapshotDigest: string;
+  queryDigest?: string;
+  filtersDigest?: string;
+  executionMode?: string;
+  scopeMarker?: string;
+  stateRevision?: number;
 }
 
 const DEFAULT_CURSOR_SECRET = 'dev_only_discovery_cursor_hmac_secret_32_chars';
@@ -17,7 +22,14 @@ function getCursorSecret(explicit?: string): string {
     ''
   ).trim();
   if (s.length >= 16) return s;
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('DISCOVERY_CURSOR_SECRET or INTERNAL_SERVICE_KEY is required in production.');
+  }
   return DEFAULT_CURSOR_SECRET;
+}
+
+export function computeCanonicalDigest(parts: Record<string, unknown>): string {
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16);
 }
 
 export function computeResultSnapshotDigest(orderedMovieIds: readonly string[]): string {
@@ -41,7 +53,15 @@ export function encodeOpaqueSearchCursor(
 
 export function decodeOpaqueSearchCursor(
   token: string,
-  expected: { indexGeneration: number; snapshotDigest: string },
+  expected: {
+    indexGeneration: number;
+    snapshotDigest: string;
+    queryDigest?: string;
+    filtersDigest?: string;
+    executionMode?: string;
+    scopeMarker?: string;
+    stateRevision?: number;
+  },
   secret?: string,
 ):
   | { valid: true; payload: OpaqueSearchCursorPayload }
@@ -80,7 +100,12 @@ export function decodeOpaqueSearchCursor(
 
     if (
       parsed.indexGeneration !== expected.indexGeneration ||
-      parsed.snapshotDigest !== expected.snapshotDigest
+      parsed.snapshotDigest !== expected.snapshotDigest ||
+      (expected.queryDigest !== undefined && parsed.queryDigest !== expected.queryDigest) ||
+      (expected.filtersDigest !== undefined && parsed.filtersDigest !== expected.filtersDigest) ||
+      (expected.executionMode !== undefined && parsed.executionMode !== expected.executionMode) ||
+      (expected.scopeMarker !== undefined && parsed.scopeMarker !== expected.scopeMarker) ||
+      (expected.stateRevision !== undefined && parsed.stateRevision !== expected.stateRevision)
     ) {
       return { valid: false, reason: 'RESULT_SET_CHANGED' };
     }

@@ -73,4 +73,48 @@ test.describe('D-01 QA-05: Degraded Modes & Partial Failure Resiliency', () => {
       page.getByRole('alert').filter({ hasText: /Cinema Core|tạm gián đoạn/i }),
     ).toBeVisible();
   });
+
+  test('auto-clears time window with status notice when clearing localDate, and handles selection gate blocking', async ({
+    page,
+  }) => {
+    await page.route('**/api/discovery/search', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'cache-control': 'no-store, private' },
+        body: JSON.stringify({
+          success: true,
+          data: {
+            items: [],
+            executionMode: 'LEXICAL',
+            completeness: 'COMPLETE',
+            issues: [],
+            nextCursor: null,
+            scopeMarker: 'public:default',
+            stateRevision: 0,
+            personalizationApplied: false,
+          },
+          timestamp: '2026-12-01T00:00:00.000Z',
+        }),
+      });
+    });
+
+    await page.goto('/search');
+    const dateBtn = page.getByRole('button', { name: /Ngày chiếu/i });
+    await dateBtn.click();
+    const firstDateOption = page.locator('[role="option"]').nth(1);
+    if (await firstDateOption.count()) {
+      await firstDateOption.click();
+      const timeFrom = page.getByLabel(/Từ giờ/i);
+      await expect(timeFrom).toBeEnabled();
+      await timeFrom.selectOption('18:00');
+      await page.getByRole('button', { name: /Ngày:/i }).click();
+      await page.getByRole('option', { name: /Tất cả các ngày/i }).click();
+      await expect(page.getByText(/bỏ chọn khoảng giờ/i)).toBeVisible();
+      await expect(timeFrom).toBeDisabled();
+    }
+
+    await page.goto('/showtimes/nonexistent_showtime_check/seats');
+    await expect(page.getByTestId('d01-selection-blocked-boundary')).toBeVisible();
+  });
 });

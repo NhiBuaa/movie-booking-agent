@@ -47,12 +47,18 @@ export class CommunityPublicReviewsRepository {
     const res = await this.pool.query<{
       movie_id: string;
       average_score: string | number | null;
-      total_reviews: number;
+      total_reviews: number | string;
     }>(
       `
-      SELECT movie_id, average_score, total_reviews
-      FROM movie_rating_summaries
+      SELECT
+        movie_id,
+        ROUND(AVG(rating)::numeric, 1) AS average_score,
+        COUNT(*)::int AS total_reviews
+      FROM reviews
       WHERE movie_id = ANY($1::text[])
+        AND status = 'PUBLISHED'
+        AND deleted_at IS NULL
+      GROUP BY movie_id
       `,
       [movieIds],
     );

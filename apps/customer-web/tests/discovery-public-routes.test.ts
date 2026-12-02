@@ -6,6 +6,7 @@ import { GET as getMovieDetail } from '../src/app/api/movies/[id]/route.ts';
 import { GET as getCinemas } from '../src/app/api/cinemas/route.ts';
 import { GET as getCinemaDetail } from '../src/app/api/cinemas/[id]/route.ts';
 import { GET as getShowtimes } from '../src/app/api/showtimes/route.ts';
+import { GET as getDiagnostics } from '../src/app/api/discovery/diagnostics/route.ts';
 import { POST as postSelection } from '../src/app/api/discovery/selection/route.ts';
 
 describe('T010 Web BFF Public Discovery & Selection Routes — Strict Owner Integration', () => {
@@ -125,6 +126,11 @@ describe('T010 Web BFF Public Discovery & Selection Routes — Strict Owner Inte
         if ((reqUrl.searchParams.has('timeFrom') || reqUrl.searchParams.has('timeTo')) && !reqUrl.searchParams.get('localDate')) {
           res.writeHead(400, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ error: { code: 'VALIDATION_ERROR', message: 'localDate required', path: ['localDate'] } }));
+          return;
+        }
+        if (reqUrl.searchParams.get('movieId') === 'mov_catalog_degraded') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ showtimes: [], issues: ['CATALOG_DEGRADED'] }));
           return;
         }
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -263,5 +269,47 @@ describe('T010 Web BFF Public Discovery & Selection Routes — Strict Owner Inte
     const json = (await res.json()) as { data: { eligibleForBooking: boolean; handoffBoundary: string } };
     assert.equal(json.data.eligibleForBooking, true);
     assert.equal(json.data.handoffBoundary, 'BEFORE_SEAT_HOLD');
+  });
+
+  it('propagates CATALOG_DEGRADED on /api/showtimes as 503 and enforces PROJECT_OWNER RBAC on /api/discovery/diagnostics', async () => {
+    const degradedShowtimes = await getShowtimes(
+      new Request('http://localhost:3000/api/showtimes?movieId=mov_catalog_degraded'),
+    );
+    assert.equal(degradedShowtimes.status, 503);
+
+    const prevToken = process.env.DISCOVERY_DIAGNOSTIC_EXPORT_TOKEN;
+    process.env.DISCOVERY_DIAGNOSTIC_EXPORT_TOKEN = 'diag_owner_token_32_chars_testing';
+    try {
+      const guestRes = await getDiagnostics(
+        new Request('http://localhost:3000/api/discovery/diagnostics'),
+      );
+      assert.equal(guestRes.status, 401);
+
+      const customerRes = await getDiagnostics(
+        new Request('http://localhost:3000/api/discovery/diagnostics', {
+          headers: { 'x-diagnostic-actor-role': 'CUSTOMER' },
+        }),
+      );
+      assert.equal(customerRes.status, 403);
+
+      const ownerRes = await getDiagnostics(
+        new Request('http://localhost:3000/api/discovery/diagnostics', {
+          headers: {
+            'x-diagnostic-actor-role': 'PROJECT_OWNER',
+            'x-diagnostic-export-token': 'diag_owner_token_32_chars_testing',
+          },
+        }),
+      );
+      assert.equal(ownerRes.status, 200);
+      assert.equal(ownerRes.headers.get('cache-control'), 'no-store, private');
+    } finally {
+      process.env.DISCOVERY_DIAGNOSTIC_EXPORT_TOKEN = prevToken;
+    }
+
+    const rejectedUrlQueryRes = await getMovies(
+      new Request('http://localhost:3000/api/movies?q=secret'),
+    );
+    assert.equal(rejectedUrlQueryRes.status, 400);
+    assert.equal(rejectedUrlQueryRes.headers.get('cache-control'), 'no-store, private');
   });
 });

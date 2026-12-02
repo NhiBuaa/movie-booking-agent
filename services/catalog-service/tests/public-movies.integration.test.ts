@@ -104,4 +104,42 @@ describe('T009 Catalog Service — Public Movies & Same-Commit Outbox Integratio
     expect(outboxRows.rows[0].event_type).toBe('MOVIE_PUBLICATION_UPSERT');
     expect(outboxRows.rows[0].payload_json.catalogVersion).toBe(updated.catalogVersion);
   });
+
+  it('covers alias lookup, no-media movie separation, invalid ID 404, and catalog fault 503 (T009)', async () => {
+    const aliasRes = await app.inject({
+      method: 'POST',
+      url: '/internal/public/movies/resolve-candidates',
+      headers: { 'x-internal-service-key': 'test_internal_key' },
+      payload: { query: 'chuyen tau cuoi he' },
+    });
+    expect(aliasRes.statusCode).toBe(200);
+    expect(aliasRes.json().candidates.some((c: { movieId: string }) => c.movieId === 'mov_chuyen_tau_cuoi_he')).toBe(true);
+
+    const noMedia = await app.inject({
+      method: 'GET',
+      url: '/internal/public/movies/mov_soi_nang_cuoi_ngay',
+      headers: { 'x-internal-service-key': 'test_internal_key' },
+    });
+    expect(noMedia.statusCode).toBe(200);
+    expect(noMedia.json().movie.media).toEqual([]);
+    expect(noMedia.json().movie.trailerUrl).toBeUndefined();
+
+    const missing = await app.inject({
+      method: 'GET',
+      url: '/internal/public/movies/mov_does_not_exist_999',
+      headers: { 'x-internal-service-key': 'test_internal_key' },
+    });
+    expect(missing.statusCode).toBe(404);
+
+    const fault = await app.inject({
+      method: 'GET',
+      url: '/internal/public/movies',
+      headers: {
+        'x-internal-service-key': 'test_internal_key',
+        'x-test-fault-inject': 'catalog',
+      },
+    });
+    expect(fault.statusCode).toBe(503);
+    expect(fault.json().error.code).toBe('CATALOG_DEGRADED');
+  });
 });

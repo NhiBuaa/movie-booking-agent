@@ -61,7 +61,7 @@ export async function runCinemaCoreMigrations(
 const isMainModule =
   typeof process !== 'undefined' &&
   Array.isArray(process.argv) &&
-  process.argv[1]?.endsWith('migrate.ts');
+  (process.argv[1]?.endsWith('migrate.ts') || process.argv[1]?.endsWith('migrate.js'));
 
 if (isMainModule) {
   const databaseUrl = process.env.CINEMA_CORE_DATABASE_URL;

@@ -29,8 +29,8 @@ export async function GET(
   const scope = await resolveDiscoveryScope(request);
   let targetMovieId = id;
 
-  // Normalize slug to canonical movieId via Catalog when configured
-  if (urls.catalogServiceUrl && !id.startsWith('mov_')) {
+  // Always verify publication status with Catalog when configured so unpublished movie reviews cannot leak
+  if (urls.catalogServiceUrl) {
     const movieRes = await callOwnerServiceJson<{ movie: DiscoveryMovieDetailDto }>(
       urls.catalogServiceUrl,
       `/internal/public/movies/${encodeURIComponent(id)}`,
@@ -43,6 +43,12 @@ export async function GET(
         'MOVIE_NOT_FOUND',
         'Phim không tồn tại hoặc không còn phát hành.',
         404,
+      );
+    } else {
+      return discoveryJsonError(
+        'CATALOG_DEGRADED',
+        'Không thể xác minh trạng thái phát hành phim từ Catalog.',
+        503,
       );
     }
   }

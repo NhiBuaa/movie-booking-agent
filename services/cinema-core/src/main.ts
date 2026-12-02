@@ -29,33 +29,41 @@ import {
 import type { FastifyReply } from 'fastify';
 import { Redis } from 'ioredis';
 import { Pool } from 'pg';
-import { AccountPreferencesStore } from './discovery/account-preferences.ts';
+import { AccountPreferencesStore } from './discovery/personalization/account-preferences.ts';
 import { CatalogOwnerClient } from './discovery/catalog-http-client.ts';
 import { CheckSelectionService } from './discovery/check-selection.ts';
-import { DiscoverySignalsService } from './discovery/discovery-signals.ts';
+import {
+  DiscoveryDiagnosticsStore,
+  type DiagnosticActorRole,
+} from './discovery/diagnostics.ts';
+import { DiscoverySignalsService } from './discovery/personalization/discovery-signals.ts';
 import {
   GuestLeaseStore,
   InMemoryLeaseKv,
   RedisLeaseKv,
   type LeaseKvAdapter,
-} from './discovery/guest-lease.ts';
-import { LearnProfileService } from './discovery/learn-profile.ts';
+} from './discovery/personalization/guest-lease.ts';
+import { createBullMqIndexPipeline } from './discovery/indexing/index-worker.ts';
+import { LearnProfileService } from './discovery/personalization/learn-profile.ts';
 import {
   PublicShowtimesRepository,
   resolveClockNow,
 } from './discovery/public-showtimes.ts';
-import { PurgeExpiredService } from './discovery/purge-expired.ts';
-import { rankWithPersonalizationTieBreak } from './discovery/rank-discovery.ts';
-import { ResetProfileService } from './discovery/reset-profile.ts';
+import { PublicationProjector } from './discovery/indexing/publication-projector.ts';
+import { PurgeExpiredService } from './discovery/personalization/purge-expired.ts';
+import { rankWithPersonalizationTieBreak } from './discovery/personalization/rank-discovery.ts';
+import { ResetProfileService } from './discovery/personalization/reset-profile.ts';
 import { DiscoverySearchService } from './discovery/search-results.ts';
 import {
   SemanticSearchAdapter,
   type SemanticProviderMode,
 } from './discovery/semantic-search.ts';
+import { HttpTypesenseIndexWriter } from './discovery/indexing/typesense-writer.ts';
 import { runCinemaCoreMigrations } from './db/migrate.ts';
 import { seedCinemaCoreDiscoveryFixtures } from './db/seed.ts';
 
 export const CORE_POOL = Symbol('CORE_POOL');
+export const SEARCH_POOL = Symbol('SEARCH_POOL');
 export const CORE_INTERNAL_KEY = Symbol('CORE_INTERNAL_KEY');
 export const CATALOG_OWNER_CLIENT = Symbol('CATALOG_OWNER_CLIENT');
 export const SHOWTIMES_REPO = Symbol('SHOWTIMES_REPO');
@@ -67,9 +75,11 @@ export const SIGNALS_SERVICE = Symbol('SIGNALS_SERVICE');
 export const RESET_PROFILE_SERVICE = Symbol('RESET_PROFILE_SERVICE');
 export const LEARN_PROFILE_SERVICE = Symbol('LEARN_PROFILE_SERVICE');
 export const PURGE_SERVICE = Symbol('PURGE_SERVICE');
+export const DIAGNOSTICS_STORE = Symbol('DIAGNOSTICS_STORE');
 
 export interface CinemaCoreAppOptions {
   pool?: Pool;
+  searchPool?: Pool;
   fencePool?: Pool;
   leaseKv?: LeaseKvAdapter;
   catalogServiceUrl?: string;
@@ -79,6 +89,7 @@ export interface CinemaCoreAppOptions {
   collectionPrefix?: string;
   semanticMode?: SemanticProviderMode;
   internalServiceKey?: string;
+  diagnosticExportToken?: string;
 }
 
 @Controller()
@@ -92,6 +103,7 @@ export class PublicDiscoveryController {
   private readonly resetService: ResetProfileService;
   private readonly learnService: LearnProfileService;
   private readonly purgeService: PurgeExpiredService;
+  private readonly diagnosticsStore: DiscoveryDiagnosticsStore;
   private readonly internalKey: string;
 
   constructor(
@@ -104,6 +116,7 @@ export class PublicDiscoveryController {
     @Inject(RESET_PROFILE_SERVICE) resetService: ResetProfileService,
     @Inject(LEARN_PROFILE_SERVICE) learnService: LearnProfileService,
     @Inject(PURGE_SERVICE) purgeService: PurgeExpiredService,
+    @Inject(DIAGNOSTICS_STORE) diagnosticsStore: DiscoveryDiagnosticsStore,
     @Inject(CORE_INTERNAL_KEY) internalKey: string,
   ) {
     this.showtimesRepo = showtimesRepo;
@@ -115,6 +128,7 @@ export class PublicDiscoveryController {
     this.resetService = resetService;
     this.learnService = learnService;
     this.purgeService = purgeService;
+    this.diagnosticsStore = diagnosticsStore;
     this.internalKey = internalKey;
   }
 
@@ -151,10 +165,14 @@ export class PublicDiscoveryController {
     accountId?: string;
     guestLeaseId?: string;
     accountStatus?: string;
+    emailVerified?: boolean;
+    correlationId?: string;
   } {
     const raw = headers['x-discovery-scope-type'] as string | undefined;
     const scopeType: PersonalizationScopeType =
       raw === 'ACCOUNT' || raw === 'GUEST' ? raw : 'PUBLIC';
+    const rawEmailVerified = headers['x-discovery-email-verified'] as string | undefined;
+    const rawCorr = headers['x-discovery-correlation-id'] as string | undefined;
     return {
       scopeType,
       scopeMarker:
@@ -162,6 +180,12 @@ export class PublicDiscoveryController {
       accountId: headers['x-discovery-account-id'] as string | undefined,
       guestLeaseId: headers['x-discovery-guest-lease-id'] as string | undefined,
       accountStatus: headers['x-discovery-account-status'] as string | undefined,
+      ...(rawEmailVerified !== undefined
+        ? { emailVerified: rawEmailVerified === 'true' }
+        : {}),
+      ...(rawCorr && /^[a-zA-Z0-9._:-]{1,128}$/.test(rawCorr)
+        ? { correlationId: rawCorr }
+        : {}),
     };
   }
 
@@ -277,8 +301,27 @@ export class PublicDiscoveryController {
     @Res() reply: FastifyReply,
   ) {
     if (!this.guardInternal(headers, reply)) return;
+    const scope = this.parseScopeHeaders(headers);
+    const now = resolveClockNow(headers['x-test-clock-iso'] as string | undefined);
+    const startedAt = Date.now();
     const parsed = SelectionRequestSchema.safeParse(body ?? {});
     if (!parsed.success) {
+      this.diagnosticsStore.record(
+        {
+          correlationId: scope.correlationId,
+          routeTemplate: '/internal/public/selection/check',
+          service: 'cinema-core',
+          scopeType: scope.scopeType,
+          executionMode: 'SELECTION_CHECK',
+          completeness: 'PARTIAL',
+          outcome: 'REJECTED',
+          issueCode: 'VALIDATION_ERROR',
+          httpStatus: 400,
+          durationMs: Date.now() - startedAt,
+          resultCount: 0,
+        },
+        now,
+      );
       return reply.code(400).send({
         error: { code: 'VALIDATION_ERROR', message: 'Invalid selection payload.', issues: parsed.error.issues },
       });
@@ -287,9 +330,27 @@ export class PublicDiscoveryController {
     const { statusCode, result } = await this.selectionService.verifySelection(
       parsed.data,
       {
-        now: resolveClockNow(headers['x-test-clock-iso'] as string | undefined),
+        now,
         testFault: headers['x-test-fault-inject'] as string | undefined,
+        accountStatus: scope.accountStatus,
+        emailVerified: scope.emailVerified,
       },
+    );
+    this.diagnosticsStore.record(
+      {
+        correlationId: scope.correlationId,
+        routeTemplate: '/internal/public/selection/check',
+        service: 'cinema-core',
+        scopeType: scope.scopeType,
+        executionMode: 'SELECTION_CHECK',
+        completeness: result.eligibleForBooking ? 'COMPLETE' : 'PARTIAL',
+        outcome: result.eligibleForBooking ? 'SUCCESS' : 'REJECTED',
+        issueCode: result.eligibleForBooking ? 'NONE' : 'SELECTION_REJECTED',
+        httpStatus: statusCode,
+        durationMs: Date.now() - startedAt,
+        resultCount: result.eligibleForBooking ? 1 : 0,
+      },
+      now,
     );
     return reply.code(statusCode).send(result);
   }
@@ -301,18 +362,53 @@ export class PublicDiscoveryController {
     @Res() reply: FastifyReply,
   ) {
     if (!this.guardInternal(headers, reply)) return;
+    const scope = this.parseScopeHeaders(headers);
+    const now = resolveClockNow(headers['x-test-clock-iso'] as string | undefined);
+    const startedAt = Date.now();
     const parsed = DiscoveryQuerySchema.safeParse(body ?? {});
     if (!parsed.success) {
+      this.diagnosticsStore.record(
+        {
+          correlationId: scope.correlationId,
+          routeTemplate: '/internal/discovery/search',
+          service: 'cinema-core',
+          scopeType: scope.scopeType,
+          executionMode: 'BROWSE',
+          completeness: 'PARTIAL',
+          outcome: 'REJECTED',
+          issueCode: 'VALIDATION_ERROR',
+          httpStatus: 400,
+          durationMs: Date.now() - startedAt,
+          resultCount: 0,
+        },
+        now,
+      );
       return reply.code(400).send({
         error: { code: 'VALIDATION_ERROR', message: 'Invalid discovery search query.', issues: parsed.error.issues },
       });
     }
 
-    const scope = this.parseScopeHeaders(headers);
     const page = await this.searchService.search(parsed.data, scope, {
-      now: resolveClockNow(headers['x-test-clock-iso'] as string | undefined),
+      now,
       testFault: headers['x-test-fault-inject'] as string | undefined,
     });
+    this.diagnosticsStore.record(
+      {
+        correlationId: scope.correlationId,
+        routeTemplate: '/internal/discovery/search',
+        service: 'cinema-core',
+        scopeType: scope.scopeType,
+        executionMode: page.executionMode,
+        completeness: page.completeness,
+        outcome: page.completeness === 'COMPLETE' ? 'SUCCESS' : 'PARTIAL',
+        issueCode: page.issues[0] ?? 'NONE',
+        httpStatus: 200,
+        durationMs: Date.now() - startedAt,
+        resultCount: page.items.length,
+        cursorReset: Boolean(page.cursorResetReason),
+      },
+      now,
+    );
     return reply.code(200).send(page);
   }
 
@@ -328,7 +424,7 @@ export class PublicDiscoveryController {
     if (scope.accountStatus === 'PENDING_CLOSURE') {
       const state: PersonalizationState = {
         scopeType: 'PUBLIC',
-        scopeMarker: scope.scopeMarker,
+        scopeMarker: 'public:default',
         stateRevision: 0,
         mode: 'OFF',
         status: 'PENDING_CLOSURE',
@@ -340,13 +436,32 @@ export class PublicDiscoveryController {
       return reply.code(200).send(state);
     }
 
-    if (scope.scopeType === 'ACCOUNT' && scope.accountId) {
-      const state = await this.accountPrefs.getState(scope.accountId);
-      return reply.code(200).send(state);
-    }
+    try {
+      if (scope.scopeType === 'ACCOUNT' && scope.accountId) {
+        if (process.env.D01_RECOVERY_UNCONFIRMED === 'true') {
+          const unconfirmed = await this.purgeService.reconcileAgainstExternalFence(
+            scope.accountId,
+          );
+          return reply.code(200).send(unconfirmed);
+        }
+        const state = await this.accountPrefs.getState(scope.accountId);
+        return reply.code(200).send(state);
+      }
 
-    const guestState = await this.guestLease.getState(scope.guestLeaseId, now);
-    return reply.code(200).send(guestState);
+      const guestState = await this.guestLease.getState(scope.guestLeaseId, now);
+      return reply.code(200).send(guestState);
+    } catch {
+      return reply.code(200).send({
+        scopeType: 'PUBLIC',
+        scopeMarker: 'public:default',
+        stateRevision: 0,
+        mode: 'OFF',
+        status: 'UNCONFIRMED',
+        guestLease: null,
+        learnedSummary: { preferredGenres: [], preferredCinemas: [], preferredFormats: [], signalCount: 0 },
+        issues: ['PERSONALIZATION_UNAVAILABLE', 'PERSONALIZATION_UNCONFIRMED'],
+      });
+    }
   }
 
   @Post('/internal/discovery/personalization/state')
@@ -371,23 +486,72 @@ export class PublicDiscoveryController {
       });
     }
 
-    if (scope.scopeType === 'ACCOUNT' && scope.accountId) {
-      try {
-        const updated = await this.accountPrefs.setMode(scope.accountId, parsed.data.mode, now);
+    try {
+      if (scope.scopeType === 'ACCOUNT' && scope.accountId) {
+        const updated = await this.accountPrefs.setMode(
+          scope.accountId,
+          parsed.data.mode,
+          now,
+          {
+            expectedRevision: parsed.data.expectedRevision,
+            operationId: parsed.data.operationId,
+          },
+        );
+        this.diagnosticsStore.record(
+          {
+            correlationId: scope.correlationId,
+            routeTemplate: '/internal/discovery/personalization/state',
+            service: 'cinema-core',
+            scopeType: scope.scopeType,
+            executionMode: 'PERSONALIZATION_CONTROL',
+            completeness: 'COMPLETE',
+            outcome: 'SUCCESS',
+            issueCode: 'NONE',
+            httpStatus: 200,
+            durationMs: 1,
+            resultCount: 1,
+          },
+          now,
+        );
         return reply.code(200).send(updated);
-      } catch (err) {
-        const e = err as Error & { statusCode?: number; code?: string };
-        return reply.code(e.statusCode ?? 403).send({
-          error: { code: e.code ?? 'PERSONALIZATION_RESTRICTED', message: e.message },
-        });
       }
-    }
 
-    const updatedGuest = await this.guestLease.setMode(
-      { leaseId: scope.guestLeaseId, mode: parsed.data.mode },
-      now,
-    );
-    return reply.code(200).send(updatedGuest);
+      const updatedGuest = await this.guestLease.setMode(
+        {
+          leaseId: scope.guestLeaseId,
+          mode: parsed.data.mode,
+          expectedRevision: parsed.data.expectedRevision,
+          operationId: parsed.data.operationId,
+        },
+        now,
+      );
+      this.diagnosticsStore.record(
+        {
+          correlationId: scope.correlationId,
+          routeTemplate: '/internal/discovery/personalization/state',
+          service: 'cinema-core',
+          scopeType: 'GUEST',
+          executionMode: 'PERSONALIZATION_CONTROL',
+          completeness: 'COMPLETE',
+          outcome: 'SUCCESS',
+          issueCode: 'NONE',
+          httpStatus: 200,
+          durationMs: 1,
+          resultCount: 1,
+        },
+        now,
+      );
+      return reply.code(200).send(updatedGuest);
+    } catch (err) {
+      const e = err as Error & { statusCode?: number; code?: string };
+      const status = e.statusCode ?? 503;
+      return reply.code(status).send({
+        error: {
+          code: e.code ?? 'PERSONALIZATION_UNAVAILABLE',
+          message: e.message,
+        },
+      });
+    }
   }
 
   @Post('/internal/discovery/personalization/reset')
@@ -404,27 +568,44 @@ export class PublicDiscoveryController {
       });
     }
     const scope = this.parseScopeHeaders(headers);
+    const now = resolveClockNow(headers['x-test-clock-iso'] as string | undefined);
 
-    if (scope.scopeType === 'ACCOUNT' && scope.accountId) {
-      const resetState = await this.resetService.resetAccountProfile(scope.accountId);
-      return reply.code(200).send(resetState);
+    try {
+      if (scope.scopeType === 'ACCOUNT' && scope.accountId) {
+        const resetState = await this.resetService.resetAccountProfile(
+          scope.accountId,
+          now,
+          {
+            expectedRevision: parsed.data.expectedRevision,
+            operationId: parsed.data.operationId,
+          },
+        );
+        return reply.code(200).send(resetState);
+      }
+
+      if (scope.guestLeaseId) {
+        const resetGuest = await this.guestLease.resetLease(scope.guestLeaseId, {
+          expectedRevision: parsed.data.expectedRevision,
+        });
+        return reply.code(200).send(resetGuest);
+      }
+
+      return reply.code(200).send({
+        scopeType: 'PUBLIC',
+        scopeMarker: 'public:default',
+        stateRevision: 0,
+        mode: 'OFF',
+        status: 'RESET',
+        guestLease: null,
+        learnedSummary: { preferredGenres: [], preferredCinemas: [], preferredFormats: [], signalCount: 0 },
+        issues: [],
+      });
+    } catch (err) {
+      const e = err as Error & { statusCode?: number; code?: string };
+      return reply.code(e.statusCode ?? 503).send({
+        error: { code: e.code ?? 'PERSONALIZATION_UNAVAILABLE', message: e.message },
+      });
     }
-
-    if (scope.guestLeaseId) {
-      const resetGuest = await this.guestLease.resetLease(scope.guestLeaseId);
-      return reply.code(200).send(resetGuest);
-    }
-
-    return reply.code(200).send({
-      scopeType: 'PUBLIC',
-      scopeMarker: 'public:default',
-      stateRevision: 0,
-      mode: 'OFF',
-      status: 'RESET',
-      guestLease: null,
-      learnedSummary: { preferredGenres: [], preferredCinemas: [], preferredFormats: [], signalCount: 0 },
-      issues: [],
-    });
   }
 
   @Post('/internal/discovery/signals')
@@ -442,33 +623,61 @@ export class PublicDiscoveryController {
     }
     const scope = this.parseScopeHeaders(headers);
     const now = resolveClockNow(headers['x-test-clock-iso'] as string | undefined);
+    const rawEpoch = headers['x-discovery-reset-epoch'] as string | undefined;
+    const expectedEpoch =
+      rawEpoch !== undefined && /^\d+$/.test(rawEpoch) ? Number(rawEpoch) : undefined;
 
     if (scope.accountStatus === 'PENDING_CLOSURE') {
       return reply.code(200).send({ accepted: false, reason: 'PENDING_CLOSURE' });
     }
 
-    if (scope.scopeType === 'ACCOUNT' && scope.accountId) {
-      const res = await this.signalsService.recordAccountSignal(
-        scope.accountId,
-        parsed.data,
-        now,
-      );
-      if (res.accepted) {
-        await this.learnService.aggregatePendingForAccount(scope.accountId, now);
+    try {
+      if (scope.scopeType === 'ACCOUNT' && scope.accountId) {
+        const res = await this.signalsService.recordAccountSignal(
+          scope.accountId,
+          parsed.data,
+          now,
+          { expectedEpoch },
+        );
+        if (res.accepted) {
+          await this.learnService.aggregatePendingForAccount(scope.accountId, now);
+        }
+        return reply.code(200).send(res);
       }
-      return reply.code(200).send(res);
-    }
 
-    if (scope.scopeType === 'GUEST' && scope.guestLeaseId) {
-      const res = await this.guestLease.recordSignal(
-        scope.guestLeaseId,
-        parsed.data,
-        now,
-      );
-      return reply.code(200).send(res);
+      if (scope.scopeType === 'GUEST' && scope.guestLeaseId) {
+        const res = await this.guestLease.recordSignal(
+          scope.guestLeaseId,
+          parsed.data,
+          now,
+        );
+        return reply.code(200).send(res);
+      }
+    } catch {
+      return reply.code(200).send({ accepted: false, reason: 'PERSONALIZATION_UNAVAILABLE' });
     }
 
     return reply.code(200).send({ accepted: false, reason: 'PERSONALIZATION_OFF' });
+  }
+
+  @Get('/internal/discovery/diagnostics')
+  async getDiagnostics(
+    @Headers() headers: Record<string, string | string[] | undefined>,
+    @Res() reply: FastifyReply,
+  ) {
+    if (!this.guardInternal(headers, reply)) return;
+    const now = resolveClockNow(headers['x-test-clock-iso'] as string | undefined);
+    const actorRole = (headers['x-diagnostic-actor-role'] as DiagnosticActorRole | undefined) ?? 'GUEST';
+    const token = headers['x-diagnostic-export-token'] as string | undefined;
+    try {
+      const events = this.diagnosticsStore.queryEvents({ role: actorRole, token }, now);
+      return reply.code(200).send({ events });
+    } catch (err) {
+      const e = err as Error & { statusCode?: number; code?: string };
+      return reply.code(e.statusCode ?? 403).send({
+        error: { code: e.code ?? 'FORBIDDEN_DIAGNOSTIC_ACCESS', message: e.message },
+      });
+    }
   }
 
   @Post('/internal/lifecycle/account-events')
@@ -501,8 +710,19 @@ export async function createCinemaCoreApp(
     options.pool ??
     new Pool({
       connectionString: process.env.CINEMA_CORE_DATABASE_URL,
+      max: Number(process.env.CINEMA_CORE_POOL_MAX ?? 15),
     });
   const ownPool = !options.pool;
+
+  // Separate search connection budget per ADR-0035 when pool is runtime-managed.
+  const searchPool =
+    options.searchPool ??
+    options.pool ??
+    new Pool({
+      connectionString: process.env.CINEMA_CORE_DATABASE_URL,
+      max: Number(process.env.SEARCH_POOL_MAX ?? 10),
+    });
+  const ownSearchPool = !options.searchPool && !options.pool;
 
   const fenceUrl = process.env.RECOVERY_FENCE_DATABASE_URL;
   const fencePool = options.fencePool ?? (fenceUrl ? new Pool({ connectionString: fenceUrl }) : undefined);
@@ -529,12 +749,15 @@ export async function createCinemaCoreApp(
   const showtimesRepo = new PublicShowtimesRepository(pool, catalogClient);
   const selectionService = new CheckSelectionService(pool, catalogClient);
   const semanticAdapter = new SemanticSearchAdapter({ mode: options.semanticMode });
+  const typesenseUrl = options.typesenseUrl ?? process.env.TYPESENSE_URL;
+  const typesenseApiKey = options.typesenseApiKey ?? process.env.TYPESENSE_API_KEY;
   const searchService = new DiscoverySearchService({
+    pool: searchPool,
     catalogClient,
     showtimesRepo,
     semanticAdapter,
-    typesenseUrl: options.typesenseUrl ?? process.env.TYPESENSE_URL,
-    typesenseApiKey: options.typesenseApiKey ?? process.env.TYPESENSE_API_KEY,
+    typesenseUrl,
+    typesenseApiKey,
     collectionPrefix: options.collectionPrefix,
     communityServiceUrl: options.communityServiceUrl ?? process.env.COMMUNITY_SERVICE_URL,
     internalServiceKey: internalKey,
@@ -543,43 +766,131 @@ export async function createCinemaCoreApp(
   const accountPrefs = new AccountPreferencesStore(pool);
   const guestLease = new GuestLeaseStore(leaseKv);
   const signalsService = new DiscoverySignalsService(pool);
-  const resetService = new ResetProfileService(pool);
+  const resetService = new ResetProfileService(pool, fencePool);
   const learnService = new LearnProfileService(pool);
   const purgeService = new PurgeExpiredService(pool, fencePool);
+  const diagnosticsStore = new DiscoveryDiagnosticsStore({
+    expectedExportToken:
+      options.diagnosticExportToken ?? process.env.DISCOVERY_DIAGNOSTIC_EXPORT_TOKEN ?? internalKey,
+  });
+  diagnosticsStore.startAutoPurge();
 
-  // Tie-break ranking hook enforcing Query-First + Exact-First invariant
-  searchService.setPersonalizationHook(async (cards, scope) => {
-    if (scope.scopeType === 'ACCOUNT' && scope.accountId) {
-      const state = await accountPrefs.getState(scope.accountId);
-      if (state.mode === 'ON' && state.status === 'ACTIVE') {
-        const ranked = rankWithPersonalizationTieBreak(cards, state.learnedSummary);
+  const purgeTimer = setInterval(() => {
+    purgeService.purgeExpiredSignals().catch(() => {});
+  }, 15 * 60 * 1000);
+  purgeTimer.unref?.();
+
+  let indexPipeline: ReturnType<typeof createBullMqIndexPipeline> | null = null;
+  let relayTimer: ReturnType<typeof setInterval> | null = null;
+  if (
+    typesenseUrl &&
+    typesenseApiKey &&
+    process.env.DISCOVERY_REDIS_URL &&
+    process.env.KAFKA_BROKERS
+  ) {
+    const writer = new HttpTypesenseIndexWriter({
+      baseUrl: typesenseUrl,
+      apiKey: typesenseApiKey,
+      collectionPrefix: options.collectionPrefix ?? process.env.TYPESENSE_COLLECTION_PREFIX,
+    });
+    const projector = new PublicationProjector(searchPool, writer);
+    await projector
+      .ensureGeneration({
+        generation: 1,
+        collectionName: `${options.collectionPrefix ?? process.env.TYPESENSE_COLLECTION_PREFIX ?? 'd01_dev'}_movies_search_g1`,
+        modelName: semanticAdapter.modelName,
+        preprocessVersion: semanticAdapter.preprocessVersion,
+        vectorSpace: semanticAdapter.vectorSpace,
+        vectorDimension: semanticAdapter.dimensions,
+        activate: true,
+      })
+      .catch(() => {});
+    indexPipeline = createBullMqIndexPipeline({
+      config: {
+        redisUrl: process.env.DISCOVERY_REDIS_URL,
+        kafkaBrokers: process.env.KAFKA_BROKERS.split(',').map((b) => b.trim()).filter(Boolean),
+        kafkaTopic: process.env.KAFKA_CATALOG_TOPIC ?? 'd01.catalog.publication.v1',
+      },
+      projector,
+      catalogClient,
+      semanticAdapter,
+    });
+    indexPipeline.startKafkaConsumer().catch(() => {});
+    relayTimer = setInterval(() => {
+      indexPipeline?.runRelayPass().catch(() => {});
+    }, 30 * 1000);
+    relayTimer.unref?.();
+  }
+
+  // Tie-break ranking hook enforcing Query-First + Exact-First invariant with fail-closed resilience
+  searchService.setPersonalizationHook(async (cards, scope, hookOpts) => {
+    const now = hookOpts?.now ?? new Date();
+    try {
+      if (scope.scopeType === 'ACCOUNT' && scope.accountId) {
+        if (process.env.D01_RECOVERY_UNCONFIRMED === 'true') {
+          const rec = await purgeService.reconcileAgainstExternalFence(scope.accountId);
+          return {
+            cards,
+            applied: false,
+            stateRevision: rec.stateRevision,
+            scopeMarker: rec.scopeMarker,
+            issues: rec.issues,
+          };
+        }
+        const state = await accountPrefs.getState(scope.accountId);
+        if (state.mode === 'ON' && state.status === 'ACTIVE') {
+          const ranked = rankWithPersonalizationTieBreak(cards, state.learnedSummary);
+          return {
+            cards: ranked,
+            applied: state.learnedSummary.signalCount > 0,
+            stateRevision: state.stateRevision,
+            scopeMarker: state.scopeMarker,
+          };
+        }
         return {
-          cards: ranked,
-          applied: state.learnedSummary.signalCount > 0,
+          cards,
+          applied: false,
           stateRevision: state.stateRevision,
+          scopeMarker: state.scopeMarker,
+          issues: state.status === 'UNCONFIRMED' ? ['PERSONALIZATION_UNCONFIRMED'] : undefined,
         };
       }
-      return { cards, applied: false, stateRevision: state.stateRevision };
-    }
-    if (scope.scopeType === 'GUEST' && scope.guestLeaseId) {
-      const state = await guestLease.getState(scope.guestLeaseId);
-      if (state.mode === 'ON' && state.status === 'ACTIVE') {
-        const ranked = rankWithPersonalizationTieBreak(cards, state.learnedSummary);
+      if (scope.scopeType === 'GUEST' && scope.guestLeaseId) {
+        const state = await guestLease.getState(scope.guestLeaseId, now);
+        if (state.mode === 'ON' && state.status === 'ACTIVE') {
+          const ranked = rankWithPersonalizationTieBreak(cards, state.learnedSummary);
+          return {
+            cards: ranked,
+            applied: state.learnedSummary.signalCount > 0,
+            stateRevision: state.stateRevision,
+            scopeMarker: state.scopeMarker,
+          };
+        }
         return {
-          cards: ranked,
-          applied: state.learnedSummary.signalCount > 0,
+          cards,
+          applied: false,
           stateRevision: state.stateRevision,
+          scopeMarker: state.scopeMarker,
+          issues: state.issues.length > 0 ? state.issues : undefined,
         };
       }
-      return { cards, applied: false, stateRevision: state.stateRevision };
+      return { cards, applied: false, stateRevision: 0, scopeMarker: 'public:default' };
+    } catch {
+      return {
+        cards,
+        applied: false,
+        stateRevision: 0,
+        scopeMarker: 'public:default',
+        issues: ['PERSONALIZATION_UNAVAILABLE', 'PERSONALIZATION_UNCONFIRMED'],
+      };
     }
-    return { cards, applied: false, stateRevision: 0 };
   });
 
   @Module({
     controllers: [PublicDiscoveryController],
     providers: [
       { provide: CORE_POOL, useValue: pool },
+      { provide: SEARCH_POOL, useValue: searchPool },
       { provide: CORE_INTERNAL_KEY, useValue: internalKey },
       { provide: CATALOG_OWNER_CLIENT, useValue: catalogClient },
       { provide: SHOWTIMES_REPO, useValue: showtimesRepo },
@@ -591,6 +902,7 @@ export async function createCinemaCoreApp(
       { provide: RESET_PROFILE_SERVICE, useValue: resetService },
       { provide: LEARN_PROFILE_SERVICE, useValue: learnService },
       { provide: PURGE_SERVICE, useValue: purgeService },
+      { provide: DIAGNOSTICS_STORE, useValue: diagnosticsStore },
     ],
   })
   class RuntimeCinemaCoreModule {}
@@ -604,7 +916,12 @@ export async function createCinemaCoreApp(
     .getHttpAdapter()
     .getInstance()
     .addHook('onClose', async () => {
+      diagnosticsStore.stopAutoPurge();
+      clearInterval(purgeTimer);
+      if (relayTimer) clearInterval(relayTimer);
+      if (indexPipeline) await indexPipeline.close().catch(() => {});
       if (ownPool) await pool.end();
+      if (ownSearchPool) await searchPool.end();
       if (ownFencePool && fencePool) await fencePool.end();
       if (redisClient) await redisClient.quit().catch(() => {});
     });
@@ -616,7 +933,7 @@ export async function createCinemaCoreApp(
 const isMainModule =
   typeof process !== 'undefined' &&
   Array.isArray(process.argv) &&
-  process.argv[1]?.endsWith('main.ts');
+  (process.argv[1]?.endsWith('main.ts') || process.argv[1]?.endsWith('main.js'));
 
 if (isMainModule) {
   const databaseUrl = process.env.CINEMA_CORE_DATABASE_URL;

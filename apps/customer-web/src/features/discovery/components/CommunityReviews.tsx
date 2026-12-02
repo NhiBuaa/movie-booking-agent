@@ -7,13 +7,18 @@ import styles from '../styles/reviews.module.css';
 
 interface CommunityReviewsProps {
   reviews: ReviewItem[];
+  spotlightMovieSlug?: string | null;
   communityStatus?: 'OK' | 'UNCONFIGURED' | 'DEGRADED';
 }
 
 export const CommunityReviews: React.FC<CommunityReviewsProps> = ({
   reviews,
+  spotlightMovieSlug = null,
   communityStatus = 'OK',
 }) => {
+  const detailHref = spotlightMovieSlug
+    ? `/movies/${encodeURIComponent(spotlightMovieSlug)}`
+    : '/search';
   const statusCopy =
     communityStatus !== 'OK'
       ? 'TẠM CHƯA TẢI ĐƯỢC ĐÁNH GIÁ TỪ DỊCH VỤ CỘNG ĐỒNG'
@@ -57,7 +62,7 @@ export const CommunityReviews: React.FC<CommunityReviewsProps> = ({
       )}
 
       <div className={styles.allReviewsCenter} data-discovery-reveal>
-        <Link href="/movies/chuyen-tau-cuoi-he" className={styles.allReviewsBtn}>
+        <Link href={detailHref} className={styles.allReviewsBtn}>
           <span>XEM CHI TIẾT PHIM VÀ ĐÁNH GIÁ</span>
           <ArrowRight size={14} className={styles.arrowIcon} aria-hidden="true" />
         </Link>

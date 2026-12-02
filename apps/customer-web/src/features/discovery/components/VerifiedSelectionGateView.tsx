@@ -88,9 +88,9 @@ export function VerifiedSelectionGateView({ data }: VerifiedSelectionGateViewPro
             <div>
               <dt className={styles.definitionLabel}>Giá vé xác nhận</dt>
               <dd className={styles.definitionValue}>
-                {sel.showtime
-                  ? `${sel.showtime.basePriceVnd.toLocaleString('vi-VN')} ${sel.showtime.currency}`
-                  : 'Chưa xác nhận'}
+                {sel.showtime && sel.showtime.basePriceVnd !== null
+                  ? `${sel.showtime.basePriceVnd.toLocaleString('vi-VN')} ${sel.showtime.currency}${sel.showtime.priceConfirmed === false ? ' (chưa xác nhận giá cuối)' : ''}`
+                  : 'Chưa xác nhận công bố'}
               </dd>
             </div>
           </dl>
@@ -126,6 +126,18 @@ export function VerifiedSelectionGateView({ data }: VerifiedSelectionGateViewPro
     );
   }
 
+  const needsAuthOrVerification = data.issues.some((issue) =>
+    [
+      'BOOKING_PREREQUISITE_REQUIRED',
+      'EMAIL_VERIFICATION_REQUIRED',
+      'IDENTITY_UNCONFIRMED',
+      'LOGIN_REQUIRED',
+    ].includes(issue),
+  );
+  const loginHref = data.returnToPath
+    ? `/auth/login?next=${encodeURIComponent(data.returnToPath)}`
+    : '/auth/login';
+
   return (
     <main className={styles.pageContainerNarrow}>
       <div
@@ -141,7 +153,12 @@ export function VerifiedSelectionGateView({ data }: VerifiedSelectionGateViewPro
           </p>
         )}
         <div className={styles.actionRow}>
-          <Link href="/" className={styles.btnPrimary}>
+          {needsAuthOrVerification && (
+            <Link href={loginHref} className={styles.btnPrimary}>
+              Đăng nhập / Xác minh tài khoản (A-02)
+            </Link>
+          )}
+          <Link href="/" className={needsAuthOrVerification ? styles.btnSecondary : styles.btnPrimary}>
             Về trang khám phá phim
           </Link>
           <Link href="/cinemas" className={styles.btnSecondary}>

@@ -35,28 +35,42 @@ export const DiscoveryCompletenessSchema = z.enum([
 
 export const DiscoveryIssueCode = {
   CATALOG_DEGRADED: 'CATALOG_DEGRADED',
+  CATALOG_UNAVAILABLE: 'CATALOG_UNAVAILABLE',
   CORE_DEGRADED: 'CORE_DEGRADED',
+  SCHEDULE_UNAVAILABLE: 'SCHEDULE_UNAVAILABLE',
   COMMUNITY_DEGRADED: 'COMMUNITY_DEGRADED',
+  REVIEWS_UNAVAILABLE: 'REVIEWS_UNAVAILABLE',
   SEARCH_INDEX_DEGRADED: 'SEARCH_INDEX_DEGRADED',
+  INDEX_UNAVAILABLE: 'INDEX_UNAVAILABLE',
   SEMANTIC_UNAVAILABLE: 'SEMANTIC_UNAVAILABLE',
   SEMANTIC_GATE_PENDING: 'SEMANTIC_GATE_PENDING',
   IDENTITY_UNCONFIRMED: 'IDENTITY_UNCONFIRMED',
   PERSONALIZATION_EXPIRED: 'PERSONALIZATION_EXPIRED',
   PERSONALIZATION_UNAVAILABLE: 'PERSONALIZATION_UNAVAILABLE',
+  PERSONALIZATION_UNCONFIRMED: 'PERSONALIZATION_UNCONFIRMED',
+  PRICE_UNCONFIRMED: 'PRICE_UNCONFIRMED',
+  RESULT_INCOMPLETE: 'RESULT_INCOMPLETE',
 } as const;
 export type DiscoveryIssueCode =
   (typeof DiscoveryIssueCode)[keyof typeof DiscoveryIssueCode];
 
 export const DiscoveryIssueCodeSchema = z.enum([
   DiscoveryIssueCode.CATALOG_DEGRADED,
+  DiscoveryIssueCode.CATALOG_UNAVAILABLE,
   DiscoveryIssueCode.CORE_DEGRADED,
+  DiscoveryIssueCode.SCHEDULE_UNAVAILABLE,
   DiscoveryIssueCode.COMMUNITY_DEGRADED,
+  DiscoveryIssueCode.REVIEWS_UNAVAILABLE,
   DiscoveryIssueCode.SEARCH_INDEX_DEGRADED,
+  DiscoveryIssueCode.INDEX_UNAVAILABLE,
   DiscoveryIssueCode.SEMANTIC_UNAVAILABLE,
   DiscoveryIssueCode.SEMANTIC_GATE_PENDING,
   DiscoveryIssueCode.IDENTITY_UNCONFIRMED,
   DiscoveryIssueCode.PERSONALIZATION_EXPIRED,
   DiscoveryIssueCode.PERSONALIZATION_UNAVAILABLE,
+  DiscoveryIssueCode.PERSONALIZATION_UNCONFIRMED,
+  DiscoveryIssueCode.PRICE_UNCONFIRMED,
+  DiscoveryIssueCode.RESULT_INCOMPLETE,
 ]);
 
 export const PersonalizationScopeType = {
@@ -157,6 +171,7 @@ export const PublicShowtimeSnippetSchema = z.object({
   availableSeatsCount: z.number().int().nonnegative().nullable(),
   availabilityState: ShowtimeAvailabilityStateSchema,
   salesState: ShowtimeSalesStateSchema,
+  offerRevision: z.number().int().positive().optional(),
   bookingCutoffAt: z.string().datetime({ offset: true }).optional(),
 });
 export type PublicShowtimeSnippet = z.infer<typeof PublicShowtimeSnippetSchema>;
@@ -285,6 +300,7 @@ export const SelectionRequestSchema = z.strictObject({
   cinemaId: z.string().regex(SAFE_ID_RE),
   showtimeId: z.string().regex(SAFE_ID_RE),
   expectedCatalogVersion: z.number().int().positive().optional(),
+  seenOfferRevision: z.number().int().positive().optional(),
   expectedBasePriceVnd: z.number().int().nonnegative().optional(),
 });
 export type SelectionRequest = z.infer<typeof SelectionRequestSchema>;
@@ -304,6 +320,9 @@ export const SelectionResultSchema = z.strictObject({
   eligibleForBooking: z.boolean(),
   status: SelectionStatusSchema,
   handoffBoundary: z.literal('BEFORE_SEAT_HOLD'),
+  checkedAt: z.string().datetime({ offset: true }).optional(),
+  offerChanged: z.boolean().optional(),
+  offerRevision: z.number().int().positive().optional(),
   movie: z
     .object({
       movieId: z.string().regex(SAFE_ID_RE),
@@ -332,9 +351,10 @@ export const SelectionResultSchema = z.strictObject({
       localDate: z.string().regex(DATE_RE),
       localTime: z.string().regex(TIME_RE),
       format: z.string().min(1),
-      basePriceVnd: z.number().int().nonnegative(),
+      basePriceVnd: z.number().int().nonnegative().nullable(),
+      priceConfirmed: z.boolean().optional(),
       currency: z.literal('VND'),
-      availableSeatsCount: z.number().int().nonnegative(),
+      availableSeatsCount: z.number().int().nonnegative().nullable(),
       salesState: ShowtimeSalesStateSchema,
       bookingCutoffAt: z.string().datetime({ offset: true }),
     })
@@ -397,6 +417,7 @@ export type PersonalizationState = z.infer<typeof PersonalizationStateSchema>;
 export const PersonalizationStateUpdateRequestSchema = z.strictObject({
   mode: z.enum(['ON', 'OFF']),
   expectedRevision: z.number().int().nonnegative().optional(),
+  operationId: z.string().regex(SAFE_ID_RE).optional(),
 });
 export type PersonalizationStateUpdateRequest = z.infer<
   typeof PersonalizationStateUpdateRequestSchema
@@ -404,6 +425,7 @@ export type PersonalizationStateUpdateRequest = z.infer<
 
 export const PersonalizationResetRequestSchema = z.strictObject({
   expectedRevision: z.number().int().nonnegative().optional(),
+  operationId: z.string().regex(SAFE_ID_RE).optional(),
 });
 export type PersonalizationResetRequest = z.infer<
   typeof PersonalizationResetRequestSchema
@@ -416,6 +438,7 @@ export const DiscoverySignalRequestSchema = z.strictObject({
     'CINEMA_VIEW',
     'SHOWTIME_SELECT',
     'FORMAT_SELECT',
+    'DECLARED_PREFERENCE',
   ]),
   movieId: z.string().regex(SAFE_ID_RE).optional(),
   cinemaId: z.string().regex(SAFE_ID_RE).optional(),
@@ -469,14 +492,21 @@ export const DiagnosticIssueCodeSchema = z.enum([
   'RATE_LIMITED',
   'SELECTION_REJECTED',
   DiscoveryIssueCode.CATALOG_DEGRADED,
+  DiscoveryIssueCode.CATALOG_UNAVAILABLE,
   DiscoveryIssueCode.CORE_DEGRADED,
+  DiscoveryIssueCode.SCHEDULE_UNAVAILABLE,
   DiscoveryIssueCode.COMMUNITY_DEGRADED,
+  DiscoveryIssueCode.REVIEWS_UNAVAILABLE,
   DiscoveryIssueCode.SEARCH_INDEX_DEGRADED,
+  DiscoveryIssueCode.INDEX_UNAVAILABLE,
   DiscoveryIssueCode.SEMANTIC_UNAVAILABLE,
   DiscoveryIssueCode.SEMANTIC_GATE_PENDING,
   DiscoveryIssueCode.IDENTITY_UNCONFIRMED,
   DiscoveryIssueCode.PERSONALIZATION_EXPIRED,
   DiscoveryIssueCode.PERSONALIZATION_UNAVAILABLE,
+  DiscoveryIssueCode.PERSONALIZATION_UNCONFIRMED,
+  DiscoveryIssueCode.PRICE_UNCONFIRMED,
+  DiscoveryIssueCode.RESULT_INCOMPLETE,
 ]);
 
 /**
@@ -485,6 +515,13 @@ export const DiagnosticIssueCodeSchema = z.enum([
  */
 export const DiagnosticEventSchema = z.strictObject({
   eventId: z.string().regex(SAFE_ID_RE),
+  correlationId: z.string().regex(SAFE_ID_RE).optional(),
+  routeTemplate: z
+    .string()
+    .min(1)
+    .max(160)
+    .refine((v) => !v.includes('?'), 'routeTemplate must not contain query strings')
+    .optional(),
   service: z.enum(['customer-web', 'catalog-service', 'cinema-core', 'community-service']),
   occurredAt: z.string().datetime({ offset: true }),
   retentionExpiresAt: z.string().datetime({ offset: true }),
@@ -509,6 +546,10 @@ export const DiagnosticEventSchema = z.strictObject({
   generation: z.number().int().positive().optional(),
   catalogVersion: z.number().int().positive().optional(),
   numUpdated: z.number().int().nonnegative().optional(),
+  modelName: z.string().min(1).max(128).optional(),
+  preprocessVersion: z.string().min(1).max(64).optional(),
+  buildSha: z.string().min(1).max(64).optional(),
+  environment: z.string().min(1).max(32).optional(),
 });
 export type DiagnosticEvent = z.infer<typeof DiagnosticEventSchema>;
 
@@ -516,6 +557,17 @@ export function exportDiscoveryJsonSchemas(): Record<string, Record<string, unkn
   return {
     DiscoveryQuery: z.toJSONSchema(DiscoveryQuerySchema) as Record<string, unknown>,
     DiscoveryPage: z.toJSONSchema(DiscoveryPageSchema) as Record<string, unknown>,
+    DiscoveryMovieDetailDto: z.toJSONSchema(
+      DiscoveryMovieDetailDtoSchema,
+    ) as Record<string, unknown>,
+    DiscoveryCinemaSummaryDto: z.toJSONSchema(
+      DiscoveryCinemaSummaryDtoSchema,
+    ) as Record<string, unknown>,
+    DiscoveryCinemaDetailDto: z.toJSONSchema(
+      DiscoveryCinemaDetailDtoSchema,
+    ) as Record<string, unknown>,
+    PublicReviewDto: z.toJSONSchema(PublicReviewDtoSchema) as Record<string, unknown>,
+    PublicReviewsPage: z.toJSONSchema(PublicReviewsPageSchema) as Record<string, unknown>,
     SelectionRequest: z.toJSONSchema(SelectionRequestSchema) as Record<string, unknown>,
     SelectionResult: z.toJSONSchema(SelectionResultSchema) as Record<string, unknown>,
     PersonalizationState: z.toJSONSchema(PersonalizationStateSchema) as Record<string, unknown>,

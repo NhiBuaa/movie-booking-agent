@@ -32,6 +32,9 @@ export interface QuickBookingDynamicOptions {
     date: string;
     label: string;
     salesState: string;
+    format?: string;
+    basePriceVnd?: number | null;
+    offerRevision?: number;
   }>;
 }
 
@@ -78,9 +81,8 @@ export function mapDiscoveryCardToMovieItem(
     ageRating: card.ageRating,
     durationMinutes: card.durationMinutes,
     genres: card.genres,
-    posterUrl: card.posterUrl ?? '/images/artworks/poster_chuyen_tau_cuoi_he.png',
-    backdropUrl:
-      card.backdropUrl ?? card.posterUrl ?? '/images/artworks/backdrop_chuyen_tau_cuoi_he.png',
+    posterUrl: card.posterUrl ?? '',
+    backdropUrl: card.backdropUrl ?? card.posterUrl ?? '',
     isHero: index === 0 || card.slug === 'chuyen-tau-cuoi-he',
     status: card.releaseStatus === 'COMING_SOON' ? 'upcoming' : 'showing',
   };
@@ -91,6 +93,7 @@ export function mapHomeDiscoveryToViewProps(data: HomeDiscoveryPageData): {
   movies: MovieItem[];
   featuredCinemas: CinemaItem[];
   reviews: ReviewItem[];
+  spotlightMovieSlug: string | null;
   quickOptions: QuickBookingDynamicOptions;
 } {
   const rawMovies = data.movies.map((m, idx) => mapDiscoveryCardToMovieItem(m, idx));
@@ -148,14 +151,30 @@ export function mapHomeDiscoveryToViewProps(data: HomeDiscoveryPageData): {
         date: s.localDate,
         label: `${s.localTime} · ${s.format}`,
         salesState: s.salesState,
+        format: s.format,
+        basePriceVnd: s.basePriceVnd,
+        offerRevision: s.offerRevision,
       })),
   };
+
+  const reviews: ReviewItem[] = (data.reviews ?? []).map((r) => ({
+    id: r.reviewId,
+    author: r.authorDisplayName,
+    badge: r.isVerifiedTicket ? 'Đã mua vé xác thực' : 'Đánh giá công khai',
+    rating: `${r.rating}/5 ★`,
+    sentiment: r.hasSpoiler
+      ? r.spoilerLabel ?? 'Có tiết lộ nội dung'
+      : 'Công khai từ Cộng đồng',
+    quote: r.body,
+    movieSlug: heroMovie?.slug,
+  }));
 
   return {
     heroMovie,
     movies,
     featuredCinemas,
-    reviews: [],
+    reviews,
+    spotlightMovieSlug: heroMovie?.slug ?? null,
     quickOptions,
   };
 }
@@ -206,11 +225,12 @@ export function mapMovieDetailToViewProps(data: MovieDetailPageData): {
               time: slot.localTime,
               format: slot.format,
               screen: slot.auditoriumName ?? slot.format,
-              price: slot.basePriceVnd ?? 0,
+              price: slot.basePriceVnd,
               priceFormatted: formatPriceLabel(slot.basePriceVnd, slot.priceConfirmed),
               salesState: slot.salesState,
               availabilityState: slot.availabilityState,
               priceConfirmed: slot.priceConfirmed,
+              offerRevision: slot.offerRevision,
               status:
                 slot.salesState !== 'OPEN' || slot.availabilityState === 'SALES_STOPPED'
                   ? 'sold_out'
@@ -238,11 +258,7 @@ export function mapMovieDetailToViewProps(data: MovieDetailPageData): {
         category: item.mediaType === 'TEASER' ? 'teaser' : 'trailer',
         duration: `${minsStr}:${secsStr}`,
         durationSeconds: secs,
-        thumbnailUrl:
-          item.thumbnailUrl ??
-          m.backdropUrl ??
-          m.posterUrl ??
-          '/images/artworks/backdrop_chuyen_tau_cuoi_he.png',
+        thumbnailUrl: item.thumbnailUrl ?? m.backdropUrl ?? m.posterUrl ?? '',
         videoUrl: item.url,
         officialTitle: `${m.title.toUpperCase()} — ${item.title.toUpperCase()}`,
         credits: `${m.director ? `Đạo diễn: ${m.director}` : ''}${m.cast?.length ? ` · Diễn viên: ${m.cast.join(', ')}` : ''}`,
@@ -287,7 +303,7 @@ export function mapMovieDetailToViewProps(data: MovieDetailPageData): {
     title: rel.title,
     slug: rel.slug,
     genre: rel.genres.join(' / '),
-    posterUrl: rel.posterUrl ?? '/images/artworks/poster_chuyen_tau_cuoi_he.png',
+    posterUrl: rel.posterUrl ?? '',
   }));
 
   const reviews: MovieReviewItem[] = data.reviews.map((r) => ({
@@ -326,11 +342,10 @@ export function mapMovieDetailToViewProps(data: MovieDetailPageData): {
     formats: m.formats,
     cineScore: data.ratingSummary?.averageScore ?? 0,
     reviewsCount: data.ratingSummary?.totalReviews ?? 0,
-    posterUrl: m.posterUrl ?? '/images/artworks/poster_chuyen_tau_cuoi_he.png',
-    backdropUrl:
-      m.backdropUrl ?? m.posterUrl ?? '/images/artworks/backdrop_chuyen_tau_cuoi_he.png',
+    posterUrl: m.posterUrl ?? '',
+    backdropUrl: m.backdropUrl ?? m.posterUrl ?? '',
     trailerUrl: videos[0]?.videoUrl ?? '',
-    trailerDuration: videos[0]?.duration ?? '00:00',
+    trailerDuration: videos[0]?.duration ?? '',
     galleryCount: photos.length,
     schedule,
     reviews,
@@ -351,15 +366,15 @@ export function mapCinemaDirectoryToViewProps(
     id: c.cinemaId,
     name: c.name,
     slug: c.slug,
+    city: c.city,
     statusText:
       (c.activeShowtimesCount ?? 0) > 0
         ? `Đang mở bán · ${c.activeShowtimesCount} suất`
         : 'Đang mở cửa',
     isOpen: true,
     address: c.address,
-    distanceKm: 1.5,
     formats: c.formats,
-    imageUrl: c.imageUrl ?? '/images/cinemas/cgv-dong-khoi-lounge.png',
+    imageUrl: c.imageUrl ?? '',
   }));
 }
 
@@ -418,14 +433,19 @@ export function mapCinemaDetailToViewProps(
           slots: slots.map((s) => ({
             id: s.showtimeId,
             time: s.localTime,
-            price: s.basePriceVnd ?? 0,
+            format: s.format,
+            price: s.basePriceVnd,
             priceFormatted: formatPriceLabel(s.basePriceVnd, s.priceConfirmed),
-            availableSeats: s.availableSeatsCount ?? 0,
+            availableSeats: s.availableSeatsCount,
             salesState: s.salesState,
             availabilityState: s.availabilityState,
             priceConfirmed: s.priceConfirmed,
+            offerRevision: s.offerRevision,
             localDate: s.localDate,
-            isHot: (s.availableSeatsCount ?? 99) <= 15 && s.salesState === 'OPEN',
+            isHot:
+              s.availableSeatsCount !== null &&
+              s.availableSeatsCount <= 15 &&
+              s.salesState === 'OPEN',
           })),
         };
       });
@@ -434,7 +454,7 @@ export function mapCinemaDetailToViewProps(
         id: movieId,
         title: meta?.title ?? movieId,
         slug: meta?.slug ?? movieId,
-        posterUrl: meta?.posterUrl ?? '/images/artworks/poster_chuyen_tau_cuoi_he.png',
+        posterUrl: meta?.posterUrl ?? '',
         ageRating: meta?.ageRating ?? 'T13',
         durationMinutes: meta?.durationMinutes ?? 110,
         genres: meta?.genres ?? [],
@@ -454,11 +474,9 @@ export function mapCinemaDetailToViewProps(
     address: c.address,
     district: c.district ?? '',
     city: c.city,
-    distanceKm: 1.5,
-    hotline: '1900 6017',
     mapQuery: `https://maps.google.com/?q=${encodeURIComponent(c.name)}`,
     billboardTag: `CINEMA · ${c.name.toUpperCase()}`,
-    billboardImageUrl: c.imageUrl ?? '/images/cinemas/cgv-dong-khoi-billboard.png',
+    billboardImageUrl: c.imageUrl ?? '',
     amenities: c.amenities.map((label, idx) => ({
       id: `amen_${idx}`,
       iconName: idx % 4 === 0 ? 'film' : idx % 4 === 1 ? 'food' : idx % 4 === 2 ? 'car' : 'wheelchair',

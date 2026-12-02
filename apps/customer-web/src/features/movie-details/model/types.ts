@@ -14,12 +14,13 @@ export interface ShowtimeSlot {
   time: string; // e.g. "18:15", "19:30", "20:45", "21:30"
   format: string;
   screen: string;
-  price: number;
+  price: number | null;
   priceFormatted: string;
   status: 'available' | 'almost_full' | 'sold_out';
   salesState?: string;
   availabilityState?: string;
   priceConfirmed?: boolean;
+  offerRevision?: number;
 }
 
 export interface CinemaShowtimeGroup {
@@ -88,5 +89,5 @@ export type MovieTabId = 'showtimes' | 'info' | 'reviews';
 
 export interface ShowtimeFilterState {
   selectedDate: string; // "04/11" | "05/11"
-  selectedFormat: 'ALL' | '2D' | 'IMAX';
+  selectedFormat: string;
 }

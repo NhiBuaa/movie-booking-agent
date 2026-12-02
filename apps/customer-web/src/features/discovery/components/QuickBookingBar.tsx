@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { Zap, ChevronDown, Check, ArrowRight } from 'lucide-react';
 import type { QuickBookingDynamicOptions } from '../model/owner-mappers';
+import { verifyShowtimeSelection } from '../model/selection-client';
 import panelStyles from '../styles/discovery-panels.module.css';
 import styles from '../styles/quick-booking.module.css';
 
@@ -67,32 +68,21 @@ export const QuickBookingBar: React.FC<QuickBookingBarProps> = ({
     if (!isReadyToBook || verifying) return;
     setVerifying(true);
     setBookingError(null);
+    const chosen = QUICK_BOOKING_OPTIONS.showtimes.find((s) => s.id === selectedShowtimeId);
     try {
-      const res = await fetch('/api/discovery/selection', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          movieId: selectedMovieId,
-          cinemaId: selectedCinemaId,
-          showtimeId: selectedShowtimeId,
-        }),
+      const outcome = await verifyShowtimeSelection({
+        movieId: selectedMovieId,
+        cinemaId: selectedCinemaId,
+        showtimeId: selectedShowtimeId,
+        expectedBasePriceVnd: chosen?.basePriceVnd ?? undefined,
+        seenOfferRevision: chosen?.offerRevision,
+        format: chosen?.format,
       });
-      const json = (await res.json().catch(() => null)) as {
-        success?: boolean;
-        data?: { eligibleForBooking?: boolean; nextStep?: { seatRoute?: string; message?: string } };
-        error?: { message?: string };
-      } | null;
-      if (!res.ok || !json?.success || !json.data?.eligibleForBooking) {
-        setBookingError(
-          json?.error?.message ?? 'Suất chiếu không còn đủ điều kiện đặt vé.',
-        );
+      if (!outcome.ok) {
+        setBookingError(outcome.message);
         return;
       }
-      router.push(
-        `/showtimes/${encodeURIComponent(selectedShowtimeId)}/seats?movieId=${encodeURIComponent(selectedMovieId)}&cinemaId=${encodeURIComponent(selectedCinemaId)}`,
-      );
-    } catch {
-      setBookingError('Không thể xác minh suất chiếu. Vui lòng thử lại.');
+      router.push(outcome.href);
     } finally {
       setVerifying(false);
     }

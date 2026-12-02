@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   DiagnosticEventSchema,
   type DiagnosticEvent,
@@ -23,6 +23,8 @@ export interface DiagnosticReadActor {
 
 export interface RawDiagnosticCandidate {
   eventId?: string;
+  correlationId?: string;
+  routeTemplate?: string;
   service: DiagnosticEvent['service'];
   occurredAt?: string | Date;
   retentionDays?: number;
@@ -39,8 +41,20 @@ export interface RawDiagnosticCandidate {
   generation?: number;
   catalogVersion?: number;
   numUpdated?: number;
+  modelName?: string;
+  preprocessVersion?: string;
+  buildSha?: string;
+  environment?: string;
   // Intentionally accepted at call site only to guarantee allowlist stripping (never stored):
   [extraKey: string]: unknown;
+}
+
+function safeTokenMatch(provided: string | undefined, expected: string): boolean {
+  if (!provided) return false;
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
 }
 
 export function sanitizeToDiagnosticEvent(
@@ -57,10 +71,15 @@ export function sanitizeToDiagnosticEvent(
   const expiresAt = new Date(occurred.getTime() + boundedDays * 24 * 60 * 60 * 1000);
   const maxAllowedExpiry = new Date(occurred.getTime() + SEVEN_DAYS_MS);
   const effectiveExpiry = expiresAt > maxAllowedExpiry ? maxAllowedExpiry : expiresAt;
+  const cleanRouteTemplate = candidate.routeTemplate
+    ? candidate.routeTemplate.split('?')[0]?.slice(0, 160)
+    : undefined;
 
   // Strict allowlist construction — never spreads candidate keys.
   const allowlisted: DiagnosticEvent = {
     eventId: candidate.eventId ?? `diag_${randomUUID()}`,
+    ...(candidate.correlationId ? { correlationId: candidate.correlationId } : {}),
+    ...(cleanRouteTemplate ? { routeTemplate: cleanRouteTemplate } : {}),
     service: candidate.service,
     occurredAt: occurred.toISOString(),
     retentionExpiresAt: effectiveExpiry.toISOString(),
@@ -83,6 +102,12 @@ export function sanitizeToDiagnosticEvent(
       ? { catalogVersion: candidate.catalogVersion }
       : {}),
     ...(candidate.numUpdated !== undefined ? { numUpdated: candidate.numUpdated } : {}),
+    ...(candidate.modelName ? { modelName: candidate.modelName } : {}),
+    ...(candidate.preprocessVersion
+      ? { preprocessVersion: candidate.preprocessVersion }
+      : {}),
+    ...(candidate.buildSha ? { buildSha: candidate.buildSha } : {}),
+    ...(candidate.environment ? { environment: candidate.environment } : {}),
   };
 
   return DiagnosticEventSchema.parse(allowlisted);
@@ -110,7 +135,15 @@ export function verifyProjectOwnerDiagnosticAccess(
       code: 'FORBIDDEN_DIAGNOSTIC_ACCESS',
     };
   }
-  if (expectedExportToken && actor.token !== expectedExportToken) {
+  const effectiveToken = expectedExportToken?.trim();
+  if (process.env.NODE_ENV === 'production' && !effectiveToken) {
+    return {
+      authorized: false,
+      status: 403,
+      code: 'DIAGNOSTIC_TOKEN_NOT_CONFIGURED',
+    };
+  }
+  if (effectiveToken && !safeTokenMatch(actor.token, effectiveToken)) {
     return {
       authorized: false,
       status: 403,
@@ -123,14 +156,21 @@ export function verifyProjectOwnerDiagnosticAccess(
 export class DiscoveryDiagnosticsStore {
   private events: DiagnosticEvent[] = [];
   private readonly expectedExportToken?: string;
+  private readonly maxEvents: number;
+  private purgeTimer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(options?: { expectedExportToken?: string }) {
+  constructor(options?: { expectedExportToken?: string; maxEvents?: number }) {
     this.expectedExportToken = options?.expectedExportToken;
+    this.maxEvents = options?.maxEvents ?? 2000;
   }
 
   record(candidate: RawDiagnosticCandidate, now: Date = new Date()): DiagnosticEvent {
+    this.purgeExpired(now);
     const sanitized = sanitizeToDiagnosticEvent(candidate, now);
     this.events.push(sanitized);
+    if (this.events.length > this.maxEvents) {
+      this.events.splice(0, this.events.length - this.maxEvents);
+    }
     return sanitized;
   }
 
@@ -141,6 +181,21 @@ export class DiscoveryDiagnosticsStore {
       (evt) => new Date(evt.retentionExpiresAt).getTime() > nowMs,
     );
     return before - this.events.length;
+  }
+
+  startAutoPurge(intervalMs = 60 * 60 * 1000): void {
+    if (this.purgeTimer) return;
+    this.purgeTimer = setInterval(() => {
+      this.purgeExpired(new Date());
+    }, intervalMs);
+    this.purgeTimer.unref?.();
+  }
+
+  stopAutoPurge(): void {
+    if (this.purgeTimer) {
+      clearInterval(this.purgeTimer);
+      this.purgeTimer = null;
+    }
   }
 
   queryEvents(

@@ -23,3 +23,11 @@ CREATE TABLE IF NOT EXISTS account_deletion_fences (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 ALTER TABLE account_deletion_fences OWNER TO fence_owner;
+
+CREATE TABLE IF NOT EXISTS account_reset_fences (
+  account_id TEXT PRIMARY KEY,
+  reset_epoch BIGINT NOT NULL DEFAULT 1,
+  cleanup_id TEXT NOT NULL,
+  reset_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+ALTER TABLE account_reset_fences OWNER TO fence_owner;

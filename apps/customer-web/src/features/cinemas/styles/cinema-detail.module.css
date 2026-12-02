@@ -1,5 +1,5 @@
 .detailPage {
-  background-color: var(--color-carbone-nero, #0a0a0a);
+  background-color: #000000;
   color: var(--color-bianco-ferrari, #ffffff);
   min-height: 100vh;
   padding-bottom: 80px;
@@ -343,4 +343,24 @@
 .slotSeatsHot {
   color: #FF5A4E;
   font-weight: 500;
+}
+
+@media (max-width: 768px) {
+  .container {
+    padding: 0 16px;
+  }
+  .movieShowtimeCard {
+    padding: 16px;
+    gap: 16px;
+  }
+  .movieMetaCol {
+    width: 100%;
+  }
+  .verticalDivider {
+    display: none;
+  }
+  .showtimesCol {
+    min-width: 0;
+    width: 100%;
+  }
 }

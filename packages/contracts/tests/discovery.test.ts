@@ -3,12 +3,15 @@ import {
   AccountLifecycleEventSchema,
   CatalogPublicationEventSchema,
   DiagnosticEventSchema,
+  DiscoveryCinemaDetailDtoSchema,
+  DiscoveryMovieDetailDtoSchema,
   DiscoveryPageSchema,
   DiscoveryQuerySchema,
   DiscoverySignalRequestSchema,
   PersonalizationResetRequestSchema,
   PersonalizationStateSchema,
   PersonalizationStateUpdateRequestSchema,
+  PublicReviewsPageSchema,
   SelectionRequestSchema,
   SelectionResultSchema,
   exportDiscoveryJsonSchemas,
@@ -247,6 +250,11 @@ describe('@platform/contracts — D-01 Discovery Contracts (T004/T006)', () => {
       expect.arrayContaining([
         'DiscoveryQuery',
         'DiscoveryPage',
+        'DiscoveryMovieDetailDto',
+        'DiscoveryCinemaSummaryDto',
+        'DiscoveryCinemaDetailDto',
+        'PublicReviewDto',
+        'PublicReviewsPage',
         'SelectionRequest',
         'SelectionResult',
         'PersonalizationState',
@@ -259,5 +267,120 @@ describe('@platform/contracts — D-01 Discovery Contracts (T004/T006)', () => {
       ]),
     );
     expect(jsonSchemas.DiagnosticEvent.additionalProperties).toBe(false);
+  });
+
+  it('covers T004 bounds, absent/error DTOs, equal stateRevision scopeMarker isolation, and idempotent operationId', () => {
+    expect(DiscoveryQuerySchema.safeParse({ query: 'x'.repeat(201) }).success).toBe(false);
+    expect(DiscoveryQuerySchema.safeParse({ limit: 51 }).success).toBe(false);
+
+    const changedPage = DiscoveryPageSchema.parse({
+      items: [],
+      executionMode: 'SOURCE_FALLBACK',
+      completeness: 'PARTIAL',
+      issues: ['CATALOG_UNAVAILABLE', 'RESULT_INCOMPLETE'],
+      nextCursor: null,
+      scopeMarker: 'guest:scope_alpha',
+      stateRevision: 3,
+      personalizationApplied: false,
+      cursorResetReason: 'RESULT_SET_CHANGED',
+    });
+    const otherScopeSameRev = DiscoveryPageSchema.parse({
+      ...changedPage,
+      scopeMarker: 'account:scope_beta',
+      stateRevision: 3,
+    });
+    expect(changedPage.scopeMarker).not.toBe(otherScopeSameRev.scopeMarker);
+    expect(changedPage.stateRevision).toBe(otherScopeSameRev.stateRevision);
+
+    expect(
+      DiscoveryMovieDetailDtoSchema.parse({
+        movieId: 'mov_1',
+        slug: 'phim-1',
+        title: 'Phim 1',
+        genres: ['Hành động'],
+        durationMinutes: 100,
+        ageRating: 'T13',
+        releaseStatus: 'NOW_SHOWING',
+        formats: ['2D'],
+        media: [],
+      }).media,
+    ).toEqual([]);
+
+    expect(
+      DiscoveryCinemaDetailDtoSchema.parse({
+        cinemaId: 'cin_1',
+        slug: 'rap-1',
+        name: 'Rạp 1',
+        city: 'TP.HCM',
+        address: '123 Lê Lợi',
+        timezone: 'Asia/Ho_Chi_Minh',
+        amenities: [],
+        formats: ['2D'],
+        showtimes: [],
+      }).showtimes,
+    ).toEqual([]);
+
+    expect(
+      PublicReviewsPageSchema.parse({
+        movieId: 'mov_1',
+        ratingSummary: { averageScore: null, totalReviews: 0, sourceStatus: 'AVAILABLE' },
+        reviews: [],
+        nextCursor: null,
+        sourceStatus: 'AVAILABLE',
+      }).ratingSummary.averageScore,
+    ).toBeNull();
+
+    for (const status of ['MOVIE_UNPUBLISHED', 'PRICE_CHANGED', 'SOURCE_UNAVAILABLE'] as const) {
+      expect(
+        SelectionResultSchema.parse({
+          eligibleForBooking: false,
+          status,
+          handoffBoundary: 'BEFORE_SEAT_HOLD',
+          checkedAt: '2026-12-01T10:00:00.000Z',
+          offerChanged: status === 'PRICE_CHANGED',
+          issues: status === 'PRICE_CHANGED' ? ['PRICE_UNCONFIRMED'] : [status],
+        }).status,
+      ).toBe(status);
+    }
+
+    expect(
+      PersonalizationStateUpdateRequestSchema.parse({
+        mode: 'ON',
+        expectedRevision: 0,
+        operationId: 'op_enable_01',
+      }).operationId,
+    ).toBe('op_enable_01');
+    expect(
+      PersonalizationResetRequestSchema.parse({
+        expectedRevision: 2,
+        operationId: 'op_reset_02',
+      }).operationId,
+    ).toBe('op_reset_02');
+    expect(
+      SelectionRequestSchema.parse({
+        movieId: 'mov_1',
+        cinemaId: 'cin_1',
+        showtimeId: 'st_1',
+        seenOfferRevision: 5,
+      }).seenOfferRevision,
+    ).toBe(5);
+    expect(
+      DiagnosticEventSchema.safeParse({
+        eventId: 'diag_003',
+        correlationId: 'corr_01',
+        routeTemplate: '/api/discovery/search?q=bad',
+        service: 'customer-web',
+        occurredAt: '2026-12-01T10:00:00.000Z',
+        retentionExpiresAt: '2026-12-08T10:00:00.000Z',
+        scopeType: 'PUBLIC',
+        executionMode: 'BROWSE',
+        completeness: 'COMPLETE',
+        outcome: 'SUCCESS',
+        issueCode: 'NONE',
+        httpStatus: 200,
+        durationMs: 4,
+        resultCount: 0,
+      }).success,
+    ).toBe(false);
   });
 });

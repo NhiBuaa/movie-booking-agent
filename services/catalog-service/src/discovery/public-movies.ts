@@ -84,12 +84,13 @@ export class CatalogPublicMoviesRepository {
     const conditions: string[] = [
       'm.is_published = TRUE',
       "m.release_status <> 'UNPUBLISHED'",
-      "m.release_status <> 'ENDED'",
     ];
 
     if (filters.releaseStatus) {
       params.push(filters.releaseStatus);
       conditions.push(`m.release_status = $${params.length}`);
+    } else {
+      conditions.push("m.release_status <> 'ENDED'");
     }
     if (filters.ids && filters.ids.length > 0) {
       params.push(filters.ids);

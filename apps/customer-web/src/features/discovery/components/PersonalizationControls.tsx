@@ -2,8 +2,37 @@
 
 import React, { useEffect, useState } from 'react';
 import type { PersonalizationState } from '@platform/contracts';
+import {
+  AUTH_BROADCAST_CHANNEL,
+  CROSS_TAB_SIGNAL_STORAGE_KEY,
+} from '../../auth/model/session-state.ts';
 import { fetchPersonalizationState } from '../model/personalization-context.ts';
 import styles from '../styles/discovery-panels.module.css';
+
+const PERSONALIZATION_SYNC_STORAGE_KEY = 'cinora_discovery_personalization_sync_v1';
+
+function createOperationId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `op_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function broadcastPersonalizationSync(type: 'UPDATED' | 'RESET', revision: number): void {
+  if (typeof BroadcastChannel !== 'undefined') {
+    const ch = new BroadcastChannel('cinora_discovery_personalization');
+    ch.postMessage({ type, revision });
+    ch.close();
+  }
+  try {
+    window.localStorage?.setItem(
+      PERSONALIZATION_SYNC_STORAGE_KEY,
+      JSON.stringify({ type, revision, ts: Date.now() }),
+    );
+  } catch {
+    // Ignore storage restrictions
+  }
+}
 
 interface PersonalizationControlsProps {
   onStateChanged?: (next: PersonalizationState) => void;
@@ -61,10 +90,30 @@ export function PersonalizationControls({
       };
     }
 
+    let authChannel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      authChannel = new BroadcastChannel(AUTH_BROADCAST_CHANNEL);
+      authChannel.onmessage = () => {
+        void sync();
+      };
+    }
+
+    const onStorage = (ev: StorageEvent) => {
+      if (
+        ev.key === PERSONALIZATION_SYNC_STORAGE_KEY ||
+        ev.key === CROSS_TAB_SIGNAL_STORAGE_KEY
+      ) {
+        void sync();
+      }
+    };
+    window.addEventListener('storage', onStorage);
+
     return () => {
       mounted = false;
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('storage', onStorage);
       channel?.close();
+      authChannel?.close();
     };
   }, [onStateChanged]);
 
@@ -85,6 +134,7 @@ export function PersonalizationControls({
         body: JSON.stringify({
           mode: nextMode,
           expectedRevision: state.stateRevision,
+          operationId: createOperationId(),
         }),
       });
       const json = (await res.json().catch(() => null)) as {
@@ -100,11 +150,7 @@ export function PersonalizationControls({
       }
       setState(json.data);
       onStateChanged?.(json.data);
-      if (typeof BroadcastChannel !== 'undefined') {
-        const ch = new BroadcastChannel('cinora_discovery_personalization');
-        ch.postMessage({ type: 'UPDATED', revision: json.data.stateRevision });
-        ch.close();
-      }
+      broadcastPersonalizationSync('UPDATED', json.data.stateRevision);
       setFeedback(
         json.data.mode === 'ON'
           ? 'Đã bật cá nhân hóa gợi ý.'
@@ -125,7 +171,10 @@ export function PersonalizationControls({
       const res = await fetch('/api/discovery/personalization/reset', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ expectedRevision: state.stateRevision }),
+        body: JSON.stringify({
+          expectedRevision: state.stateRevision,
+          operationId: createOperationId(),
+        }),
       });
       const json = (await res.json().catch(() => null)) as {
         success?: boolean;
@@ -140,11 +189,7 @@ export function PersonalizationControls({
       }
       setState(json.data);
       onStateChanged?.(json.data);
-      if (typeof BroadcastChannel !== 'undefined') {
-        const ch = new BroadcastChannel('cinora_discovery_personalization');
-        ch.postMessage({ type: 'RESET', revision: json.data.stateRevision });
-        ch.close();
-      }
+      broadcastPersonalizationSync('RESET', json.data.stateRevision);
       setFeedback('Đã đặt lại hồ sơ cá nhân hóa về 0 tín hiệu.');
     } catch {
       setFeedback('Lỗi kết nối dịch vụ cá nhân hóa.');

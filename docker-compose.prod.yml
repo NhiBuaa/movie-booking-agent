@@ -92,19 +92,26 @@ services:
       IDENTITY_SERVICE_URL: http://identity-service:4010
       WEB_ALLOWED_ORIGINS: ${WEB_ALLOWED_ORIGINS:?Set https:// WEB_ALLOWED_ORIGINS in .env.prod}
       IDENTITY_TRUSTED_WEB_ORIGINS: ${IDENTITY_TRUSTED_WEB_ORIGINS:?Set https:// IDENTITY_TRUSTED_WEB_ORIGINS in .env.prod}
-      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:-}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:?Set INTERNAL_SERVICE_KEY in .env.prod}
       CINEMA_CORE_WEBHOOK_SECRET: ${CINEMA_CORE_WEBHOOK_SECRET:?Set CINEMA_CORE_WEBHOOK_SECRET in .env.prod}
       CINEMA_CORE_TICKET_SECRET: ${CINEMA_CORE_TICKET_SECRET:?Set CINEMA_CORE_TICKET_SECRET in .env.prod}
       CATALOG_SERVICE_URL: ${CATALOG_SERVICE_URL:-http://catalog-service:4021}
       CINEMA_CORE_URL: ${CINEMA_CORE_URL:-http://cinema-core:4022}
       COMMUNITY_SERVICE_URL: ${COMMUNITY_SERVICE_URL:-http://community-service:4023}
       DISCOVERY_STRICT_OWNERS: ${DISCOVERY_STRICT_OWNERS:-true}
-      DISCOVERY_LEASE_SIGNING_SECRET: ${DISCOVERY_LEASE_SIGNING_SECRET:-}
-      DIAGNOSTIC_EXPORT_TOKEN: ${DIAGNOSTIC_EXPORT_TOKEN:-}
+      DISCOVERY_LEASE_SIGNING_SECRET: ${DISCOVERY_LEASE_SIGNING_SECRET:?Set DISCOVERY_LEASE_SIGNING_SECRET in .env.prod}
+      DIAGNOSTIC_EXPORT_TOKEN: ${DIAGNOSTIC_EXPORT_TOKEN:?Set DIAGNOSTIC_EXPORT_TOKEN in .env.prod}
+      DISCOVERY_DIAGNOSTIC_EXPORT_TOKEN: ${DIAGNOSTIC_EXPORT_TOKEN:?Set DIAGNOSTIC_EXPORT_TOKEN in .env.prod}
     networks:
       - internal
     depends_on:
       identity-service:
+        condition: service_healthy
+      catalog-service:
+        condition: service_healthy
+      cinema-core:
+        condition: service_healthy
+      community-service:
         condition: service_healthy
 
   caddy:
@@ -138,15 +145,22 @@ services:
       - "max_replication_slots=6"
     environment:
       POSTGRES_USER: ${D01_POSTGRES_ADMIN_USER:-d01_admin}
-      POSTGRES_PASSWORD: ${D01_POSTGRES_ADMIN_PASSWORD:-}
+      POSTGRES_PASSWORD: ${D01_POSTGRES_ADMIN_PASSWORD:?Set D01_POSTGRES_ADMIN_PASSWORD in .env.prod}
       POSTGRES_DB: postgres
+      CATALOG_DB_NAME: ${CATALOG_DB_NAME:-catalog}
+      CINEMA_CORE_DB_NAME: ${CINEMA_CORE_DB_NAME:-cinema_core}
+      COMMUNITY_DB_NAME: ${COMMUNITY_DB_NAME:-community}
+      CATALOG_DB_PASSWORD: ${CATALOG_DB_PASSWORD:?Set CATALOG_DB_PASSWORD in .env.prod}
+      CINEMA_CORE_DB_PASSWORD: ${CINEMA_CORE_DB_PASSWORD:?Set CINEMA_CORE_DB_PASSWORD in .env.prod}
+      COMMUNITY_DB_PASSWORD: ${COMMUNITY_DB_PASSWORD:?Set COMMUNITY_DB_PASSWORD in .env.prod}
+      DEBEZIUM_PG_PASSWORD: ${DEBEZIUM_PG_PASSWORD:?Set DEBEZIUM_PG_PASSWORD in .env.prod}
     volumes:
-      - ./infra/d01/postgres/init:/docker-entrypoint-initdb.d:ro
+      - ./infra/d01/postgres/init-prod.sh:/docker-entrypoint-initdb.d/01-init-prod.sh:ro
       - prd_d01_pg_data:/var/lib/postgresql/data
     networks:
       - internal
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${D01_POSTGRES_ADMIN_USER:-d01_admin} -d postgres"]
+      test: ["CMD-SHELL", "pg_isready -U ${D01_POSTGRES_ADMIN_USER:-d01_admin} -d ${CATALOG_DB_NAME:-catalog}"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -156,15 +170,17 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${D01_FENCE_ADMIN_USER:-fence_admin}
-      POSTGRES_PASSWORD: ${D01_FENCE_ADMIN_PASSWORD:-}
+      POSTGRES_PASSWORD: ${D01_FENCE_ADMIN_PASSWORD:?Set D01_FENCE_ADMIN_PASSWORD in .env.prod}
       POSTGRES_DB: postgres
+      FENCE_DB_NAME: ${FENCE_DB_NAME:-discovery_fence}
+      FENCE_DB_PASSWORD: ${FENCE_DB_PASSWORD:?Set FENCE_DB_PASSWORD in .env.prod}
     volumes:
-      - ./infra/d01/fence-postgres/init:/docker-entrypoint-initdb.d:ro
+      - ./infra/d01/fence-postgres/init-prod.sh:/docker-entrypoint-initdb.d/01-init-fence-prod.sh:ro
       - prd_d01_fence_data:/var/lib/postgresql/data
     networks:
       - internal
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${D01_FENCE_ADMIN_USER:-fence_admin} -d postgres"]
+      test: ["CMD-SHELL", "pg_isready -U ${D01_FENCE_ADMIN_USER:-fence_admin} -d ${FENCE_DB_NAME:-discovery_fence}"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -172,7 +188,7 @@ services:
   d01-redis:
     image: redis:7-alpine
     restart: unless-stopped
-    command: ["sh", "-c", "redis-server --appendonly yes --requirepass \"$REDIS_PASSWORD\""]
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$REDIS_PASSWORD\""]
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env.prod}
     volumes:
@@ -180,7 +196,7 @@ services:
     networks:
       - internal
     healthcheck:
-      test: ["CMD", "sh", "-c", "redis-cli -a \"$REDIS_PASSWORD\" ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -189,13 +205,19 @@ services:
     image: typesense/typesense:27.1
     restart: unless-stopped
     environment:
-      TYPESENSE_API_KEY: ${TYPESENSE_API_KEY:-}
+      TYPESENSE_API_KEY: ${TYPESENSE_API_KEY:?Set TYPESENSE_API_KEY in .env.prod}
       TYPESENSE_DATA_DIR: /data
       TYPESENSE_ENABLE_CORS: "false"
     volumes:
       - prd_d01_typesense_data:/data
     networks:
       - internal
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c \"exec 3<>/dev/tcp/127.0.0.1/8108 && printf 'GET /health HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q 'true' <&3\""]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 10
 
   d01-kafka:
     image: apache/kafka:3.9.0
@@ -258,23 +280,73 @@ services:
       STATUS_STORAGE_REPLICATION_FACTOR: "1"
     networks:
       - internal
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8083/connectors || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 12
 
-  catalog-service:
+  catalog-migrate:
     build:
       context: .
       dockerfile: services/catalog-service/Dockerfile
-    restart: unless-stopped
+      target: prd
+    restart: "no"
     environment:
       NODE_ENV: production
-      PORT: "4021"
-      HOST: "0.0.0.0"
-      CATALOG_DATABASE_URL: ${CATALOG_DATABASE_URL:-}
-      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:-}
+      CATALOG_DATABASE_URL: ${CATALOG_DATABASE_URL:?Set CATALOG_DATABASE_URL in .env.prod}
+      SEED_D01_FIXTURES: "false"
+    command: ["node", "dist/db/migrate.js"]
     networks:
       - internal
     depends_on:
       d01-postgres:
         condition: service_healthy
+
+  d01-debezium-init:
+    image: node:24.19.0-slim
+    restart: "no"
+    depends_on:
+      d01-debezium:
+        condition: service_healthy
+      d01-kafka-init:
+        condition: service_completed_successfully
+      catalog-migrate:
+        condition: service_completed_successfully
+    environment:
+      DEBEZIUM_CONNECT_URL: http://d01-debezium:8083
+      KAFKA_TOPIC_PREFIX: ${D01_KAFKA_TOPIC_PREFIX:-prd}
+      CATALOG_PG_HOST: d01-postgres
+      CATALOG_PG_PORT: "5432"
+      CATALOG_PG_DB: ${CATALOG_DB_NAME:-catalog}
+      DEBEZIUM_PG_USER: debezium_cdc
+      DEBEZIUM_PG_PASSWORD: ${DEBEZIUM_PG_PASSWORD:?Set DEBEZIUM_PG_PASSWORD in .env.prod}
+    volumes:
+      - ./infra/d01/debezium/register-connector.sh:/scripts/register-connector.sh:ro
+    entrypoint: ["/bin/sh", "/scripts/register-connector.sh"]
+    networks:
+      - internal
+
+  catalog-service:
+    build:
+      context: .
+      dockerfile: services/catalog-service/Dockerfile
+      target: prd
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "4021"
+      HOST: "0.0.0.0"
+      CATALOG_DATABASE_URL: ${CATALOG_DATABASE_URL:?Set CATALOG_DATABASE_URL in .env.prod}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:?Set INTERNAL_SERVICE_KEY in .env.prod}
+    networks:
+      - internal
+    depends_on:
+      d01-postgres:
+        condition: service_healthy
+      catalog-migrate:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4021/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 10s
@@ -282,27 +354,50 @@ services:
       start_period: 10s
       retries: 5
 
+  cinema-core-migrate:
+    build:
+      context: .
+      dockerfile: services/cinema-core/Dockerfile
+      target: prd
+    restart: "no"
+    environment:
+      NODE_ENV: production
+      CINEMA_CORE_DATABASE_URL: ${CINEMA_CORE_DATABASE_URL:?Set CINEMA_CORE_DATABASE_URL in .env.prod}
+      RECOVERY_FENCE_DATABASE_URL: ${RECOVERY_FENCE_DATABASE_URL:?Set RECOVERY_FENCE_DATABASE_URL in .env.prod}
+      SEED_D01_FIXTURES: "false"
+    command: ["node", "dist/db/migrate.js"]
+    networks:
+      - internal
+    depends_on:
+      d01-postgres:
+        condition: service_healthy
+      d01-fence-postgres:
+        condition: service_healthy
+
   cinema-core:
     build:
       context: .
       dockerfile: services/cinema-core/Dockerfile
+      target: prd
     restart: unless-stopped
     environment:
       NODE_ENV: production
       PORT: "4022"
       HOST: "0.0.0.0"
-      CINEMA_CORE_DATABASE_URL: ${CINEMA_CORE_DATABASE_URL:-}
-      RECOVERY_FENCE_DATABASE_URL: ${RECOVERY_FENCE_DATABASE_URL:-}
+      CINEMA_CORE_DATABASE_URL: ${CINEMA_CORE_DATABASE_URL:?Set CINEMA_CORE_DATABASE_URL in .env.prod}
+      RECOVERY_FENCE_DATABASE_URL: ${RECOVERY_FENCE_DATABASE_URL:?Set RECOVERY_FENCE_DATABASE_URL in .env.prod}
       DISCOVERY_REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env.prod}@d01-redis:6379/0
       DISCOVERY_REDIS_GUEST_PREFIX: ${D01_REDIS_GUEST_PREFIX:-prd:guest:}
       DISCOVERY_REDIS_QUEUE_PREFIX: ${D01_REDIS_QUEUE_PREFIX:-prd:queue:}
       TYPESENSE_URL: ${TYPESENSE_URL:-http://typesense:8108}
-      TYPESENSE_API_KEY: ${TYPESENSE_API_KEY:-}
+      TYPESENSE_API_KEY: ${TYPESENSE_API_KEY:?Set TYPESENSE_API_KEY in .env.prod}
       TYPESENSE_COLLECTION_PREFIX: ${D01_TYPESENSE_COLLECTION_PREFIX:-prd}
       KAFKA_BROKERS: ${KAFKA_BROKERS:-d01-kafka:9092}
       KAFKA_TOPIC_PREFIX: ${D01_KAFKA_TOPIC_PREFIX:-prd}
       CATALOG_SERVICE_URL: ${CATALOG_SERVICE_URL:-http://catalog-service:4021}
-      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:-}
+      COMMUNITY_SERVICE_URL: ${COMMUNITY_SERVICE_URL:-http://community-service:4023}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:?Set INTERNAL_SERVICE_KEY in .env.prod}
+      DISCOVERY_DIAGNOSTIC_EXPORT_TOKEN: ${DIAGNOSTIC_EXPORT_TOKEN:?Set DIAGNOSTIC_EXPORT_TOKEN in .env.prod}
       SEMANTIC_PROVIDER_MODE: ${SEMANTIC_PROVIDER_MODE:-disabled}
     networks:
       - internal
@@ -313,6 +408,10 @@ services:
         condition: service_healthy
       d01-redis:
         condition: service_healthy
+      typesense:
+        condition: service_healthy
+      cinema-core-migrate:
+        condition: service_completed_successfully
       catalog-service:
         condition: service_healthy
     healthcheck:
@@ -322,22 +421,42 @@ services:
       start_period: 15s
       retries: 5
 
-  community-service:
+  community-migrate:
     build:
       context: .
       dockerfile: services/community-service/Dockerfile
-    restart: unless-stopped
+      target: prd
+    restart: "no"
     environment:
       NODE_ENV: production
-      PORT: "4023"
-      HOST: "0.0.0.0"
-      COMMUNITY_DATABASE_URL: ${COMMUNITY_DATABASE_URL:-}
-      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:-}
+      COMMUNITY_DATABASE_URL: ${COMMUNITY_DATABASE_URL:?Set COMMUNITY_DATABASE_URL in .env.prod}
+      SEED_D01_FIXTURES: "false"
+    command: ["node", "dist/db/migrate.js"]
     networks:
       - internal
     depends_on:
       d01-postgres:
         condition: service_healthy
+
+  community-service:
+    build:
+      context: .
+      dockerfile: services/community-service/Dockerfile
+      target: prd
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "4023"
+      HOST: "0.0.0.0"
+      COMMUNITY_DATABASE_URL: ${COMMUNITY_DATABASE_URL:?Set COMMUNITY_DATABASE_URL in .env.prod}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:?Set INTERNAL_SERVICE_KEY in .env.prod}
+    networks:
+      - internal
+    depends_on:
+      d01-postgres:
+        condition: service_healthy
+      community-migrate:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4023/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 10s

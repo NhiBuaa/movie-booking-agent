@@ -196,6 +196,12 @@ services:
       - "${DEV_TYPESENSE_PORT:-8118}:8108"
     volumes:
       - d01_typesense_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c \"exec 3<>/dev/tcp/127.0.0.1/8108 && printf 'GET /health HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q 'true' <&3\""]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 10
 
   d01-kafka:
     image: apache/kafka:3.9.0
@@ -258,11 +264,18 @@ services:
       CONFIG_STORAGE_REPLICATION_FACTOR: "1"
       OFFSET_STORAGE_REPLICATION_FACTOR: "1"
       STATUS_STORAGE_REPLICATION_FACTOR: "1"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8083/connectors || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 12
 
   catalog-migrate:
     build:
       context: .
       dockerfile: services/catalog-service/Dockerfile
+      target: dev
     profiles: ["d01"]
     environment:
       NODE_ENV: development
@@ -279,7 +292,7 @@ services:
     profiles: ["d01"]
     depends_on:
       d01-debezium:
-        condition: service_started
+        condition: service_healthy
       d01-kafka-init:
         condition: service_completed_successfully
       catalog-migrate:
@@ -301,6 +314,7 @@ services:
     build:
       context: .
       dockerfile: services/catalog-service/Dockerfile
+      target: dev
     profiles: ["d01"]
     environment:
       NODE_ENV: development
@@ -329,6 +343,7 @@ services:
     build:
       context: .
       dockerfile: services/cinema-core/Dockerfile
+      target: dev
     profiles: ["d01"]
     environment:
       NODE_ENV: development
@@ -347,6 +362,7 @@ services:
     build:
       context: .
       dockerfile: services/cinema-core/Dockerfile
+      target: dev
     profiles: ["d01"]
     environment:
       NODE_ENV: development
@@ -363,6 +379,7 @@ services:
       KAFKA_BROKERS: ${DEV_KAFKA_BROKERS:-d01-kafka:9092}
       KAFKA_TOPIC_PREFIX: ${D01_KAFKA_TOPIC_PREFIX:-d01}
       CATALOG_SERVICE_URL: http://catalog-service:4021
+      COMMUNITY_SERVICE_URL: http://community-service:4023
       INTERNAL_SERVICE_KEY: ${DEV_INTERNAL_SERVICE_KEY:-dev_only_internal_service_key_32_characters_ok}
       SEMANTIC_PROVIDER_MODE: ${DEV_SEMANTIC_PROVIDER_MODE:-stub}
     ports:
@@ -392,6 +409,7 @@ services:
     build:
       context: .
       dockerfile: services/community-service/Dockerfile
+      target: dev
     profiles: ["d01"]
     environment:
       NODE_ENV: development
@@ -407,6 +425,7 @@ services:
     build:
       context: .
       dockerfile: services/community-service/Dockerfile
+      target: dev
     profiles: ["d01"]
     environment:
       NODE_ENV: development

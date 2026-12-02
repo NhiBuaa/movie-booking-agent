@@ -5,12 +5,11 @@ import { QuickBookingBar } from './QuickBookingBar';
 import { AgentStrip } from './AgentStrip';
 import { MovieGallery } from './MovieGallery';
 import { FeaturedCinemas } from './FeaturedCinemas';
-import { ExclusiveVouchers } from './ExclusiveVouchers';
 import { CommunityReviews } from './CommunityReviews';
 import { DiscoveryMotion } from './DiscoveryMotion';
 import { DiscoveryStatusBanner } from './DiscoveryStatusBanner';
+import { PersonalizationControls } from './PersonalizationControls';
 import { mapHomeDiscoveryToViewProps } from '../model/owner-mappers';
-import { VOUCHERS_FIXTURE } from '../model/discovery-fixtures';
 import type { HomeDiscoveryPageData } from '../../../server/discovery-public.ts';
 import panelStyles from '../styles/discovery-panels.module.css';
 
@@ -19,7 +18,7 @@ interface DiscoveryViewProps {
 }
 
 export const DiscoveryView: React.FC<DiscoveryViewProps> = ({ data }) => {
-  const { heroMovie, movies, featuredCinemas, reviews, quickOptions } =
+  const { heroMovie, movies, featuredCinemas, reviews, spotlightMovieSlug, quickOptions } =
     mapHomeDiscoveryToViewProps(data);
 
   return (
@@ -47,12 +46,15 @@ export const DiscoveryView: React.FC<DiscoveryViewProps> = ({ data }) => {
 
       <SearchBar />
       <QuickBookingBar options={quickOptions} />
+      <div className={panelStyles.pageContainerCompact}>
+        <PersonalizationControls compact />
+      </div>
       <AgentStrip />
       <MovieGallery movies={movies} />
       <FeaturedCinemas cinemas={featuredCinemas} />
-      <ExclusiveVouchers vouchers={VOUCHERS_FIXTURE} />
       <CommunityReviews
         reviews={reviews}
+        spotlightMovieSlug={spotlightMovieSlug}
         communityStatus={
           data.communityStatus === 'NOT_FOUND' ? 'DEGRADED' : data.communityStatus
         }

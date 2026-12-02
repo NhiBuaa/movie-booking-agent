@@ -39,9 +39,10 @@ interface ShowtimeJoinedRow {
   format: string;
   base_price_vnd: number | null;
   price_confirmed: boolean;
-  available_seats_count: number;
+  available_seats_count: number | null;
   sales_state: 'OPEN' | 'CLOSED' | 'CANCELLED';
   booking_cutoff_minutes: number;
+  revision?: number | string | null;
 }
 
 export function resolveClockNow(testClockIso?: string): Date {
@@ -77,6 +78,8 @@ export function mapShowtimeRowToSnippet(
   let availabilityState: PublicShowtimeSnippet['availabilityState'];
   if (effectiveSalesState !== 'OPEN') {
     availabilityState = 'SALES_STOPPED';
+  } else if (row.available_seats_count === null) {
+    availabilityState = 'UNKNOWN';
   } else if (row.available_seats_count <= 0) {
     availabilityState = 'SOLD_OUT';
   } else if (row.available_seats_count <= 8) {
@@ -126,8 +129,10 @@ export class PublicShowtimesRepository {
   async listCinemas(filters: {
     city?: string;
     format?: string;
+    now?: Date;
   } = {}): Promise<DiscoveryCinemaSummaryDto[]> {
-    const params: unknown[] = [];
+    const nowIso = (filters.now ?? new Date()).toISOString();
+    const params: unknown[] = [nowIso];
     const conditions: string[] = ['c.is_active = TRUE'];
 
     if (filters.city) {
@@ -141,7 +146,11 @@ export class PublicShowtimesRepository {
         c.*,
         COALESCE(array_agg(DISTINCT a.format) FILTER (WHERE a.format IS NOT NULL), '{}') AS formats,
         COUNT(DISTINCT a.auditorium_id) AS auditorium_count,
-        COUNT(DISTINCT s.showtime_id) FILTER (WHERE s.sales_state = 'OPEN') AS active_showtimes_count
+        COUNT(DISTINCT s.showtime_id) FILTER (
+          WHERE s.sales_state = 'OPEN'
+            AND s.is_published = TRUE
+            AND $1::timestamptz < (s.start_time - make_interval(mins => s.booking_cutoff_minutes))
+        ) AS active_showtimes_count
       FROM cinemas c
       LEFT JOIN auditoriums a ON a.cinema_id = c.cinema_id
       LEFT JOIN showtimes s ON s.cinema_id = c.cinema_id
@@ -218,11 +227,13 @@ export class PublicShowtimesRepository {
         s.price_confirmed,
         s.available_seats_count,
         s.sales_state,
-        s.booking_cutoff_minutes
+        s.booking_cutoff_minutes,
+        s.revision
       FROM showtimes s
       JOIN cinemas c ON c.cinema_id = s.cinema_id
-      JOIN auditoriums a ON a.auditorium_id = s.auditorium_id
+      JOIN auditoriums a ON a.auditorium_id = s.auditorium_id AND a.cinema_id = s.cinema_id
       WHERE s.cinema_id = $1
+        AND s.is_published = TRUE
       ORDER BY s.start_time ASC
       `,
       [cRow.cinema_id],
@@ -232,17 +243,23 @@ export class PublicShowtimesRepository {
     const issues: DiscoveryIssueCode[] = [];
     let movies: DiscoveryMovieCard[] = [];
 
-    const catalogRes = await this.catalogClient.listPublishedMovies({
-      ids: Array.from(new Set(showtimes.map((s) => s.movieId!).filter(Boolean))),
-      testFault: options.testFault,
-    });
+    const distinctMovieIds = Array.from(new Set(showtimes.map((s) => s.movieId!).filter(Boolean)));
+    if (distinctMovieIds.length > 0) {
+      const catalogRes = await this.catalogClient.listPublishedMovies({
+        ids: distinctMovieIds,
+        testFault: options.testFault,
+      });
 
-    if (catalogRes.ok) {
-      const publishedMap = new Map(catalogRes.movies.map((m) => [m.movieId, m]));
-      showtimes = showtimes.filter((s) => s.movieId && publishedMap.has(s.movieId));
-      movies = catalogRes.movies;
-    } else {
-      issues.push('CATALOG_DEGRADED');
+      if (catalogRes.ok) {
+        const publishedMap = new Map(catalogRes.movies.map((m) => [m.movieId, m]));
+        showtimes = showtimes.filter((s) => s.movieId && publishedMap.has(s.movieId));
+        movies = catalogRes.movies;
+      } else {
+        // FR-002: Never surface unverified Core showtimes when Catalog cannot confirm publication.
+        showtimes = [];
+        movies = [];
+        issues.push('CATALOG_DEGRADED');
+      }
     }
 
     return {
@@ -280,24 +297,23 @@ export class PublicShowtimesRepository {
     issues: DiscoveryIssueCode[];
   }> {
     const params: unknown[] = [];
-    const conditions: string[] = ['c.is_active = TRUE'];
+    const conditions: string[] = ['c.is_active = TRUE', 's.is_published = TRUE'];
 
     let resolvedMovieId = filters.movieId;
     const issues: DiscoveryIssueCode[] = [];
 
     if (filters.movieId) {
-      // Allow slug lookup via Catalog owner
+      // Allow slug lookup via Catalog owner; fail closed on Catalog outage per FR-002.
       const movieLookup = await this.catalogClient.getPublishedMovie(filters.movieId, {
         testFault: filters.testFault,
       });
-      if (movieLookup.ok) {
-        if (!movieLookup.found) {
-          return { showtimes: [], issues };
-        }
-        resolvedMovieId = movieLookup.movie.movieId;
-      } else {
-        issues.push('CATALOG_DEGRADED');
+      if (!movieLookup.ok) {
+        return { showtimes: [], issues: ['CATALOG_DEGRADED'] };
       }
+      if (!movieLookup.found) {
+        return { showtimes: [], issues };
+      }
+      resolvedMovieId = movieLookup.movie.movieId;
       params.push(resolvedMovieId);
       conditions.push(`s.movie_id = $${params.length}`);
     }
@@ -307,7 +323,7 @@ export class PublicShowtimesRepository {
       conditions.push(`(s.cinema_id = $${params.length} OR c.slug = $${params.length})`);
     }
 
-    // Evaluates localDate & local time window strictly on EACH single showtime row.
+    // Half-open [timeFrom, timeTo) evaluated strictly on EACH single showtime row in cinema timezone.
     if (filters.localDate) {
       params.push(filters.localDate);
       conditions.push(
@@ -323,7 +339,7 @@ export class PublicShowtimesRepository {
     if (filters.timeTo) {
       params.push(filters.timeTo);
       conditions.push(
-        `TO_CHAR(s.start_time AT TIME ZONE c.timezone, 'HH24:MI') <= $${params.length}`,
+        `TO_CHAR(s.start_time AT TIME ZONE c.timezone, 'HH24:MI') < $${params.length}`,
       );
     }
     if (filters.format) {
@@ -349,10 +365,11 @@ export class PublicShowtimesRepository {
         s.price_confirmed,
         s.available_seats_count,
         s.sales_state,
-        s.booking_cutoff_minutes
+        s.booking_cutoff_minutes,
+        s.revision
       FROM showtimes s
       JOIN cinemas c ON c.cinema_id = s.cinema_id
-      JOIN auditoriums a ON a.auditorium_id = s.auditorium_id
+      JOIN auditoriums a ON a.auditorium_id = s.auditorium_id AND a.cinema_id = s.cinema_id
       WHERE ${conditions.join(' AND ')}
       ORDER BY s.start_time ASC, s.showtime_id ASC
       `,
@@ -362,7 +379,7 @@ export class PublicShowtimesRepository {
     const now = filters.now ?? new Date();
     let showtimes = res.rows.map((r) => mapShowtimeRowToSnippet(r, now));
 
-    // When listing across all movies, filter against published Catalog movies when reachable.
+    // When listing across all movies, filter against published Catalog movies and drop unverified ones on failure.
     if (!filters.movieId && showtimes.length > 0) {
       const cat = await this.catalogClient.listPublishedMovies({
         ids: Array.from(new Set(showtimes.map((s) => s.movieId!).filter(Boolean))),
@@ -372,6 +389,7 @@ export class PublicShowtimesRepository {
         const publishedIds = new Set(cat.movies.map((m) => m.movieId));
         showtimes = showtimes.filter((s) => s.movieId && publishedIds.has(s.movieId));
       } else {
+        showtimes = [];
         issues.push('CATALOG_DEGRADED');
       }
     }

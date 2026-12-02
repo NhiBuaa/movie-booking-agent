@@ -5,6 +5,8 @@ CREATE TABLE IF NOT EXISTS account_discovery_controls (
   state_revision BIGINT NOT NULL DEFAULT 1,
   reset_epoch BIGINT NOT NULL DEFAULT 1,
   fence_epoch BIGINT NOT NULL DEFAULT 0,
+  last_operation_id TEXT,
+  last_operation_digest TEXT,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -29,6 +31,7 @@ CREATE TABLE IF NOT EXISTS discovery_signals (
   genre TEXT,
   format TEXT,
   minimized_topic TEXT,
+  applied_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   expires_at TIMESTAMPTZ NOT NULL,
   UNIQUE (account_id, dedupe_key)
@@ -46,3 +49,7 @@ CREATE TABLE IF NOT EXISTS personalization_cleanups (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   completed_at TIMESTAMPTZ
 );
+
+ALTER TABLE account_discovery_controls ADD COLUMN IF NOT EXISTS last_operation_id TEXT;
+ALTER TABLE account_discovery_controls ADD COLUMN IF NOT EXISTS last_operation_digest TEXT;
+ALTER TABLE discovery_signals ADD COLUMN IF NOT EXISTS applied_at TIMESTAMPTZ;

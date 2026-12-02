@@ -114,13 +114,17 @@ export const MovieGallery: React.FC<MovieGalleryProps> = ({ movies }) => {
           {displayedMovies.map((movie) => (
             <div key={movie.id} className={styles.movieCard} data-discovery-reveal="card">
               <div className={styles.posterContainer}>
-                <Image
-                  src={movie.posterUrl}
-                  alt={movie.title}
-                  fill
-                  sizes="(max-width: 768px) 100vw, 280px"
-                  className={styles.posterImg}
-                />
+                {movie.posterUrl ? (
+                  <Image
+                    src={movie.posterUrl}
+                    alt={movie.title}
+                    fill
+                    sizes="(max-width: 768px) 100vw, 280px"
+                    className={styles.posterImg}
+                  />
+                ) : (
+                  <div className={panelStyles.mediaPlaceholder}>{movie.title}</div>
+                )}
                 <div className={styles.formatBadge}>[ {movie.format} ]</div>
               </div>
 

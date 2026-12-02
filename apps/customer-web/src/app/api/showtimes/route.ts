@@ -46,11 +46,24 @@ export async function GET(request: Request) {
     if (!ownerRes.ok) {
       return discoveryJsonError(ownerRes.code, ownerRes.message, ownerRes.status, ownerRes.details);
     }
+    const issues = ownerRes.data.issues ?? [];
+    if (issues.includes('CATALOG_DEGRADED')) {
+      return discoveryJsonError(
+        'CATALOG_DEGRADED',
+        'Danh mục phim nguồn đang gián đoạn, không thể xác minh lịch chiếu.',
+        503,
+        { issues },
+      );
+    }
     const rows = ownerRes.data.showtimes.map((s) => ({
       ...s,
       id: s.showtimeId,
     }));
-    return discoveryJsonSuccess(rows, 200);
+    return discoveryJsonSuccess(
+      rows,
+      200,
+      issues.length > 0 ? { 'x-discovery-issues': issues.join(',') } : undefined,
+    );
   }
   const { searchParams } = new URL(request.url);
   const movieId = searchParams.get('movieId') || undefined;
@@ -60,5 +73,7 @@ export async function GET(request: Request) {
   const status = searchParams.get('status') || undefined;
 
   const schedules = getShowtimes({ movieId, cinemaId, date, format, status });
-  return jsonSuccess(schedules);
+  const response = jsonSuccess(schedules);
+  response.headers.set('Cache-Control', 'no-store, private');
+  return response;
 }

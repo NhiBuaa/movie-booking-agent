@@ -5,6 +5,7 @@ import Link from 'next/link';
 import Image from 'next/image';
 import titleMotion from '@/components/motion/title-reveal.module.css';
 import type { MovieItem } from '../model/types.ts';
+import panelStyles from '../styles/discovery-panels.module.css';
 import styles from '../styles/hero-banner.module.css';
 
 interface HeroBannerProps {
@@ -14,17 +15,22 @@ interface HeroBannerProps {
 export const HeroBanner: React.FC<HeroBannerProps> = ({ movie }) => {
   const genres = movie.genres.join(', ');
   const duration = `${movie.durationMinutes} phút`;
+  const heroImgSrc = movie.backdropUrl || movie.posterUrl;
 
   return (
     <section className={styles.heroSection} aria-label="Hero Spotlight" data-discovery-hero>
-      <Image
-        src={movie.backdropUrl || movie.posterUrl}
-        alt=""
-        fill
-        priority
-        sizes="100vw"
-        className={styles.backdrop}
-      />
+      {heroImgSrc ? (
+        <Image
+          src={heroImgSrc}
+          alt=""
+          fill
+          priority
+          sizes="100vw"
+          className={styles.backdrop}
+        />
+      ) : (
+        <div className={panelStyles.heroFallbackBg} aria-hidden="true" />
+      )}
 
       <div className={styles.container}>
         <h1 className={`${styles.title} ${titleMotion.heading}`} data-discovery-opening-text>

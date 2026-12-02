@@ -256,9 +256,21 @@ export async function resolveDiscoveryScope(
   const urls = resolveDiscoveryOwnerUrls(options);
   const fetchImpl = options.fetchImpl ?? fetch;
   const incomingCookie = request.headers.get('cookie');
-  const shouldCheckSession = Boolean(
-    urls.identityServiceUrl && incomingCookie && hasAuthSessionCookie(cookies),
-  );
+  const hasSessionCookie = Boolean(incomingCookie && hasAuthSessionCookie(cookies));
+  if (hasSessionCookie && !urls.identityServiceUrl) {
+    return {
+      scopeType: 'PUBLIC',
+      scopeMarker: 'public:identity_unconfirmed',
+      accountId: null,
+      guestLeaseId: null,
+      accountStatus: 'UNCONFIRMED',
+      emailVerified: false,
+      identityUnconfirmed: true,
+      clearGuestCookie: false,
+      issues: ['IDENTITY_UNCONFIRMED'],
+    };
+  }
+  const shouldCheckSession = Boolean(urls.identityServiceUrl && hasSessionCookie);
 
   if (shouldCheckSession && urls.identityServiceUrl) {
     const controller = new AbortController();
@@ -398,11 +410,41 @@ export async function resolveDiscoveryScope(
   };
 }
 
+function resolveDiscoveryTrustedOrigins(
+  request: Request,
+  options: DiscoveryClientOptions = {},
+): string[] {
+  const base = resolveTrustedOrigins(request, options.trustedWebOrigins);
+  if (
+    options.trustedWebOrigins?.length ||
+    (process.env.WEB_ALLOWED_ORIGINS ?? process.env.IDENTITY_TRUSTED_WEB_ORIGINS ?? '').trim()
+  ) {
+    return base;
+  }
+
+  // Next.js standalone/next-start binds request.url with localhost even when invoked with -H 127.0.0.1.
+  // Allow only the exact same port's loopback alias when no explicit origin allowlist is configured.
+  const out = new Set(base);
+  for (const origin of base) {
+    try {
+      const parsed = new URL(origin);
+      if (parsed.protocol === 'http:' && parsed.hostname === 'localhost') {
+        out.add(`http://127.0.0.1:${parsed.port || '80'}`.replace(/:80$/, ''));
+      } else if (parsed.protocol === 'http:' && parsed.hostname === '127.0.0.1') {
+        out.add(`http://localhost:${parsed.port || '80'}`.replace(/:80$/, ''));
+      }
+    } catch {
+      // Ignore unparseable entries
+    }
+  }
+  return Array.from(out);
+}
+
 export function validateMutationRequestCsrf(
   request: Request,
   options: DiscoveryClientOptions = {},
 ): boolean {
-  const trustedOrigins = resolveTrustedOrigins(request, options.trustedWebOrigins);
+  const trustedOrigins = resolveDiscoveryTrustedOrigins(request, options);
   return checkWebCsrf(request, trustedOrigins).ok;
 }
 
@@ -415,15 +457,17 @@ export function validatePostQueryRequestOrigin(
     return false;
   }
   const originHeader = (request.headers.get('origin') ?? '').trim();
+  const trustedOrigins = resolveDiscoveryTrustedOrigins(request, options);
   if (originHeader) {
-    const trustedOrigins = resolveTrustedOrigins(request, options.trustedWebOrigins);
     if (!trustedOrigins.includes(originHeader)) {
       return false;
     }
+  } else if (secFetchSite !== 'same-origin') {
+    return false;
   }
   const contentType =
     (request.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
-  if (contentType && contentType !== 'application/json') {
+  if (contentType !== 'application/json') {
     return false;
   }
   return true;
@@ -528,11 +572,16 @@ export async function callOwnerServiceJson<T>(
     scope?: DiscoveryScopeContext;
     diagnosticService?: 'catalog-service' | 'cinema-core' | 'community-service';
     timeoutMs?: number;
+    correlationId?: string;
+    routeTemplate?: string;
+    extraHeaders?: Record<string, string>;
   } = {},
   options: DiscoveryClientOptions = {},
 ): Promise<OwnerCallResult<T>> {
   const startMs = performance.now();
   const now = options.now ?? (() => new Date());
+  const correlationId = init.correlationId ?? randomUUID();
+  const routeTemplate = (init.routeTemplate ?? path).split('?')[0]?.slice(0, 160);
   if (!baseUrl) {
     return {
       ok: false,
@@ -552,14 +601,20 @@ export async function callOwnerServiceJson<T>(
 
   const headers = new Headers({
     accept: 'application/json',
-    'x-discovery-correlation-id': randomUUID(),
+    'x-discovery-correlation-id': correlationId,
   });
   if (internalKey) {
     headers.set('x-internal-service-key', internalKey);
   }
+  if (init.extraHeaders) {
+    for (const [k, v] of Object.entries(init.extraHeaders)) {
+      if (v) headers.set(k, v);
+    }
+  }
   if (init.scope) {
     headers.set('x-discovery-scope-type', init.scope.scopeType);
     headers.set('x-discovery-scope-marker', init.scope.scopeMarker);
+    headers.set('x-discovery-email-verified', String(init.scope.emailVerified));
     if (init.scope.accountId) {
       headers.set('x-discovery-account-id', init.scope.accountId);
     }
@@ -610,6 +665,8 @@ export async function callOwnerServiceJson<T>(
           : `Upstream owner responded with HTTP ${res.status}.`;
       emitEdgeDiscoveryDiagnostic(
         {
+          correlationId,
+          routeTemplate,
           scopeType: init.scope?.scopeType ?? 'PUBLIC',
           executionMode: 'BROWSE',
           completeness: res.status >= 500 ? 'PARTIAL' : 'COMPLETE',
@@ -653,6 +710,8 @@ export async function callOwnerServiceJson<T>(
     const isAbort = err instanceof Error && err.name === 'AbortError';
     emitEdgeDiscoveryDiagnostic(
       {
+        correlationId,
+        routeTemplate,
         scopeType: init.scope?.scopeType ?? 'PUBLIC',
         executionMode: 'SOURCE_FALLBACK',
         completeness: 'PARTIAL',

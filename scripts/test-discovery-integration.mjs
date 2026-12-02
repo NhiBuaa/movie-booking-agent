@@ -52,7 +52,40 @@ async function verifyLiveEndpoint(name, baseUrl) {
   if (!readyRes.ok) {
     throw new Error(`${name} readiness failed (${readyRes.status}) at ${readyUrl}`);
   }
-  console.log(`[test:discovery:integration] Owner ready: ${name} (${baseUrl})`);
+
+  const key = (process.env.INTERNAL_SERVICE_KEY ?? '').trim();
+  const headers = {
+    accept: 'application/json',
+    ...(key ? { 'x-internal-service-key': key } : {}),
+  };
+  if (name === 'catalog-service') {
+    const res = await fetch(new URL('/internal/public/movies', baseUrl), {
+      headers,
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) {
+      throw new Error(`catalog-service public movies read failed (${res.status})`);
+    }
+  } else if (name === 'cinema-core') {
+    const res = await fetch(new URL('/internal/discovery/search', baseUrl), {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ limit: 5 }),
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) {
+      throw new Error(`cinema-core discovery search probe failed (${res.status})`);
+    }
+  } else if (name === 'community-service') {
+    const res = await fetch(
+      new URL('/internal/public/ratings/summary?movieIds=mov_chuyen_tau_cuoi_he', baseUrl),
+      { headers, signal: AbortSignal.timeout(4000) },
+    );
+    if (!res.ok) {
+      throw new Error(`community-service rating summary probe failed (${res.status})`);
+    }
+  }
+  console.log(`[test:discovery:integration] Owner ready & functional probe ok: ${name} (${baseUrl})`);
 }
 
 async function runWorkspaceIntegration(workspace) {

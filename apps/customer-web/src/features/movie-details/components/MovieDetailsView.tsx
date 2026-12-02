@@ -1,14 +1,19 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { ChevronLeft, ChevronRight, Ticket, ArrowRight } from 'lucide-react';
+import {
+  fetchPersonalizationState,
+  sendDiscoverySignalIfActive,
+} from '../../discovery/model/personalization-context.ts';
 import type { MovieDetailData } from '../model/types.ts';
 import { MovieHero } from './MovieHero.tsx';
 import { ShowtimeSelector } from './ShowtimeSelector.tsx';
 import { MovieCommunityReviewsSection } from './MovieCommunityReviewsSection.tsx';
 import { TrailerModal } from './TrailerModal.tsx';
+import panelStyles from '../../discovery/styles/discovery-panels.module.css';
 import styles from '../styles/movie-details.module.css';
 
 interface MovieDetailsViewProps {
@@ -22,6 +27,22 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
 }) => {
   const [isTrailerOpen, setIsTrailerOpen] = useState(false);
   const [carouselOffset, setCarouselOffset] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    void fetchPersonalizationState().then((state) => {
+      if (!active || !state || state.mode !== 'ON') return;
+      void sendDiscoverySignalIfActive({
+        activeMode: state.mode,
+        signalType: 'MOVIE_VIEW',
+        movieId: movie.id,
+        genre: movie.genres[0],
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, [movie.id, movie.genres]);
 
   // Carousel navigation (5 items total)
   const maxOffset = Math.max(0, movie.relatedMovies.length - 5);
@@ -43,7 +64,7 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
         communityStatus={communityStatus}
       />
 
-      <ShowtimeSelector schedule={movie.schedule} movieId={movie.slug} />
+      <ShowtimeSelector schedule={movie.schedule} movieId={movie.id} />
 
       <MovieCommunityReviewsSection
         reviews={movie.reviews}
@@ -94,13 +115,17 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
                   className={styles.relatedCard}
                 >
                   <div className={styles.posterContainer}>
-                    <Image
-                      src={item.posterUrl}
-                      alt={`Poster ${item.title}`}
-                      fill
-                      sizes="248px"
-                      className={styles.posterImg}
-                    />
+                    {item.posterUrl ? (
+                      <Image
+                        src={item.posterUrl}
+                        alt={`Poster ${item.title}`}
+                        fill
+                        sizes="248px"
+                        className={styles.posterImg}
+                      />
+                    ) : (
+                      <div className={panelStyles.mediaPlaceholder}>{item.title}</div>
+                    )}
                   </div>
                   <div className={styles.cardCopy}>
                     <p className={styles.relatedMovieTitle}>{item.title}</p>

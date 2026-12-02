@@ -1,6 +1,6 @@
 # Community Service (`services/community-service`)
 
-Thư mục định vị service theo thiết kế đã chốt; hiện chỉ có tài liệu, chưa có code hoặc runtime.
+Lát cắt D-01 đã triển khai runtime Fastify/PostgreSQL riêng (`src/main.ts`, `src/discovery/public-reviews.ts`, migration `src/db/migrations/0001_public_reviews.sql`) phục vụ tổng hợp điểm và nhận xét công khai.
 [Thiết kế microservices](../../docs/05-specs/004-service-decomposition/spec.md) sở hữu ranh giới;
 [quyết định](../../docs/05-specs/004-service-decomposition/decisions.md) giữ lý do và nguồn duyệt.
 

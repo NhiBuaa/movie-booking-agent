@@ -18,6 +18,7 @@ import {
   ImageIcon,
 } from 'lucide-react';
 import type { MovieDetailData } from '../model/types.ts';
+import panelStyles from '../../discovery/styles/discovery-panels.module.css';
 import styles from '../styles/movie-hero.module.css';
 
 interface MovieHeroProps {
@@ -66,18 +67,26 @@ export const MovieHero: React.FC<MovieHeroProps> = ({
     }
   };
 
+  const heroImgSrc = movie.backdropUrl || movie.posterUrl;
+  const hasTrailer = Boolean(movie.trailerUrl);
+  const hasGallery = movie.galleryCount > 0;
+
   return (
     <section className={styles.heroSection} aria-label={`Chi tiết phim ${movie.title}`}>
-      {/* Full-bleed cinematic backdrop - Sharp with 0.59 Scrim (Figma Node 488:324, 488:325) */}
+      {/* Full-bleed cinematic backdrop */}
       <div className={styles.backdropContainer} aria-hidden="true">
-        <Image
-          src={movie.backdropUrl}
-          alt=""
-          fill
-          priority
-          className={styles.backdropImage}
-          sizes="100vw"
-        />
+        {heroImgSrc ? (
+          <Image
+            src={heroImgSrc}
+            alt=""
+            fill
+            priority
+            className={styles.backdropImage}
+            sizes="100vw"
+          />
+        ) : (
+          <div className={panelStyles.heroFallbackBg} />
+        )}
         <div className={styles.backdropScrim} />
       </div>
 
@@ -98,12 +107,14 @@ export const MovieHero: React.FC<MovieHeroProps> = ({
               <span className={titleMotion.layer} aria-hidden="true" data-title-reveal-layer />
             </h1>
 
-            {/* Technical Format & Age Tags (Figma Node 481:312) */}
+            {/* Technical Format & Age Tags */}
             <div className={styles.tagsRow}>
               <span className={styles.tagT18}>{movie.ageRating}</span>
-              <span className={styles.tagFormat}>IMAX</span>
-              <span className={styles.tagFormat}>2D DIGITAL</span>
-              <span className={styles.tagFormat}>DOLBY ATMOS</span>
+              {(movie.formats.length > 0 ? movie.formats : ['2D']).map((fmt) => (
+                <span key={fmt} className={styles.tagFormat}>
+                  {fmt.toUpperCase()}
+                </span>
+              ))}
             </div>
 
             {/* Metadata Rows (Figma Node 471:261, 471:262, 471:263) */}
@@ -133,15 +144,17 @@ export const MovieHero: React.FC<MovieHeroProps> = ({
                 <ArrowRight size={14} color="#000000" aria-hidden="true" />
               </Link>
 
-              <Link
-                href={`/movies/${movie.slug}/trailers`}
-                className={styles.trailerCta}
-                data-testid="hero-trailer-cta"
-                title="Xem Video & Trailer"
-              >
-                <Play size={14} color="#ffffff" fill="#ffffff" aria-hidden="true" />
-                <span>XEM TRAILER</span>
-              </Link>
+              {hasTrailer && (
+                <Link
+                  href={`/movies/${movie.slug}/trailers`}
+                  className={styles.trailerCta}
+                  data-testid="hero-trailer-cta"
+                  title="Xem Video & Trailer"
+                >
+                  <Play size={14} color="#ffffff" fill="#ffffff" aria-hidden="true" />
+                  <span>XEM TRAILER</span>
+                </Link>
+              )}
 
               <button
                 type="button"
@@ -233,66 +246,83 @@ export const MovieHero: React.FC<MovieHeroProps> = ({
             </div>
           </div>
 
-          {/* Right Media Preview Panel (Figma Node 471:300 - 471:309) */}
-          <div className={styles.mediaPanel}>
-            {/* Trailer Media Card -> S22A */}
-            <Link
-              href={`/movies/${movie.slug}/trailers`}
-              className={styles.mediaCard}
-              title="Xem Official Movie Trailers & Video Teasers"
-              data-testid="hero-media-trailer-card"
-            >
-              <Image
-                src={movie.backdropUrl}
-                alt="Trailer preview"
-                fill
-                className={styles.mediaCardThumb}
-                sizes="332px"
-              />
-              <div className={styles.mediaOverlayDark1} />
-              <div className={styles.mediaCenterPlay}>
-                <div style={{
-                  width: 32,
-                  height: 32,
-                  borderRadius: '50%',
-                  border: '1.5px solid #ffffff',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}>
-                  <Play size={16} color="#ffffff" fill="#ffffff" style={{ marginLeft: 2 }} aria-hidden="true" />
-                </div>
-              </div>
-              <div className={styles.mediaBottomBadge}>
-                <Play size={12} color="#ffffff" fill="#ffffff" aria-hidden="true" />
-                <span>TRAILER CHÍNH · {movie.trailerDuration}</span>
-              </div>
-            </Link>
+          {/* Right Media Preview Panel */}
+          {(hasTrailer || hasGallery) && (
+            <div className={styles.mediaPanel}>
+              {/* Trailer Media Card -> S22A */}
+              {hasTrailer && (
+                <Link
+                  href={`/movies/${movie.slug}/trailers`}
+                  className={styles.mediaCard}
+                  title="Xem Official Movie Trailers & Video Teasers"
+                  data-testid="hero-media-trailer-card"
+                >
+                  {heroImgSrc ? (
+                    <Image
+                      src={heroImgSrc}
+                      alt="Trailer preview"
+                      fill
+                      className={styles.mediaCardThumb}
+                      sizes="332px"
+                    />
+                  ) : (
+                    <div className={panelStyles.mediaPlaceholder}>{movie.title}</div>
+                  )}
+                  <div className={styles.mediaOverlayDark1} />
+                  <div className={styles.mediaCenterPlay}>
+                    <div style={{
+                      width: 32,
+                      height: 32,
+                      borderRadius: '50%',
+                      border: '1.5px solid #ffffff',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}>
+                      <Play size={16} color="#ffffff" fill="#ffffff" style={{ marginLeft: 2 }} aria-hidden="true" />
+                    </div>
+                  </div>
+                  <div className={styles.mediaBottomBadge}>
+                    <Play size={12} color="#ffffff" fill="#ffffff" aria-hidden="true" />
+                    <span>
+                      TRAILER CHÍNH
+                      {movie.trailerDuration ? ` · ${movie.trailerDuration}` : ''}
+                    </span>
+                  </div>
+                </Link>
+              )}
 
-            {/* Gallery Media Card -> S22B */}
-            <Link
-              href={`/movies/${movie.slug}/gallery`}
-              className={styles.mediaCard}
-              title="Xem Thư viện ảnh & Hậu trường"
-              data-testid="hero-media-gallery-card"
-            >
-              <Image
-                src={movie.backdropUrl}
-                alt="Gallery preview"
-                fill
-                className={styles.mediaCardThumb}
-                sizes="332px"
-              />
-              <div className={styles.mediaOverlayDark2} />
-              <div className={styles.mediaCenterPlay}>
-                <ImageIcon size={30} color="#ffffff" aria-hidden="true" />
-              </div>
-              <div className={styles.mediaBottomBadge}>
-                <ImageIcon size={14} color="#ffffff" aria-hidden="true" />
-                <span>{movie.galleryCount} ẢNH</span>
-              </div>
-            </Link>
-          </div>
+              {/* Gallery Media Card -> S22B */}
+              {hasGallery && (
+                <Link
+                  href={`/movies/${movie.slug}/gallery`}
+                  className={styles.mediaCard}
+                  title="Xem Thư viện ảnh & Hậu trường"
+                  data-testid="hero-media-gallery-card"
+                >
+                  {heroImgSrc ? (
+                    <Image
+                      src={heroImgSrc}
+                      alt="Gallery preview"
+                      fill
+                      className={styles.mediaCardThumb}
+                      sizes="332px"
+                    />
+                  ) : (
+                    <div className={panelStyles.mediaPlaceholder}>{movie.title}</div>
+                  )}
+                  <div className={styles.mediaOverlayDark2} />
+                  <div className={styles.mediaCenterPlay}>
+                    <ImageIcon size={30} color="#ffffff" aria-hidden="true" />
+                  </div>
+                  <div className={styles.mediaBottomBadge}>
+                    <ImageIcon size={14} color="#ffffff" aria-hidden="true" />
+                    <span>{movie.galleryCount} ẢNH</span>
+                  </div>
+                </Link>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </section>

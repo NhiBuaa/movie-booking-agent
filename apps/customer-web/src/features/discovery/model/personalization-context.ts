@@ -18,10 +18,7 @@ export function shouldAcceptDiscoveryResponse(params: {
   if (active.mode === 'OFF' && response.personalizationApplied) {
     return false;
   }
-  if (response.scopeMarker !== active.scopeMarker && response.stateRevision <= active.stateRevision) {
-    return false;
-  }
-  if (response.stateRevision < active.stateRevision) {
+  if (response.scopeMarker !== active.scopeMarker || response.stateRevision < active.stateRevision) {
     return false;
   }
   return true;
@@ -46,7 +43,13 @@ export async function fetchPersonalizationState(): Promise<PersonalizationState 
 
 export async function sendDiscoverySignalIfActive(params: {
   activeMode: 'ON' | 'OFF';
-  signalType: 'SEARCH_QUERY_MINIMIZED' | 'MOVIE_VIEW' | 'CINEMA_VIEW' | 'SHOWTIME_SELECT' | 'FORMAT_SELECT';
+  signalType:
+    | 'SEARCH_QUERY_MINIMIZED'
+    | 'MOVIE_VIEW'
+    | 'CINEMA_VIEW'
+    | 'SHOWTIME_SELECT'
+    | 'FORMAT_SELECT'
+    | 'DECLARED_PREFERENCE';
   movieId?: string;
   cinemaId?: string;
   genre?: string;

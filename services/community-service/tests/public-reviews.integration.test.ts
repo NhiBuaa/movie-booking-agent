@@ -76,4 +76,36 @@ describe('T027 Community Service — Public Reviews, Spoiler Inclusion in Mean &
     expect(summaries.mov_soi_nang_cuoi_ngay.totalReviews).toBe(0);
     expect(summaries.mov_soi_nang_cuoi_ngay.averageScore).toBeNull();
   });
+
+  it('recomputes rating average from restored PUBLISHED reviews and returns 503 on outage (T027/T028)', async () => {
+    await pool.query(
+      `UPDATE reviews SET status = 'PUBLISHED' WHERE review_id = 'rev_ctch_hidden_04'`,
+    );
+    try {
+      const restored = await app.inject({
+        method: 'GET',
+        url: '/internal/public/movies/mov_chuyen_tau_cuoi_he/reviews',
+        headers: { 'x-internal-service-key': 'test_internal_key' },
+      });
+      expect(restored.statusCode).toBe(200);
+      // After restoring rating=1 alongside 5, 4, 5 -> 15 / 4 = 3.8
+      expect(restored.json().ratingSummary.totalReviews).toBe(4);
+      expect(restored.json().ratingSummary.averageScore).toBe(3.8);
+    } finally {
+      await pool.query(
+        `UPDATE reviews SET status = 'HIDDEN' WHERE review_id = 'rev_ctch_hidden_04'`,
+      );
+    }
+
+    const outage = await app.inject({
+      method: 'GET',
+      url: '/internal/public/movies/mov_chuyen_tau_cuoi_he/reviews',
+      headers: {
+        'x-internal-service-key': 'test_internal_key',
+        'x-test-fault-inject': 'community',
+      },
+    });
+    expect(outage.statusCode).toBe(503);
+    expect(outage.json().error.code).toBe('COMMUNITY_DEGRADED');
+  });
 });

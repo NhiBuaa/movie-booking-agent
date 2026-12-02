@@ -23,6 +23,7 @@ export interface HomeDiscoveryPageData {
   movies: DiscoveryMovieCard[];
   cinemas: DiscoveryCinemaSummaryDto[];
   showtimes: PublicShowtimeSnippet[];
+  reviews: PublicReviewDto[];
   catalogStatus: OwnerSourceStatus;
   coreStatus: OwnerSourceStatus;
   communityStatus: OwnerSourceStatus;
@@ -65,6 +66,7 @@ export interface SeatBoundaryPageData {
   selectionResult: SelectionResult | null;
   issues: string[];
   message: string;
+  returnToPath?: string;
 }
 
 async function fetchRatingSummariesMap(
@@ -171,7 +173,26 @@ export async function loadHomeDiscoveryData(
     urls.communityServiceUrl,
     scope,
   );
-  if (ratingsResult.status === 'DEGRADED') {
+  const spotlightMovie =
+    movies.find((m) => m.slug === 'chuyen-tau-cuoi-he') ?? movies[0] ?? null;
+  const featuredReviewsRes =
+    urls.communityServiceUrl && spotlightMovie
+      ? await callOwnerServiceJson<{ reviews: PublicReviewDto[] }>(
+          urls.communityServiceUrl,
+          `/internal/public/movies/${encodeURIComponent(spotlightMovie.movieId)}/reviews?limit=6`,
+          { method: 'GET', scope, diagnosticService: 'community-service', timeoutMs: 2_000 },
+        )
+      : null;
+
+  const communityDegraded =
+    ratingsResult.status === 'DEGRADED' ||
+    Boolean(urls.communityServiceUrl && spotlightMovie && featuredReviewsRes && !featuredReviewsRes.ok);
+  const communityStatus: OwnerSourceStatus = !urls.communityServiceUrl
+    ? 'UNCONFIGURED'
+    : communityDegraded
+      ? 'DEGRADED'
+      : 'OK';
+  if (communityStatus === 'DEGRADED' && !issues.includes('COMMUNITY_DEGRADED')) {
     issues.push('COMMUNITY_DEGRADED');
   }
 
@@ -199,9 +220,10 @@ export async function loadHomeDiscoveryData(
     movies,
     cinemas,
     showtimes,
+    reviews: featuredReviewsRes?.ok ? featuredReviewsRes.data.reviews : [],
     catalogStatus,
     coreStatus,
-    communityStatus: ratingsResult.status,
+    communityStatus,
     issues,
     personalization: personalizationRes?.ok ? personalizationRes.data : null,
   };
@@ -412,6 +434,9 @@ export async function loadSeatBoundaryData(params: {
   showtimeId?: string;
   movieId?: string;
   cinemaId?: string;
+  expectedBasePriceVnd?: number;
+  seenOfferRevision?: number;
+  returnToPath?: string;
   scope?: DiscoveryScopeContext;
 }): Promise<SeatBoundaryPageData> {
   const urls = resolveDiscoveryOwnerUrls();
@@ -425,6 +450,7 @@ export async function loadSeatBoundaryData(params: {
       issues: ['CATALOG_OR_CORE_UNCONFIGURED'],
       message:
         'Chưa cấu hình đầy đủ dịch vụ nguồn Catalog hoặc Cinema Core để xác minh suất chiếu trước khi giữ ghế.',
+      returnToPath: params.returnToPath,
     };
   }
 
@@ -432,6 +458,7 @@ export async function loadSeatBoundaryData(params: {
     // Load matching showtime first if movieId or cinemaId was omitted in URL route params.
     let targetMovieId = params.movieId;
     let targetCinemaId = params.cinemaId;
+    let matchedOfferRevision: number | undefined = params.seenOfferRevision;
 
     if (!targetMovieId || !targetCinemaId) {
       const showtimeLookup = await callOwnerServiceJson<{
@@ -450,6 +477,7 @@ export async function loadSeatBoundaryData(params: {
           selectionResult: null,
           issues: ['CORE_DEGRADED'],
           message: 'Không thể kết nối Cinema Core để kiểm tra suất chiếu hiện hành.',
+          returnToPath: params.returnToPath,
         };
       }
       const matched = showtimeLookup.data.showtimes.find(
@@ -464,10 +492,14 @@ export async function loadSeatBoundaryData(params: {
           selectionResult: null,
           issues: ['SHOWTIME_NOT_FOUND'],
           message: 'Không tìm thấy suất chiếu này hoặc phim đã ngừng công chiếu.',
+          returnToPath: params.returnToPath,
         };
       }
       targetMovieId = targetMovieId ?? matched.movieId;
       targetCinemaId = targetCinemaId ?? matched.cinemaId;
+      if (matchedOfferRevision === undefined && matched.offerRevision !== undefined) {
+        matchedOfferRevision = matched.offerRevision;
+      }
     }
 
     if (!targetMovieId || !targetCinemaId) {
@@ -479,6 +511,7 @@ export async function loadSeatBoundaryData(params: {
         selectionResult: null,
         issues: ['SELECTION_INCOMPLETE'],
         message: 'Thiếu thông tin phim hoặc rạp khớp với suất chiếu đã chọn.',
+        returnToPath: params.returnToPath,
       };
     }
 
@@ -491,6 +524,12 @@ export async function loadSeatBoundaryData(params: {
           movieId: targetMovieId,
           cinemaId: targetCinemaId,
           showtimeId: params.showtimeId,
+          ...(params.expectedBasePriceVnd !== undefined
+            ? { expectedBasePriceVnd: params.expectedBasePriceVnd }
+            : {}),
+          ...(matchedOfferRevision !== undefined
+            ? { seenOfferRevision: matchedOfferRevision }
+            : {}),
         },
         scope: params.scope,
         diagnosticService: 'cinema-core',
@@ -512,6 +551,7 @@ export async function loadSeatBoundaryData(params: {
         message:
           verifiedResult?.nextStep?.message ??
           (!selRes.ok ? selRes.message : 'Suất chiếu hiện không đủ điều kiện mở chọn ghế.'),
+        returnToPath: params.returnToPath,
       };
     }
 
@@ -525,6 +565,7 @@ export async function loadSeatBoundaryData(params: {
       message:
         verifiedResult.nextStep?.message ??
         'Đã xác minh phim, rạp và suất chiếu trước bước chọn ghế B-01.',
+      returnToPath: params.returnToPath,
     };
   }
 

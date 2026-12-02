@@ -6,11 +6,13 @@ import { POST as postSearch } from '../src/app/api/discovery/search/route.ts';
 describe('T018 POST /api/discovery/search — Query Privacy, Date-First Guard, Rate Limit & No-Store', () => {
   let coreServer: Server;
   let coreUrl = '';
+  let upstreamSearchCalls = 0;
   const prevUrl = process.env.CINEMA_CORE_URL;
 
   before(async () => {
     coreServer = createServer((req, res) => {
       if (req.url === '/internal/discovery/search' && req.method === 'POST') {
+        upstreamSearchCalls += 1;
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(
           JSON.stringify({
@@ -97,9 +99,13 @@ describe('T018 POST /api/discovery/search — Query Privacy, Date-First Guard, R
     assert.equal(ok.headers.get('cache-control'), 'no-store, private');
   });
 
-  it('enforces BFF rate limiting (429) before calling Cinema Core', async () => {
+  it('enforces BFF rate limiting (429) before calling Cinema Core with zero upstream calls on rejection', async () => {
     let lastStatus = 200;
+    let callsBefore429 = 0;
+    let callsAfter429 = 0;
+    let retryAfterHeader = '';
     for (let i = 0; i < 45; i++) {
+      const before = upstreamSearchCalls;
       const res = await postSearch(
         new Request('http://localhost:3000/api/discovery/search', {
           method: 'POST',
@@ -112,8 +118,15 @@ describe('T018 POST /api/discovery/search — Query Privacy, Date-First Guard, R
         }),
       );
       lastStatus = res.status;
-      if (lastStatus === 429) break;
+      if (lastStatus === 429) {
+        callsBefore429 = before;
+        callsAfter429 = upstreamSearchCalls;
+        retryAfterHeader = res.headers.get('retry-after') ?? '';
+        break;
+      }
     }
     assert.equal(lastStatus, 429);
+    assert.equal(callsAfter429, callsBefore429);
+    assert.ok(Number(retryAfterHeader) >= 1);
   });
 });

@@ -99,7 +99,7 @@ export function buildCommunityServer(
 const isMainModule =
   typeof process !== 'undefined' &&
   Array.isArray(process.argv) &&
-  process.argv[1]?.endsWith('main.ts');
+  (process.argv[1]?.endsWith('main.ts') || process.argv[1]?.endsWith('main.js'));
 
 if (isMainModule) {
   const databaseUrl = process.env.COMMUNITY_DATABASE_URL;

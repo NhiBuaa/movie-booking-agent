@@ -3,13 +3,18 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import type { PublicShowtimeSnippet, SelectionResult } from '@platform/contracts';
+import type { PublicShowtimeSnippet } from '@platform/contracts';
+import {
+  buildSeatBoundaryHref,
+  verifyShowtimeSelection,
+} from '../model/selection-client.ts';
 import styles from '../styles/discovery-panels.module.css';
 
 interface ShowtimeSelectionActionProps {
   movieId: string;
   showtime: PublicShowtimeSnippet;
   compact?: boolean;
+  activePersonalizationMode?: 'ON' | 'OFF';
 }
 
 function formatPriceVnd(price: number | null, confirmed: boolean): string {
@@ -21,6 +26,7 @@ export function ShowtimeSelectionAction({
   movieId,
   showtime,
   compact = false,
+  activePersonalizationMode,
 }: ShowtimeSelectionActionProps) {
   const router = useRouter();
   const [checking, setChecking] = useState(false);
@@ -36,11 +42,19 @@ export function ShowtimeSelectionAction({
   const availabilityLabel =
     showtime.salesState !== 'OPEN' || showtime.availabilityState === 'SALES_STOPPED'
       ? 'Ngừng nhận đặt'
-      : showtime.availabilityState === 'SOLD_OUT'
+      : showtime.availabilityState === 'SOLD_OUT' || showtime.availableSeatsCount === 0
         ? 'Hết vé'
-        : `Còn ${showtime.availableSeatsCount ?? 0} ghế trống`;
+        : showtime.availableSeatsCount === null
+          ? 'Kiểm tra khi chọn suất'
+          : `Còn ${showtime.availableSeatsCount} ghế trống`;
 
-  const seatHref = `/showtimes/${encodeURIComponent(showtime.showtimeId)}/seats?movieId=${encodeURIComponent(movieId)}&cinemaId=${encodeURIComponent(showtime.cinemaId)}`;
+  const seatHref = buildSeatBoundaryHref({
+    movieId,
+    cinemaId: showtime.cinemaId,
+    showtimeId: showtime.showtimeId,
+    expectedBasePriceVnd: showtime.basePriceVnd,
+    seenOfferRevision: showtime.offerRevision,
+  });
 
   async function handleSelectShowtime(e: React.MouseEvent<HTMLAnchorElement>) {
     if (isStopped) {
@@ -52,34 +66,23 @@ export function ShowtimeSelectionAction({
     setChecking(true);
     setErrorMsg(null);
     try {
-      const res = await fetch('/api/discovery/selection', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          movieId,
-          cinemaId: showtime.cinemaId,
-          showtimeId: showtime.showtimeId,
-          expectedBasePriceVnd: showtime.basePriceVnd ?? undefined,
-        }),
+      const outcome = await verifyShowtimeSelection({
+        movieId,
+        cinemaId: showtime.cinemaId,
+        showtimeId: showtime.showtimeId,
+        expectedBasePriceVnd: showtime.basePriceVnd,
+        seenOfferRevision: showtime.offerRevision,
+        seatHref,
+        activePersonalizationMode,
+        format: showtime.format,
       });
-      const json = (await res.json().catch(() => null)) as {
-        success?: boolean;
-        data?: SelectionResult;
-        error?: { message?: string; details?: SelectionResult };
-      } | null;
 
-      if (!res.ok || !json?.success || !json.data?.eligibleForBooking) {
-        setErrorMsg(
-          json?.error?.details?.nextStep?.message ??
-            json?.error?.message ??
-            'Suất chiếu vừa thay đổi trạng thái hoặc không còn mở đặt.',
-        );
+      if (!outcome.ok) {
+        setErrorMsg(outcome.message);
         return;
       }
 
-      router.push(seatHref);
-    } catch {
-      setErrorMsg('Không thể xác minh suất chiếu ngay lúc này. Vui lòng thử lại.');
+      router.push(outcome.href);
     } finally {
       setChecking(false);
     }

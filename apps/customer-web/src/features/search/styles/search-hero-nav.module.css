@@ -136,7 +136,6 @@
   width: 100%;
   background-color: var(--color-notte-profonda, #181818);
   border: 1px solid var(--color-grafite, #303030);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.85);
   z-index: 100;
   transform-origin: top center;
   animation: popoverEnter 160ms cubic-bezier(0.23, 1, 0.32, 1) forwards;

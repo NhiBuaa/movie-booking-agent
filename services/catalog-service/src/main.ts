@@ -81,13 +81,27 @@ export function buildCatalogServer(options: CatalogServerOptions = {}): FastifyI
           .map((s) => s.trim())
           .filter(Boolean)
       : undefined;
-    const movies = await repo.listPublishedMovies({
+    const allMovies = await repo.listPublishedMovies({
       releaseStatus: query.releaseStatus,
       genre: query.genre,
       format: query.format,
       ids,
     });
-    return { movies };
+    const offset = Math.max(query.cursor ? Number.parseInt(query.cursor, 10) || 0 : 0, 0);
+    const limit = query.limit ? Math.min(Math.max(Number.parseInt(query.limit, 10) || 50, 1), 100) : allMovies.length;
+    const movies =
+      query.cursor !== undefined || query.limit !== undefined
+        ? allMovies.slice(offset, offset + limit)
+        : allMovies;
+    const nextCursor =
+      (query.cursor !== undefined || query.limit !== undefined) && offset + movies.length < allMovies.length
+        ? String(offset + movies.length)
+        : null;
+    const collectionRevision = allMovies.reduce(
+      (maxVer, m) => Math.max(maxVer, m.catalogVersion ?? 1),
+      0,
+    );
+    return { movies, collectionRevision, nextCursor };
   });
 
   app.get('/internal/public/movies/:idOrSlug', async (req, reply) => {
@@ -144,7 +158,7 @@ export function buildCatalogServer(options: CatalogServerOptions = {}): FastifyI
 const isMainModule =
   typeof process !== 'undefined' &&
   Array.isArray(process.argv) &&
-  process.argv[1]?.endsWith('main.ts');
+  (process.argv[1]?.endsWith('main.ts') || process.argv[1]?.endsWith('main.js'));
 
 if (isMainModule) {
   const databaseUrl = process.env.CATALOG_DATABASE_URL;

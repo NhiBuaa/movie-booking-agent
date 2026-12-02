@@ -6,13 +6,19 @@ import {
   discoveryJsonSuccess,
   resolveDiscoveryOwnerUrls,
 } from '../../../server/discovery-client.ts';
-import { jsonSuccess } from '../../../server/response.ts';
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const urls = resolveDiscoveryOwnerUrls();
 
   if (urls.catalogServiceUrl || urls.strictOwners) {
+    if (searchParams.has('q') || searchParams.has('query')) {
+      return discoveryJsonError(
+        'VALIDATION_ERROR',
+        'Không truyền truy vấn tìm kiếm trên URL; vui lòng dùng POST /api/discovery/search.',
+        400,
+      );
+    }
     if (!urls.catalogServiceUrl) {
       return discoveryJsonError('CATALOG_DEGRADED', 'Catalog service is not configured.', 503);
     }
@@ -54,5 +60,5 @@ export async function GET(request: Request) {
   const limit = searchParams.get('limit') ? parseInt(searchParams.get('limit')!, 10) : undefined;
 
   const movies = listMovies({ q, genre, cinemaId, format, date, status, page, limit });
-  return jsonSuccess(movies);
+  return discoveryJsonSuccess(movies, 200);
 }

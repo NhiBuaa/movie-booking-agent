@@ -105,6 +105,7 @@ describe('T016 Search Indexing Pipeline — Outbox Obligation, Relay, Scoped PAT
       modelName: '@cf/qwen/qwen3-embedding-0.6b',
       preprocessVersion: 'v1',
       vectorSpace: 'qwen3-1024-cosine',
+      vectorDimension: 3,
       activate: true,
     });
 
@@ -133,6 +134,33 @@ describe('T016 Search Indexing Pipeline — Outbox Obligation, Relay, Scoped PAT
     // Relay scans pending PG obligations and processes it safely.
     const pendingJobs = await projector.findPendingRelayObligations();
     expect(pendingJobs.some((p) => p.movieId === 'mov_1')).toBe(true);
+
+    // Mismatched vector dimension must NOT write vector coverage or mark obligation completed.
+    const mismatchResult = await projector.processObligation({
+      movieId: 'mov_1',
+      targetGeneration: 1,
+      docPayload: {
+        movieId: 'mov_1',
+        slug: 'mov-1',
+        title: 'Phim Thử Nghiệm',
+        aliases: ['Phim Thu Nghiem'],
+        genres: ['Tâm lý'],
+        formats: ['2D'],
+        synopsis: 'Tóm tắt hợp lệ.',
+        releaseStatus: 'NOW_SHOWING',
+        catalogVersion: 2,
+        contentHash: 'sha256:hash_v2',
+        targetGeneration: 1,
+        modelName: '@cf/qwen/qwen3-embedding-0.6b',
+        preprocessVersion: 'v1',
+        vectorSpace: 'qwen3-1024-cosine',
+        isTombstone: false,
+      },
+      embedding: [0.1, 0.2],
+    });
+    expect(mismatchResult.vectorCovered).toBe(false);
+    expect(mismatchResult.completed).toBe(false);
+    expect(await projector.getVectorCoverage(1, 'mov_1')).toBeNull();
 
     // Pre-write base doc and run serialized worker
     await projector.processObligation({

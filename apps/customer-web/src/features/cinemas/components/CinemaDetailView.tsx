@@ -3,7 +3,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
+import { useRouter } from 'next/navigation';
 import { ArrowLeft, ArrowRight, MapPin, Phone, Car, Utensils, Accessibility, Film } from 'lucide-react';
+import {
+  fetchPersonalizationState,
+  sendDiscoverySignalIfActive,
+} from '../../discovery/model/personalization-context.ts';
+import {
+  buildSeatBoundaryHref,
+  verifyShowtimeSelection,
+} from '../../discovery/model/selection-client.ts';
+import panelStyles from '../../discovery/styles/discovery-panels.module.css';
 import type { CinemaDetail } from '../model/types.ts';
 import { observeCinemaReveal } from '../motion/cinema-reveal';
 import styles from '../styles/cinema-detail.module.css';
@@ -13,12 +23,28 @@ interface CinemaDetailViewProps {
 }
 
 export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) => {
+  const router = useRouter();
   const [activeDateId, setActiveDateId] = useState(cinema.availableDates[0]?.id || 'd1');
+  const [checkingSlotId, setCheckingSlotId] = useState<string | null>(null);
+  const [slotError, setSlotError] = useState<string | null>(null);
   const detailRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const detail = detailRef.current;
-    if (detail) return observeCinemaReveal(detail);
+    const cleanupReveal = detail ? observeCinemaReveal(detail) : undefined;
+    let active = true;
+    void fetchPersonalizationState().then((state) => {
+      if (!active || !state || state.mode !== 'ON') return;
+      void sendDiscoverySignalIfActive({
+        activeMode: state.mode,
+        signalType: 'CINEMA_VIEW',
+        cinemaId: cinema.id,
+      });
+    });
+    return () => {
+      active = false;
+      cleanupReveal?.();
+    };
   }, [cinema.id]);
 
   const renderAmenityIcon = (iconName: string) => {
@@ -52,14 +78,18 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
 
         {/* 03. Editorial Billboard */}
         <section className={styles.editorialBillboard} aria-label="Hình ảnh cụm rạp" data-cinema-reveal>
-          <Image
-            src={cinema.billboardImageUrl}
-            alt={cinema.name}
-            fill
-            priority
-            className={styles.billboardImage}
-            sizes="(max-width: 1440px) 100vw, 1440px"
-          />
+          {cinema.billboardImageUrl ? (
+            <Image
+              src={cinema.billboardImageUrl}
+              alt={cinema.name}
+              fill
+              priority
+              className={styles.billboardImage}
+              sizes="(max-width: 1440px) 100vw, 1440px"
+            />
+          ) : (
+            <div className={panelStyles.heroFallbackBg} aria-hidden="true" />
+          )}
           <div className={styles.billboardScrim} />
           <div className={styles.billboardTag}>{cinema.billboardTag}</div>
         </section>
@@ -83,13 +113,17 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
               rel="noopener noreferrer"
               className={styles.mapLink}
             >
-              Xem bản đồ & Chỉ đường
+              Xem bản đồ &amp; Chỉ đường
             </a>
-            <span style={{ color: '#8f8f8f' }}>·</span>
-            <span className={styles.hotlineText}>
-              <Phone size={14} style={{ display: 'inline', marginRight: 4, verticalAlign: 'middle' }} aria-hidden="true" />
-              Hotline: {cinema.hotline}
-            </span>
+            {cinema.hotline && (
+              <>
+                <span style={{ color: '#8f8f8f' }}>·</span>
+                <span className={styles.hotlineText}>
+                  <Phone size={14} style={{ display: 'inline', marginRight: 4, verticalAlign: 'middle' }} aria-hidden="true" />
+                  Hotline: {cinema.hotline}
+                </span>
+              </>
+            )}
           </div>
 
           <div className={styles.amenitiesDivider} />
@@ -124,16 +158,25 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
 
         {/* 06. Movies and Showtimes list */}
         <section className={styles.movieCardsList} aria-label="Danh sách phim và suất chiếu">
+          {slotError && (
+            <p role="alert" className={panelStyles.inlineAlert}>
+              {slotError}
+            </p>
+          )}
           {cinema.movies.map((movie) => (
             <article key={movie.id} className={styles.movieShowtimeCard}>
               <div className={styles.moviePosterCol} data-cinema-reveal>
-                <Image
-                  src={movie.posterUrl}
-                  alt={movie.title}
-                  fill
-                  className={styles.moviePosterImg}
-                  sizes="120px"
-                />
+                {movie.posterUrl ? (
+                  <Image
+                    src={movie.posterUrl}
+                    alt={movie.title}
+                    fill
+                    className={styles.moviePosterImg}
+                    sizes="120px"
+                  />
+                ) : (
+                  <div className={panelStyles.mediaPlaceholder}>{movie.title}</div>
+                )}
               </div>
 
               <div className={styles.movieMetaCol}>
@@ -163,11 +206,14 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
                       {group.slots
                         .filter((slot) => !slot.localDate || slot.localDate === activeDateId)
                         .map((slot) => {
+                          const isSoldOut =
+                            slot.availabilityState === 'SOLD_OUT' ||
+                            (slot.availableSeats !== null && slot.availableSeats <= 0);
                           const isStopped =
                             slot.salesState === 'CLOSED' ||
                             slot.salesState === 'CANCELLED' ||
                             slot.availabilityState === 'SALES_STOPPED' ||
-                            slot.availableSeats <= 0 ||
+                            isSoldOut ||
                             slot.priceConfirmed === false;
 
                           if (isStopped) {
@@ -184,7 +230,7 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
                                 <div className={styles.slotSeats}>
                                   {slot.priceConfirmed === false
                                     ? 'Chưa công bố giá vé'
-                                    : slot.availableSeats <= 0
+                                    : isSoldOut
                                       ? 'Hết vé'
                                       : 'Ngừng nhận đặt'}
                                 </div>
@@ -192,10 +238,49 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
                             );
                           }
 
+                          const seatHref = buildSeatBoundaryHref({
+                            movieId: movie.id,
+                            cinemaId: cinema.id,
+                            showtimeId: slot.id,
+                            expectedBasePriceVnd: slot.price,
+                            seenOfferRevision: slot.offerRevision,
+                          });
+                          const seatLabel =
+                            checkingSlotId === slot.id
+                              ? 'Đang xác minh suất chiếu...'
+                              : slot.availableSeats === null
+                                ? 'Kiểm tra khi chọn suất'
+                                : `Còn ${slot.availableSeats} ghế trống`;
+
                           return (
                             <Link
                               key={slot.id}
-                              href={`/booking/${movie.slug}/seats?showtimeId=${encodeURIComponent(slot.id)}&cinemaId=${encodeURIComponent(cinema.id)}&time=${encodeURIComponent(slot.time)}`}
+                              href={seatHref}
+                              aria-busy={checkingSlotId === slot.id}
+                              onClick={async (e) => {
+                                e.preventDefault();
+                                if (checkingSlotId) return;
+                                setCheckingSlotId(slot.id);
+                                setSlotError(null);
+                                try {
+                                  const outcome = await verifyShowtimeSelection({
+                                    movieId: movie.id,
+                                    cinemaId: cinema.id,
+                                    showtimeId: slot.id,
+                                    expectedBasePriceVnd: slot.price,
+                                    seenOfferRevision: slot.offerRevision,
+                                    seatHref,
+                                    format: slot.format,
+                                  });
+                                  if (!outcome.ok) {
+                                    setSlotError(outcome.message);
+                                    return;
+                                  }
+                                  router.push(outcome.href);
+                                } finally {
+                                  setCheckingSlotId(null);
+                                }
+                              }}
                               className={`${styles.slotCard} ${slot.isHot ? styles.slotCardHot : ''}`}
                               title={`Đặt vé suất ${slot.time}`}
                             >
@@ -203,7 +288,7 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
                                 {slot.time} · {slot.priceFormatted}
                               </div>
                               <div className={`${styles.slotSeats} ${slot.isHot ? styles.slotSeatsHot : ''}`}>
-                                Còn {slot.availableSeats} ghế trống
+                                {seatLabel}
                               </div>
                             </Link>
                           );

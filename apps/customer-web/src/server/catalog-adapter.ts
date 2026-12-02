@@ -152,9 +152,9 @@ export function resolveCanonicalShowtime(showtimeId: string): ShowtimeSlotDetail
             showDate: day.date,
             showTime: slot.time,
             pricing: {
-              standardPrice: slot.price,
-              vipPrice: slot.price + 30000,
-              sweetboxPrice: (slot.price + 30000) * 2,
+              standardPrice: slot.price ?? 0,
+              vipPrice: (slot.price ?? 0) + 30000,
+              sweetboxPrice: ((slot.price ?? 0) + 30000) * 2,
             },
           };
         }
@@ -389,8 +389,8 @@ export function getCinemaByIdOrSlug(idOrSlug: string): CinemaDetailDto | null {
       address: detail.address,
       district: detail.district,
       city: detail.city,
-      hotline: detail.hotline,
-      distanceKm: detail.distanceKm,
+      hotline: detail.hotline ?? '1900 6017',
+      distanceKm: detail.distanceKm ?? 0,
       isOpen: detail.isOpen,
       statusText: detail.statusText,
       formats: [MovieFormat.TWO_D, MovieFormat.IMAX],
@@ -496,9 +496,9 @@ export function getShowtimes(query?: {
               format: s.format === 'IMAX' ? MovieFormat.IMAX_LASER : MovieFormat.TWO_D,
               auditoriumName: s.screen,
               pricing: {
-                standardPrice: s.price,
-                vipPrice: s.price + 30000,
-                sweetboxPrice: (s.price + 30000) * 2,
+                standardPrice: s.price ?? 0,
+                vipPrice: (s.price ?? 0) + 30000,
+                sweetboxPrice: ((s.price ?? 0) + 30000) * 2,
               },
               availableSeats: s.status === 'almost_full' ? 8 : 42,
               totalSeats: 64,

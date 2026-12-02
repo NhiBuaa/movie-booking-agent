@@ -19,6 +19,11 @@ import {
   User,
 } from 'lucide-react';
 import { AccountStatus, SessionMode } from '@platform/contracts';
+import { PersonalizationControls } from '../../discovery/components/PersonalizationControls.tsx';
+import {
+  fetchPersonalizationState,
+  sendDiscoverySignalIfActive,
+} from '../../discovery/model/personalization-context.ts';
 import { useSessionSnapshot } from '../../auth/model/session-context.ts';
 import {
   CINEMA_OPTIONS,
@@ -92,8 +97,29 @@ export const ProfileView: React.FC = () => {
     });
   };
 
-  const handleSaveCinePreferences = () => {
-    showToast('Đã lưu thiết lập gợi ý cục bộ cho phiên trình duyệt này.');
+  const handleSaveCinePreferences = async () => {
+    const state = await fetchPersonalizationState();
+    if (state?.mode === 'ON') {
+      const genreLabel = GENRE_OPTIONS.find(
+        (g) => g.id === cinePrefs.preferredGenres[0],
+      )?.label;
+      const formatLabel = FORMAT_OPTIONS.find(
+        (f) => f.id === cinePrefs.preferredFormats[0],
+      )?.label;
+      await sendDiscoverySignalIfActive({
+        activeMode: 'ON',
+        signalType: 'DECLARED_PREFERENCE',
+        ...(genreLabel ? { genre: genreLabel } : {}),
+        ...(formatLabel ? { format: formatLabel } : {}),
+      });
+      showToast(
+        'Đã lưu thiết lập gợi ý cục bộ và đồng bộ ưu tiên sang Discovery.',
+      );
+      return;
+    }
+    showToast(
+      'Đã lưu thiết lập gợi ý cục bộ cho phiên trình duyệt này (hồ sơ cá nhân hóa Discovery đang tắt).',
+    );
   };
 
   const handleRestoreDefault = () => {
@@ -397,6 +423,9 @@ export const ProfileView: React.FC = () => {
                 aria-label="CinePreferences cục bộ"
                 data-testid="cine-preferences-section"
               >
+                <div style={{ marginBottom: 20 }}>
+                  <PersonalizationControls compact />
+                </div>
                 <div className={styles.prefHeaderRow}>
                   <div>
                     <h2 className={styles.sectionHeading}>

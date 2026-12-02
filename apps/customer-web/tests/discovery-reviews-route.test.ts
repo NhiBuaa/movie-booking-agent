@@ -17,7 +17,15 @@ describe('T029 GET /api/movies/[id]/reviews — Community Owner Proxy, 0-Review 
 
   before(async () => {
     catalogServer = createServer((req, res) => {
-      if (req.url === '/internal/public/movies/chuyen-tau-cuoi-he') {
+      if (req.url === '/internal/public/movies/mov_catalog_down') {
+        res.writeHead(503, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 'CATALOG_DEGRADED' } }));
+        return;
+      }
+      if (
+        req.url === '/internal/public/movies/chuyen-tau-cuoi-he' ||
+        req.url === '/internal/public/movies/mov_chuyen_tau_cuoi_he'
+      ) {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(
           JSON.stringify({
@@ -27,6 +35,24 @@ describe('T029 GET /api/movies/[id]/reviews — Community Owner Proxy, 0-Review 
               title: 'Chuyến tàu cuối hè',
               genres: ['Tâm lý'],
               durationMinutes: 118,
+              ageRating: 'T13',
+              releaseStatus: 'NOW_SHOWING',
+              formats: ['2D'],
+            },
+          }),
+        );
+        return;
+      }
+      if (req.url === '/internal/public/movies/mov_soi_nang_cuoi_ngay') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            movie: {
+              movieId: 'mov_soi_nang_cuoi_ngay',
+              slug: 'soi-nang-cuoi-ngay',
+              title: 'Sợi nắng cuối ngày',
+              genres: ['Tình cảm'],
+              durationMinutes: 105,
               ageRating: 'T13',
               releaseStatus: 'NOW_SHOWING',
               formats: ['2D'],
@@ -148,5 +174,19 @@ describe('T029 GET /api/movies/[id]/reviews — Community Owner Proxy, 0-Review 
     );
     failCommunity = false;
     assert.equal(errRes.status, 503);
+  });
+
+  it('rejects unpublished mov_* movie IDs with 404 and fails closed with 503 on Catalog outage', async () => {
+    const unpublished = await getMovieReviews(
+      new Request('http://localhost:3000/api/movies/mov_unpublished_secret/reviews'),
+      { params: Promise.resolve({ id: 'mov_unpublished_secret' }) },
+    );
+    assert.equal(unpublished.status, 404);
+
+    const catalogDown = await getMovieReviews(
+      new Request('http://localhost:3000/api/movies/mov_catalog_down/reviews'),
+      { params: Promise.resolve({ id: 'mov_catalog_down' }) },
+    );
+    assert.equal(catalogDown.status, 503);
   });
 });
