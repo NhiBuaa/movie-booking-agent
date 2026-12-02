@@ -4,7 +4,7 @@
 
 **Ngày tạo** 2026-12-02
 
-**Phiên bản nguồn** B-07 v0.1 · [spec.md](../spec.md)
+**Phiên bản nguồn** B-07 v0.2 · [spec.md](../spec.md)
 
 ## Content Quality
 
@@ -20,7 +20,8 @@
 - [x] Tiêu chí thành công có phạm vi, chỉ số hoặc kết quả có thể đối chiếu.
 - [x] Tiêu chí thành công mô tả kết quả quan sát được.
 - [x] Kịch bản nghiệm thu bao phủ đầy đủ các kênh sau khi chốt phạm vi.
-- [x] Có ca biên: sai chủ, chờ đóng, hold hết khi chưa rõ tiền, từng ghế, Core lỗi, đăng xuất và đổi tài khoản offline.
+- [x] Có ca biên: sai chủ, chờ đóng, hold hết khi chưa rõ tiền, từng ghế, Core lỗi, hết phiên thông thường, đăng xuất và đổi tài khoản offline. Có thêm các ca combo độc lập, đổi ghế và phản hồi sai thứ tự.
+- [x] Chính sách mở bản vé đã lưu sau khi phiên online hết hạn thông thường đã được chốt ở mức nghiệp vụ.
 - [x] Ranh giới giữa luồng trực tiếp và Buaa đã được xác định cho đợt này.
 - [x] Phụ thuộc và giả định có nguồn đối chiếu.
 
@@ -34,5 +35,5 @@
 ## Notes
 
 - Self-review của tài liệu. Trạng thái checkbox cho biết chất lượng đặc tả, chưa thể hiện phê duyệt của chủ sản phẩm hoặc kết quả kiểm thử.
-- Phạm vi Buaa đã chốt ở [Clarifications](../spec.md#clarifications). Vòng đời bản vé lưu và bằng chứng tương thích hợp đồng được cụ thể hóa để duyệt ở Plan.
+- Phạm vi Buaa đã chốt ở [Clarifications](../spec.md#clarifications). Điều kiện mở vé sau khi phiên online hết hạn đã ghi ở FR-009 và AC-17. Giá trị hạn lưu, lựa chọn sinh trắc học và chi tiết triển khai theo ADR-0023 còn cần cụ thể hóa trước khi áp dụng. Tương thích hợp đồng được cụ thể hóa ở Plan.
 - Checklist chuyên đề [quyền, trạng thái và vé lưu](access-state-and-offline.md) dành cho người review Spec.

@@ -4,7 +4,7 @@
 
 **Ngày tạo** 2026-12-02
 
-**Feature** [B-07 v0.1](../spec.md)
+**Feature** [B-07 v0.2](../spec.md)
 
 **Người đánh dấu** Reviewer của Spec. Mục `[x]` thể hiện yêu cầu đã được rà và đạt mục tương ứng.
 
@@ -34,6 +34,16 @@
 
 - [ ] CHK014 Phạm vi Buaa của đợt này đã rõ, kèm ranh giới kiểm quyền, kết quả tối thiểu và dữ liệu bị BR-34 cấm cho đợt sau chưa? [Phạm vi, Spec Clarifications]
 - [ ] CHK015 Các phần dùng lại từ B-01, B-05/B-06, O-01/O-05 và R-04 có phân biệt rõ với hành vi do B-07 bổ sung không? [Phụ thuộc, Spec Dependencies]
+
+## Tiêu chí bổ sung cho lượt rà lại Specify
+
+- [ ] CHK016 Yêu cầu có tách quyền xuất trình, quyền từng ghế và quyền combo, gồm ca chỉ còn combo sau khi tất cả ghế đã soát, cả hai quyền, chỉ còn ghế, hết ca và hết mọi quyền không? [Bao phủ, Spec FR-006/AC-14/SC-002]
+- [ ] CHK017 Hành vi bản vé lưu khi QR chỉ còn mục đích nhận combo có giữ ranh giới xuất trình offline và ghi nhận giao combo online không? [Nhất quán, Spec FR-009/AC-10/AC-13/AC-14/SC-004]
+- [ ] CHK018 Có phân biệt cụ thể hết phiên thông thường, mất mạng/thiếu căn cứ xác minh, đăng xuất, đổi tài khoản, thu hồi đã biết, hết hạn bản lưu và điều kiện mở kho đúng tài khoản không? [Đầy đủ, Spec FR-008–FR-010/AC-10–AC-13/AC-17]
+- [ ] CHK019 Sau đổi ghế, yêu cầu có tách thành công, thất bại và chưa rõ, giữ quyền ghế không đổi, tiền/ưu đãi/combo, và quy định kết quả khi đồng bộ lại bản lưu mà giữ OPEN-05 không? [Bao phủ, Spec FR-004/FR-007/FR-010/FR-012/AC-15]
+- [ ] CHK020 Yêu cầu có giữ trạng thái Core mới, chặn QR đã vô hiệu và giữ bản lưu mới khi phản hồi cũ của cùng đơn, tài khoản, phiên đến sau không? [Nhất quán, Spec FR-008/FR-010/AC-16/SC-003]
+- [ ] CHK021 Tiêu chí có tách benchmark API Core khỏi tác vụ hiển thị, quy định phân vị, cỡ mẫu, tỷ lệ lỗi và đánh giá từng đợt độc lập không? [Đo được, Spec SC-006]
+- [ ] CHK022 Tiêu chí có tách việc máy quét đọc QR theo S16 trên Web, Mobile online và bản lưu Mobile với việc Core chấp nhận quyền không? [Đo được, Spec FR-013/AC-18/SC-007]
 
 ## Notes
 
