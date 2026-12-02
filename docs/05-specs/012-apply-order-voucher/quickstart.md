@@ -28,6 +28,10 @@ npm run build
 | G04 · AC-07/11 · R05 · FR-04/06 | Hai phương án có cùng mã cố định 10.000đ và cùng tổng 120.000đ. Vé 100.000đ, combo 50.000đ. A giảm tự động chung 20.000đ và phải áp cả hai dòng. B giảm tự động 20.000đ chỉ trên vé. Cả hai cho chồng mã. A giảm tự động 13.333/6.667, mã 6.667/3.333, thực trả 80.000/40.000đ. B giảm tự động 20.000/0, mã 6.154/3.846, thực trả 73.846/46.154đ. ID chính sách A đứng trước B theo [D2](research.md#d2--chọn-phương-án-tất-định-và-tính-tiền-chính-xác) nên A thắng. Đảo dữ liệu đầu vào vẫn chọn A. Đổi chính sách trước xác nhận để B thắng dù cùng tổng thì cần xác nhận lại. R-02 dùng đúng thực trả đã mua. |
 | G05 · SC-02 · phép tính tổng quát | So phiên bản tính giá với oracle liệt kê đầy đủ trên bộ nhỏ có nhóm, trần, ngưỡng, xung đột và phân bổ 0đ. Với từng lần áp, tổng phân bổ bằng khoản giảm, dòng ngoài phạm vi nhận 0, dòng không âm, trần và giá trị đủ điều kiện không bị vượt. Đảo thứ tự giỏ và tập chính sách giữ nguyên kết quả và dấu nội dung. Kiểm phép trung gian ở miền VND của hợp đồng. |
 
+### G01b — Vòng đời voucher đổi điểm (AC-04)
+
+Dùng G01 với voucher cấp đúng từ 100 điểm đổi 10.000đ, rồi công bố điều kiện M-10 mới chỉ cho lần cấp sau. Tài khoản đã đổi dùng mã cũ để đặt cho người đi cùng. Phần đủ điều kiện 8.000đ, giảm 8.000đ, thấy rõ 2.000đ dư không giữ. Kiểm quyền dành ở đơn chờ trước khi B-06 chốt đúng `paidRevision`, rồi kiểm đúng một lượt dùng gắn với lần mua đó. Mất phản hồi sau commit và retry cùng thao tác trả outcome gốc. Từ đúng trạng thái đã tạo qua luồng mua, thử mã ở đơn khác: từ chối, 0 giảm từ mã và 0 quyền/lượt mới. Đối chiếu lịch sử mua và lượt gốc, 0 trừ điểm tại bước mua, 0 giá trị dư/hoàn tiền giả/quyền lợi mới từ 2.000đ. T018 viết trước và T023 chạy trong suite purchase boundary. Ghi bằng chứng harness riêng, chạy lại vòng đời với handler B-06 thật để nghiệm thu.
+
 ## Ma trận tranh chấp và phục hồi trên PostgreSQL
 
 Điều phối bằng mốc trước/sau lấy khóa, trước ghi có điều kiện và trước/sau COMMIT. Chặn từng bên theo thứ tự mong muốn rồi cho chạy tiếp. Dùng đồng hồ DB được kiểm soát cho ca đúng hạn. Sau mỗi ca đọc revision/quote, hold/ghế, suất, lượt, liên kết mua, outcome, audit/outbox và tác dụng phụ đã ghi, cả bên thắng lẫn bên thua.
@@ -58,6 +62,23 @@ npm run build
 | C04b · Đảo thứ tự chốt và thu hồi | Đặt chốt điều phối tại khóa nguồn. Cho L-10 lấy khóa trước khi thao tác cuối dứt khoát thì phải hoãn. Cho B-06 hoặc worker phục hồi chốt trước thì truy vấn sau khóa phải thấy kết quả mới, rồi kiểm lại toàn bộ điều kiện. Với biến thể mua thành công hợp lệ, không thực thi Q107 trên voucher đã dùng và giữ bước xử lý Q105 cho L-10. Thử cả B-05 mới thắng trước thu hồi và thu hồi hợp lệ thắng trước B-05. |
 | C04c · Phục hồi và phạm vi | Đảo thứ tự kết luận A/B, giữ lần lượt từng thao tác chưa rõ. Worker tiếp quản dùng cùng khóa và fence, còn worker cũ không chốt lại. Thu hồi chỉ xét đúng voucher, có đối chứng thao tác chưa rõ của mã khác cùng nguồn. Mọi biến thể 0đ giữ hạn gốc, 0 payment attempt, 0 gọi cổng và 0 đối soát thu muộn. |
 
+### Đối chứng 0đ chỉ từ ưu đãi tự động (AC-16)
+
+So với C04 có mã, dựng đơn tổng đúng 0đ chỉ với ưu đãi tự động. Khách xác nhận riêng. Cùng đường B-05/B-06 kiểm ưu đãi, hold và quyền ghế ở mốc ghi; không yêu cầu `voucherId` hoặc `reservationId`. Làm mất phản hồi sau commit và retry cùng thao tác. Outcome gốc và quyền phát hành xuất hiện đúng một lần. Kiểm 0 reservation, 0 usage, 0 bản ghi giảm voucher (trừ biểu diễn không áp mã theo hợp đồng), 0 payment attempt, 0 gọi cổng, 0 giao dịch thu giả và 0 đối soát thu muộn. T018/T023 dùng cùng suite, ghi kết quả harness và handler thật riêng.
+
+### C04d–C04i — Quyền hiện hành sau khôi phục lượt gốc
+
+Tái dùng H02 để tạo kết quả khôi phục và bộ chốt điều phối mua/thu hồi C04. Dùng DB và ledger bên kiểm thật khi đánh giá handler L-10/Hội viên. Dùng một quyết định Q104 và đúng voucher/lần đổi đã xác định. Báo ảnh trước/sau của quyền hiện hành, tất cả usage và restoration, purchase operation, paid revision, điểm đúng/sai, audit và outcome. Thứ tự dưới đây là fixture, giữ điều kiện B04-Q4 và khóa nguồn/DB clock của [mô hình](data-model.md#quyền-hiện-hành-sau-khôi-phục-lượt-gốc-b04-q4).
+
+| Ca | Điều phối và kết quả cần lưu |
+| --- | --- |
+| C04d · AC-34 | Lần đổi có 70 điểm đúng, 30 sai. Chốt mua, khôi phục đúng lượt gốc Q80, thử riêng Q83 giữ lịch sử soát và quyền Q102/Q103. Quyền hiện hành còn khả dụng. L-10 đủ Q107 thu hồi đúng một lần và kết thúc quyền dành nếu có, trả đúng 70 theo Q108. Xử lý 30 sai theo ledger và quyết định Q104, thử đối chứng 30 đã được xử lý qua thu hồi để thấy 0 trừ lặp. Đối chứng phần đúng còn hạn giữ hạn; phần hết hạn áp Q108 theo căn cứ lỗi và gian lận. Giữ purchase/usage, paid revision/phân bổ, hủy/hoàn, restoration, soát/giao và audit/ledger. |
+| C04e · AC-35 | Sau khôi phục, bắt đầu mua lại hợp lệ rồi giữ chưa rõ, thử dương và 0đ hết hold/có hoặc không cleanup. L-10 hoãn, 0 ghi thu hồi/thay điểm/gia hạn. Khi kết luận không mua, đọc lại mọi thao tác và quyền hiện hành trước khi xét đủ Q107. |
+| C04f · AC-36 | Sau khôi phục, mua lại thành công và lượt mới chưa khôi phục. Chặn Q107, chuyển Q105 nếu không thể thu hồi, giữ cả hai lần dùng. Đối chứng lượt mới được khôi phục hợp lệ khi Q105 chưa thực thi: xét lại quyền hiện hành, không tự bù/trừ thêm. |
+| C04g · AC-37 | Ép hai thứ tự ở khóa nguồn với dành lượt, sửa, bắt đầu mua và khôi phục. Thu hồi thắng chặn quyền mua của bản cũ. Dành/sửa thắng mà chưa mua chỉ cho Q107 khi đủ điều kiện và kết thúc quyền hiện hành cùng commit. Mua hợp lệ chưa rõ thắng thì hoãn. Q107 đọc trước khi khôi phục phải thấy lượt còn tiêu; khôi phục thắng thì đọc thấy đúng outcome và xét lại. Gây rollback sau thử đổi quyền/ledger nhưng trước commit, kiểm 0 ghi rời và 0 hồi sinh quyền hết hạn/thu hồi độc lập. Giữ hạn gốc và thứ tự khóa. Q105 đã thực thi trước khôi phục là ca chưa có quy tắc đảo/bù, chuyển L-10. |
+| C04h · AC-38 | Mất phản hồi sau commit, restart trên cùng DB và thử lại cùng quyết định. Cho worker cũ mất fence cố chốt. Chỉ một kết quả thu hồi, audit/adjustment đúng một lần và replay outcome gốc; 0 hoàn/trừ điểm lặp. |
+| C04i · AC-39 | Nhiều lượt dùng đã khôi phục gốc hợp lệ của đúng voucher còn khả dụng. Xét quyền hiện hành dù còn usage. Đối chứng một lượt chưa khôi phục hoặc một thao tác chưa rõ dù có thao tác mới hơn đã chốt. Đối chứng mã khác cùng nguồn không được dùng làm bằng chứng cho voucher đang xét; mã bù khác ID hoặc mã hết quyền không được coi là quyền gốc còn khả dụng. |
+
 ## Hủy và khôi phục
 
 - **H01 · AC-17/18 · FR-10/11.** Hủy một phần dùng thực trả đã chốt, 0 tính lại phần giữ, 0 nghĩa vụ hoàn cho dòng 0đ. Dùng phân bổ voucher 2/1/0đ để phân biệt tập hưởng dương. Đảo thứ tự hai lệnh hủy các dòng hưởng cuối, kể cả cạnh tranh với soát hoặc giao combo. Chỉ khi đủ căn cứ mới xử lý lượt.
@@ -66,6 +87,20 @@ npm run build
 
 ## Kênh, NFR và bằng chứng
 
+### Web/Mobile trực tiếp — kết quả mua và phát hành
+
+Chủ từng kênh phối hợp B-06, dùng cùng hợp đồng kết quả Core cho khoản dương và 0đ. Kiểm lập đơn chờ riêng và chạy ca dưới đây trên từng kênh đủ điều kiện. Dùng suite của chủ kênh. Fixture chỉ chứng minh hợp đồng; kết quả runtime cần handler B-05/B-06 và nguồn Core tin cậy. Checkpoint Buaa giữ xác minh mật mã hoặc chữ ký Core riêng theo Constitution II.
+
+| Đầu vào tại kênh trực tiếp | Kết quả cần quan sát trên cả Web và Mobile |
+| --- | --- |
+| Core xác nhận đúng chủ thể/đơn/revision/thao tác | Hiển thị đúng kết quả của đơn. Chỉ hiển thị vé khi Core có kết quả phát hành tương ứng. |
+| Redirect báo thành công, Core chưa xác nhận | Giữ chờ hoặc tra Core. 0 báo đã mua và 0 hiển thị vé đã phát hành. |
+| Timeout hoặc mất phản hồi | Giữ chờ hoặc tra Core theo thao tác gốc. |
+| Client state cũ | Tra trạng thái có thẩm quyền; trạng thái cũ không cấp quyền hiển thị. |
+| Sai chủ thể, đơn, revision hoặc thao tác | Chặn hiển thị thành công/vé của kết quả đó. |
+| Core chưa kết luận | Tiếp tục chờ hoặc tra Core. 0 hiển thị vé đã phát hành. |
+
+
 - **AC-21/SC-05.** Dùng [NFR-ACC-01](../nfr/accessibility.md) và [ma trận kênh B-03](https://github.com/NhiBuaa/movie-booking-agent/blob/1f7687237c82fa265d662ce437f5ec8a2a3832bb/docs/05-specs/011-add-order-combos/quickstart.md) cho báo lỗi mã, focus/thông báo, phân bổ và xác nhận lại. Tách kết quả Web, mobile browser, native iOS/Android và Buaa theo đúng môi trường; chạy đối chứng luồng trực tiếp khi AI lỗi theo NFR-REL-01.
 - **NFR-COR-01/DUR-01.** Dùng cấu hình [tải và phục hồi](../nfr/recovery-and-correctness.md) và bộ B-01: tải hỗn hợp 20 phiên, 10 phút × 3 đợt theo mix/ramp đã duyệt, một ghế 20 tài khoản × 10 vòng và các bài lặp/callback của NFR. Ghi riêng p95 đọc ≤1 giây, giữ/lập đơn ≤2 giây, lỗi hệ thống <1% và 0 vi phạm bất biến; báo riêng tỷ lệ từ chối đúng do cạnh tranh. Đo tìm phương án giá và thời gian khóa để định vị chi phí, giữ tách với kết luận bài NFR chính. Chỉ kết luận hiệu năng native/Web theo baseline PERF của kênh.
-- **Bằng chứng bàn giao.** Ghi SHA, topology, dữ liệu, mốc thử, câu lệnh, kết quả lưu của từng bên và tác dụng phụ. Phân biệt kết quả tài liệu, hợp đồng giả lập, PostgreSQL thật, kênh thật và cổng. R04/R05 là tình huống kiểm chứng tiếp theo. OPEN-02 còn cần chứng cứ tích hợp và thuật toán, OPEN-03 thuộc phần thu/hoàn.
+- **Bằng chứng bàn giao.** Báo C01 theo lớp quote, CREATE/REVISE đã nối và purchase readiness/guard. Báo riêng G01b, 0đ chỉ tự động và C04d–i ở mức harness và handler B-06/L-10/ledger thật. Báo lập đơn chờ và mua/phát hành riêng cho Web, Mobile và Buaa, rồi từng cặp kênh. Ghi SHA, topology, dữ liệu, mốc thử, câu lệnh, kết quả lưu của từng bên và tác dụng phụ. Phân biệt kết quả tài liệu, hợp đồng giả lập, PostgreSQL thật, kênh thật và cổng. R04/R05 là tình huống kiểm chứng tiếp theo. OPEN-02 còn cần chứng cứ tích hợp và thuật toán, OPEN-03 thuộc phần thu/hoàn.

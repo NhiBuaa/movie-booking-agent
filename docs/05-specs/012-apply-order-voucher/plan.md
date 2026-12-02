@@ -2,8 +2,8 @@
 
 - **Nhánh** · `docs/apply-order-voucher`
 - **Ngày** · 2026-12-02
-- **Trạng thái** · Dự thảo Plan v0.1.1
-- **Đầu vào** · [Spec B-04 v0.1.2](spec.md) tại `f8b96ec7e2ee9974ab69da84ee38c079e0cc7585`. Maintainer duyệt pass và cho phép Gate Plan trong hội thoại B-04. [CI của bản Spec đã duyệt](https://github.com/NhiBuaa/movie-booking-agent/actions/runs/46853995136)
+- **Trạng thái** · Dự thảo Plan v0.1.2 · delta B04-Q4 và ma trận kiểm chứng, chờ tái duyệt
+- **Đầu vào** · [Spec B-04 v0.1.3](spec.md) ghi delta B04-Q4 được chủ sản phẩm chốt trong vòng Analyze. Bản trước được duyệt gồm [Spec v0.1.2](https://github.com/NhiBuaa/movie-booking-agent/blob/f8b96ec7e2ee9974ab69da84ee38c079e0cc7585/docs/05-specs/012-apply-order-voucher/spec.md) tại `f8b96ec7e2ee9974ab69da84ee38c079e0cc7585` và [Plan v0.1.1](https://github.com/NhiBuaa/movie-booking-agent/blob/85dd1119907ea98e88498119a8730cdb2e153fcd/docs/05-specs/012-apply-order-voucher/plan.md) tại `85dd1119907ea98e88498119a8730cdb2e153fcd`. Phần thay đổi cần được tái duyệt trước bước tiếp theo.
 
 ## Tóm tắt
 
@@ -24,10 +24,10 @@ Cinema Core tính phương án ưu đãi và phân bổ cho bước EP-VOUCHER t
 
 | Nguồn | Vai trò trong kế hoạch |
 | --- | --- |
-| [Spec và nguồn B-04](sources.md) | B04-Q1/Q2/Q3, BR-20…22, BR-28…29, Q74…87/Q171 và các quyết định giao thoa. Spec được duyệt tại SHA nêu trên, đây là baseline hành vi. |
+| [Spec và nguồn B-04](sources.md) | B04-Q1/Q2/Q3/Q4, BR-20…22, BR-28…29, Q74…87/Q171 và các quyết định giao thoa. Hành vi kế thừa từ Spec đã duyệt; delta Q4 dùng quyết định chủ sản phẩm và chờ tái duyệt artifact. |
 | [B-01 Spec đã duyệt](https://github.com/NhiBuaa/movie-booking-agent/blob/43926e900198b4c69e11cceabd624ffd2c72541f/docs/05-specs/010-booking-order/spec.md) · [B-01 Draft Plan](https://github.com/NhiBuaa/movie-booking-agent/blob/c1cb2166db1c13db814cc37c6c25f995adc4d766/docs/05-specs/010-booking-order/plan.md) | Spec ghim `43926e900198b4c69e11cceabd624ffd2c72541f`, đề xuất Plan ghim `c1cb2166db1c13db814cc37c6c25f995adc4d766`. B-01 sở hữu route/schema bao, quote, xác nhận, lệnh, revision, hold và khóa dùng chung. B-04 sở hữu quy tắc và thành phần dữ liệu voucher/giảm giá trong đường này. |
 | [B-03 Spec đã duyệt](https://github.com/NhiBuaa/movie-booking-agent/blob/a64214ef7a37aa327d5f13854de0e1e72db473cb/docs/05-specs/011-add-order-combos/spec.md) · [B-03 Draft Plan](https://github.com/NhiBuaa/movie-booking-agent/blob/1f7687237c82fa265d662ce437f5ec8a2a3832bb/docs/05-specs/011-add-order-combos/plan.md) | Spec ghim `a64214ef7a37aa327d5f13854de0e1e72db473cb`, đề xuất Plan ghim `1f7687237c82fa265d662ce437f5ec8a2a3832bb`. B-03 sở hữu điều kiện bán, nội dung/ca và dòng combo. B-03 Plan ghi chủ sản phẩm chọn phương án B cho điểm mở của spec cũ: đổi thành phần/ca dù combo còn bán thì trước B-05 chặn bản cũ, yêu cầu xem và xác nhận báo giá mới theo B-01. B-04 xử lý tính lại trên lượt sửa đó. [Quyết định B-03](https://github.com/NhiBuaa/movie-booking-agent/blob/1f7687237c82fa265d662ce437f5ec8a2a3832bb/docs/05-specs/011-add-order-combos/research.md#d3--xác-nhận-và-phương-án-b-theo-từng-giai-đoạn) |
-| [Kiến trúc](../004-service-decomposition/spec.md) · [Thiết kế Core DB](../005-data-design/databases/cinema-core.md) | Core giữ quyền giao dịch. Dùng các thực thể và nguyên tắc đã có, giải quyết lệch giữa mã đã dùng và quyền dành, snapshot có revision và thao tác 0đ riêng. Hai Plan upstream là nguồn đối chiếu thiết kế, cần tái xác nhận ở mốc tích hợp. |
+| [Kiến trúc](../004-service-decomposition/spec.md) · [Thiết kế Core DB](../005-data-design/databases/cinema-core.md) | Core giữ quyền giao dịch. Dùng các thực thể và nguyên tắc đã có, giải quyết lệch giữa mã đã dùng và quyền dành, snapshot có revision và thao tác 0đ riêng. Tên mốc trên phản ánh lúc lập Plan v0.1.1. Dùng [Tasks](tasks.md#ma-trận-sở-hữu-và-phụ-thuộc) để đối chiếu SHA/thẩm quyền mới nhất và xác nhận tại điểm tích hợp. |
 | [M-02, M-10, L-02, L-09/L-10, B-05/B-06, R-02/R-07](sources.md#ranh-giới-nghiệp-vụ-liên-quan) | Các chủ sở hữu cung cấp dữ liệu/kết quả có hiệu lực. B-04 dùng đầu ra đó, gồm thu hồi Q107 và thay đổi điều kiện cấp bù hợp lệ, và bàn giao qua interface Core. R-03 sở hữu thực hiện/đối soát hoàn tiền. |
 
 ## Kiểm tra Constitution
@@ -62,10 +62,10 @@ Thiết kế tuân biên service/database và transaction cục bộ ngắn. Kh�
 
 ## Trình tự triển khai và kiểm chứng dự kiến
 
-1. **Thống nhất biên và dữ liệu với B-01/B-03.** Đối chiếu revision, nguồn, khóa, dữ liệu gửi kênh và owner file. Qua bước khi contracts và model khớp các snapshot mẫu, gồm Sweetbox và combo. Chốt với B-01/Core các phạm vi đếm sức chứa và ánh xạ khóa nguồn cho phép chuyển mã ròng, với B-05/B-06/L-10 liên kết thao tác bền và predicate Q107 trên toàn bộ thao tác chưa kết luận.
+1. **Thống nhất biên và dữ liệu với B-01/B-03.** Đối chiếu revision, nguồn, khóa, dữ liệu gửi kênh và owner file. Qua bước khi contracts và model khớp các snapshot mẫu, gồm Sweetbox và combo. Chốt với B-01/Core các phạm vi đếm sức chứa và ánh xạ khóa nguồn cho phép chuyển mã ròng, với B-05/B-06/L-10 liên kết thao tác bền, predicate Q107 trên toàn bộ thao tác chưa kết luận và cách đọc quyền hiện hành sau khôi phục theo B04-Q4. L-10 giữ quyết định, chủ Hội viên ghi ledger trong transaction Core.
 2. **Tính giá độc lập và ghép báo giá Core.** Dùng fixtures nghiệp vụ và oracle nhỏ để đối chiếu điều kiện, nhóm hợp lệ, trần, làm tròn, định thứ tự và phần phân bổ hiển thị. Sau đó kiểm báo giá có phiên bản, lỗi tra cứu và xác nhận đúng nội dung.
 3. **Ghép quyền lượt với transaction cha.** Kiểm race, chống lặp, rollback, Q107, audit và restart trên PostgreSQL thật cô lập. Chỉ chuyển bước khi kiểm cả trạng thái bên thắng/thua, TTL, đối tượng gốc và 0 tác dụng phụ ngoài dự kiến. [C02](quickstart.md#c02--đổi-mã-và-sức-chứa) kiểm đổi mã cùng nguồn đang kín và giới hạn riêng. [C04](quickstart.md#c04--q107-khi-nhiều-thao-tác-cùng-gắn-voucher) kiểm thao tác 0đ cũ chưa rõ dù thao tác mới hơn đã kết luận.
-4. **Kiểm các biên mua/hủy và kênh.** Kiểm B-05/B-06, R-02/R-07 với dữ liệu đã mua. Chạy R04/R05 trong các bộ phù hợp. Khi phụ thuộc chưa có, ghi rõ kết quả ở mức giả lập hợp đồng và các ca còn thiếu nghiệm thu. Kiểm mã hợp đồng, accessibility và ngưỡng NFR chỉ ở phạm vi đã chạy.
+4. **Kiểm các biên mua/hủy và kênh.** Kiểm B-05/B-06, R-02/R-07 với dữ liệu đã mua. Chạy R04/R05 trong các bộ phù hợp. Kiểm vòng đời AC-04, đối chứng mua 0đ chỉ từ ưu đãi tự động, và nhóm C04d–i cho B04-Q4. Kiểm kết quả dương/0đ đã xác minh theo hợp đồng B-06 riêng cho Web/Mobile trực tiếp và theo Constitution II cho Buaa; nghiệm thu lập đơn chờ riêng theo kênh. Khi phụ thuộc chưa có, ghi rõ kết quả ở mức giả lập hợp đồng và các ca còn thiếu nghiệm thu. Kiểm mã hợp đồng, accessibility và ngưỡng NFR chỉ ở phạm vi đã chạy.
 5. **Kiểm điều kiện trước phát hành theo từng kênh.** Kiểm cùng SHA, dữ liệu start sạch và replay phiên bản cũ. Giữ huyết thống snapshot và quyền lượt khi chuyển đường mới. Không coi client mô phỏng, CI tài liệu hoặc mock cổng là bằng chứng tích hợp mua thật.
 
 ## Độ phức tạp

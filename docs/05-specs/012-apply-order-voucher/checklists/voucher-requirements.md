@@ -44,3 +44,10 @@ Các ô trên do reviewer đánh dấu khi chất lượng yêu cầu đạt. [T
 - [ ] CHK020 AC-33 có nêu đủ điều kiện chương trình và số giảm, số thực trả của từng dòng cho cả trường hợp được áp theo phần và bắt buộc áp cả hai dòng, để phân biệt hai kết quả 110.000đ và 120.000đ không? [Measurability, B04-Q3, AC-33, SC-02]
 - [ ] CHK021 Quy tắc chọn phương án ở FR-04 có giữ ưu tiên mã giảm dương hợp lệ theo B01-R2 khi phương án bỏ ưu đãi tự động và phương án chỉ áp mã lên phần còn lại cùng được phép không? [Consistency, B01-R2, FR-03/04, AC-33]
 - [ ] CHK022 Quy tắc lưu phân bổ và khôi phục voucher có nhất quán với B04-Q3, để dòng giữ ưu đãi tự động và nhận 0đ từ mã không bị tính là phần hưởng voucher khi hủy không? [Coverage, B04-Q2/Q3, FR-10/11, AC-18/33]
+
+## Rà bổ sung B04-Q4
+
+- [ ] CHK023 B04-Q4 có phân biệt quyền hiện hành của voucher gốc với lịch sử sử dụng, lượt chưa khôi phục, hết hạn và voucher cấp bù khác ID không? [FR-09/11/12, AC-34/36/39]
+- [ ] CHK024 Core có phải kiểm mọi thao tác chưa kết luận của đúng voucher kể cả sau 0đ hết hạn/dọn quyền, và chỉ xét lại Q107 khi đủ mọi điều kiện không? [AC-35/37/39]
+- [ ] CHK025 Quyền L-10, ledger Hội viên, hoàn phần điểm đúng theo Q108 và chống xử lý lặp phần sai có rõ cả ở retry và khi đã từng thực thi Q105 không? [AC-34/36/37/38]
+- [ ] CHK026 Có đối chứng Q80/Q83, mua lại, cạnh tranh hai thứ tự, rollback và khôi phục sau restart, đồng thời giữ lịch sử soát và phạm vi Q109 không? [AC-34…AC-39]
