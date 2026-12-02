@@ -29,6 +29,13 @@
 - [x] SC-01–06 có căn cứ xác định kết quả cần nghiệm thu, kể cả trạng thái lưu trong ca cạnh tranh/lặp.
 - [x] Các lựa chọn API, schema, giao dịch và cách triển khai giữ ở mốc plan.
 
+## B-08 — Bỏ lượt giữ ghế chưa thanh toán
+
+- [x] Xác nhận đúng hold và phiên bản, quyền chủ đơn và ngoại lệ tài khoản chờ đóng có kết quả quan sát được. [US4, FR-01/17, AC-37/38](../spec.md#us4--bỏ-lượt-giữ-ghế-chưa-thanh-toán-b-08)
+- [x] Điều kiện khóa và mở lại cho khoản dương và 0đ, hai thứ tự với B-05 và hai thứ tự với lệnh sửa đều có ca kiểm. [FR-11/16, AC-28/29/33/36/40](../spec.md#các-ca-sửa-bỏ-và-bắt-đầu-mua-cạnh-tranh)
+- [x] Các ca đã bỏ, hết hạn trước dọn nền, sai chủ, gửi lặp và mất phản hồi kiểm trạng thái, quyền ghế/lượt, hạn và lịch sử thanh toán. [AC-37–40](../spec.md#us4--bỏ-lượt-giữ-ghế-chưa-thanh-toán-b-08)
+- [x] SC-07 nêu ngưỡng và mẫu số cho Buaa, kế thừa mục tiêu đã duyệt. AC-41 nêu cách trở về kênh trực tiếp và tra kết quả đang dang dở. [AC-41, SC-07](../spec.md#measurable-outcomes)
+
 ## Ghi chú
 
 Bản tự rà đánh giá chất lượng nội dung. [Checklist của reviewer](booking-requirements.md) dùng cho reviewer độc lập đánh giá ở vòng tiếp theo.
