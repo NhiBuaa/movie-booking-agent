@@ -13,9 +13,9 @@
 
 ## Chọn và phân bổ ưu đãi
 
-- [ ] CHK005 Giới hạn một ưu đãi tự động/dòng và điều kiện chồng trên cùng dòng có diễn đạt nhất quán không? [FR-03, AC-05/06]
+- [ ] CHK005 Giới hạn một ưu đãi tự động/dòng, điều kiện chồng trên cùng dòng và điều kiện áp mã trên dòng khác khi chỉ một phần đơn xung đột có nhất quán không? [FR-03/04, AC-05/06/33, B04-Q3]
 - [ ] CHK006 Có định nghĩa đúng cơ sở ngưỡng đơn, cơ sở mã, trần, thứ tự tính và làm tròn đến đồng không? [FR-03/05, AC-05/08/09]
-- [ ] CHK007 Có định nghĩa phương án ưu tiên theo mã khách chọn, lựa chọn không mã khi lợi hơn và việc khách quyết định khi xung đột hoặc hết phương án hợp lệ không? [FR-04, AC-06/10]
+- [ ] CHK007 Có định nghĩa phương án ưu tiên theo mã khách chọn, lựa chọn không mã khi lợi hơn và việc khách quyết định khi xung đột hoặc hết phương án hợp lệ không? [FR-04, AC-06/10/33]
 - [ ] CHK008 Có tách thứ tự chọn phương án đồng hạng và thứ tự chia đồng lẻ, đồng thời ràng buộc phân bổ trước khi khách xác nhận không? [Clarifications, FR-04/05/06, AC-07/08]
 - [ ] CHK009 Có đủ tiêu chí bảo toàn tổng, trần, không âm, phạm vi dòng, Sweetbox và thứ tự không phụ thuộc đầu vào không? [FR-05, AC-08/09, SC-02]
 - [ ] CHK010 Có phân biệt mã giảm 0đ, dòng được phân bổ 0đ và đơn có tổng 0đ không? [FR-04/08/09/11, AC-10/16/18]
