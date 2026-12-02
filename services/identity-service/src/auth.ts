@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   AccountStatusSchema,
   AuthErrorCode,
@@ -29,6 +30,7 @@ import {
   computeSessionDeadlines,
   isUsableAccountStatus,
   readAuthoritativeSessionByToken,
+  readUserMfaRequirement,
   REMEMBERED_IDLE_MS,
   verifySignedSessionCookieToken,
 } from './session-policy.ts';
@@ -84,6 +86,19 @@ function isNativeClientRequest(req: Request): boolean {
   const webOrigin = req.headers.get('origin');
   return Boolean(nativeHeader && !webOrigin);
 }
+
+interface LoginCredentialSnapshot {
+  userId: string;
+  sessionEpoch: number;
+  passwordHash: string;
+}
+
+interface LoginExecutionContext {
+  snapshot?: LoginCredentialSnapshot;
+  blockedByMfaPolicy: boolean;
+}
+
+const loginExecutionStore = new AsyncLocalStorage<LoginExecutionContext>();
 
 export function createIdentityAuthService(options: CreateIdentityAuthServiceOptions) {
   const { config, pool, logSink, limiter, customRoutes } = options;
@@ -189,23 +204,73 @@ export function createIdentityAuthService(options: CreateIdentityAuthServiceOpti
           before: async (session, ctx) => {
             const currentNow = now();
             const userId = session.userId;
+            const execCtx = loginExecutionStore.getStore();
+            const snap = execCtx?.snapshot;
 
-            const accountResult = await pool.query<{
+            const txClient = await pool.connect();
+            let row: {
               status: string;
+              session_epoch: number;
+              password_hash: string | null;
               password_compromised_at: Date | null;
-            }>(
-              `SELECT u."status", a."password_compromised_at"
-              FROM "users" u
-              INNER JOIN "accounts" a ON a."user_id" = u."id"
-              WHERE u."id" = $1
-                AND a."provider_id" = 'credential'
-                AND a."account_id" = u."id"::text
-              LIMIT 1`,
-              [userId]
-            );
+              requiresMfa: boolean;
+            } | undefined;
+            try {
+              await txClient.query('BEGIN');
+              const uRes = await txClient.query<{ status: string; session_epoch: number }>(
+                `SELECT "status", "session_epoch" FROM "users" WHERE "id" = $1::uuid FOR SHARE`,
+                [userId]
+              );
+              const u = uRes.rows[0];
+              if (u) {
+                const aRes = await txClient.query<{
+                  password_hash: string | null;
+                  password_compromised_at: Date | null;
+                }>(
+                  `SELECT "password_hash", "password_compromised_at"
+                   FROM "accounts"
+                   WHERE "user_id" = $1::uuid
+                     AND "provider_id" = 'credential'
+                     AND "account_id" = $1::text
+                   LIMIT 1
+                   FOR SHARE`,
+                  [userId]
+                );
+                const a = aRes.rows[0];
+                const mfaReq = await readUserMfaRequirement(txClient, userId);
+                if (a) {
+                  row = {
+                    status: u.status,
+                    session_epoch: u.session_epoch,
+                    password_hash: a.password_hash,
+                    password_compromised_at: a.password_compromised_at,
+                    requiresMfa: mfaReq.requiresMfa,
+                  };
+                }
+              }
+              await txClient.query('COMMIT');
+            } catch (err) {
+              await txClient.query('ROLLBACK').catch(() => undefined);
+              throw err;
+            } finally {
+              txClient.release();
+            }
 
-            const row = accountResult.rows[0];
-            if (!row || !isUsableAccountStatus(row.status) || row.password_compromised_at !== null) {
+            if (row?.requiresMfa) {
+              if (execCtx) {
+                execCtx.blockedByMfaPolicy = true;
+              }
+              return false;
+            }
+
+            if (
+              !row ||
+              !isUsableAccountStatus(row.status) ||
+              row.password_compromised_at !== null ||
+              (snap &&
+                snap.userId === userId &&
+                (row.session_epoch !== snap.sessionEpoch || row.password_hash !== snap.passwordHash))
+            ) {
               return false;
             }
 
@@ -234,6 +299,8 @@ export function createIdentityAuthService(options: CreateIdentityAuthServiceOpti
   });
 
   const INVALID_CREDENTIALS_PUBLIC_MESSAGE = 'Email, số điện thoại hoặc mật khẩu không đúng.';
+  const MFA_UNSUPPORTED_PUBLIC_MESSAGE =
+    'Tài khoản thuộc diện yêu cầu xác thực hai yếu tố (MFA). Tính năng xác minh MFA hiện chưa khả dụng trong phiên bản này.';
 
   const executeSignInFlow = async (
     ctx: IdentityRouteContext,
@@ -410,12 +477,22 @@ export function createIdentityAuthService(options: CreateIdentityAuthServiceOpti
         );
       }
 
-      const tfRes = await client.query<{ id: string }>(
-        'SELECT "id" FROM "two_factors" WHERE "user_id" = $1 AND "verified" = true FOR SHARE',
-        [userRow.id]
-      );
+      const mfaReq = await readUserMfaRequirement(client, userRow.id);
+      if (mfaReq.hasMfaMandatoryRole && !mfaReq.hasVerifiedTwoFactor) {
+        await client.query('ROLLBACK');
+        ctx.logStep(
+          'sign_in_mfa_required_blocked',
+          performance.now() - started,
+          AuthErrorCode.ACCOUNT_ACTION_RESTRICTED,
+          'rejected'
+        );
+        return jsonResponse(
+          { code: AuthErrorCode.ACCOUNT_ACTION_RESTRICTED, message: MFA_UNSUPPORTED_PUBLIC_MESSAGE },
+          403
+        );
+      }
 
-      if (tfRes.rows.length > 0) {
+      if (mfaReq.hasVerifiedTwoFactor) {
         const challengeId = generateUUIDv7(userRow.tx_now.getTime());
         const rawProof = crypto.randomBytes(32).toString('base64url');
         const proofHmac = hashMfaRecoveryProof(rawProof, config.betterAuthSecret);

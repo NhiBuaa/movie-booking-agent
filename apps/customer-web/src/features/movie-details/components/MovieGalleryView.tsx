@@ -16,22 +16,32 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import type { MovieDetailData } from '../model/types.ts';
-import { S22B_PHOTO_GALLERY, type MoviePhotoItem } from '../model/media-fixtures.ts';
+import type { MoviePhotoItem } from '../model/media-fixtures.ts';
+import panelStyles from '../../discovery/styles/discovery-panels.module.css';
 import styles from '../styles/movie-gallery.module.css';
 
 interface MovieGalleryViewProps {
   movie: MovieDetailData;
+  photos?: MoviePhotoItem[];
 }
 
 type CategoryFilter = 'all' | 'stills' | 'bts' | 'posters';
 type ViewMode = 'mosaic' | 'grid';
 
-export const MovieGalleryView: React.FC<MovieGalleryViewProps> = ({ movie }) => {
+export const MovieGalleryView: React.FC<MovieGalleryViewProps> = ({
+  movie,
+  photos: S22B_PHOTO_GALLERY = [],
+}) => {
   const [selectedCategory, setSelectedCategory] = useState<CategoryFilter>('all');
   const [viewMode, setViewMode] = useState<ViewMode>('mosaic');
   const [activeLightboxIndex, setActiveLightboxIndex] = useState<number | null>(null);
 
   // Filter items
+  const totalCount = S22B_PHOTO_GALLERY.length;
+  const stillsCount = S22B_PHOTO_GALLERY.filter((item) => item.category === 'stills').length;
+  const btsCount = S22B_PHOTO_GALLERY.filter((item) => item.category === 'bts').length;
+  const postersCount = S22B_PHOTO_GALLERY.filter((item) => item.category === 'posters').length;
+
   const filteredPhotos = S22B_PHOTO_GALLERY.filter((item) => {
     if (selectedCategory === 'all') return true;
     return item.category === selectedCategory;
@@ -40,7 +50,7 @@ export const MovieGalleryView: React.FC<MovieGalleryViewProps> = ({ movie }) => 
   // 5 column groupings for mosaic
   const columns: MoviePhotoItem[][] = [[], [], [], [], []];
   filteredPhotos.forEach((photo, idx) => {
-    const colIdx = (photo.column ? photo.column - 1 : idx % 5);
+    const colIdx = Math.min(4, Math.max(0, photo.column ? photo.column - 1 : idx % 5));
     columns[colIdx].push(photo);
   });
 
@@ -107,7 +117,7 @@ export const MovieGalleryView: React.FC<MovieGalleryViewProps> = ({ movie }) => 
             <div className={styles.movieMetaGroup}>
               <h1 className={styles.movieTitle}>{movie.title}</h1>
               <p className={styles.movieMetadata}>
-                {movie.durationMinutes} phút · {movie.ageRating} · Đạo diễn: {movie.director} · 24 Tư liệu ảnh
+                {movie.durationMinutes} phút · {movie.ageRating} · Đạo diễn: {movie.director} · {totalCount} Tư liệu ảnh
               </p>
             </div>
           </div>
@@ -175,40 +185,44 @@ export const MovieGalleryView: React.FC<MovieGalleryViewProps> = ({ movie }) => 
           </div>
         </section>
 
-        {/* 04 / Gallery categories (Figma Node 580:944) */}
+        {/* 04 / Gallery categories */}
         <nav className={styles.categoriesBar} aria-label="Bộ lọc danh mục hình ảnh">
           <button
             type="button"
             className={`${styles.categoryBtn} ${selectedCategory === 'all' ? styles.categoryBtnActive : ''}`}
             onClick={() => setSelectedCategory('all')}
           >
-            Tất cả ảnh (24)
+            Tất cả ảnh ({totalCount})
           </button>
           <button
             type="button"
             className={`${styles.categoryBtn} ${selectedCategory === 'stills' ? styles.categoryBtnActive : ''}`}
             onClick={() => setSelectedCategory('stills')}
           >
-            Ảnh phân cảnh (Stills) (12)
+            Ảnh phân cảnh (Stills) ({stillsCount})
           </button>
           <button
             type="button"
             className={`${styles.categoryBtn} ${selectedCategory === 'bts' ? styles.categoryBtnActive : ''}`}
             onClick={() => setSelectedCategory('bts')}
           >
-            Hậu trường sản xuất (BTS) (8)
+            Hậu trường sản xuất (BTS) ({btsCount})
           </button>
           <button
             type="button"
             className={`${styles.categoryBtn} ${selectedCategory === 'posters' ? styles.categoryBtnActive : ''}`}
             onClick={() => setSelectedCategory('posters')}
           >
-            Poster &amp; Thiết kế gốc (4)
+            Poster &amp; Thiết kế gốc ({postersCount})
           </button>
         </nav>
 
         {/* 05 / Photo mosaic — 5 columns 15 tiles (Figma Node 580:954) */}
-        {viewMode === 'mosaic' ? (
+        {filteredPhotos.length === 0 ? (
+          <div className={panelStyles.emptyPanelBoxTall}>
+            Hiện chưa có hình ảnh được duyệt cho mục này từ Catalog.
+          </div>
+        ) : viewMode === 'mosaic' ? (
           <div className={styles.mosaicGrid} role="region" aria-label="Tường ảnh mosaic 5 cột">
             {columns.map((colPhotos, colIdx) => (
               <div key={`col-${colIdx}`} className={styles.mosaicColumn}>
@@ -219,11 +233,10 @@ export const MovieGalleryView: React.FC<MovieGalleryViewProps> = ({ movie }) => 
                     className={`${styles.mosaicTile} ${photo.isHero ? styles.heroTile : ''}`}
                     style={{ height: photo.height }}
                     onClick={() => handleOpenLightbox(photo)}
-                    aria-label={`Xem ảnh: ${photo.title}`}
                   >
                     <Image
                       src={photo.imageUrl}
-                      alt={photo.title}
+                      alt=""
                       fill
                       sizes="254px"
                       className={styles.tileImage}
@@ -246,12 +259,7 @@ export const MovieGalleryView: React.FC<MovieGalleryViewProps> = ({ movie }) => 
         ) : (
           /* Uniform Grid Mode */
           <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(4, 1fr)',
-              gap: 16,
-              width: '100%',
-            }}
+            className={panelStyles.uniformPhotoGrid}
             role="region"
             aria-label="Lưới ảnh đồng nhất"
           >
@@ -262,11 +270,10 @@ export const MovieGalleryView: React.FC<MovieGalleryViewProps> = ({ movie }) => 
                 className={styles.mosaicTile}
                 style={{ height: 200 }}
                 onClick={() => handleOpenLightbox(photo)}
-                aria-label={`Xem ảnh: ${photo.title}`}
               >
                 <Image
                   src={photo.imageUrl}
-                  alt={photo.title}
+                  alt=""
                   fill
                   sizes="320px"
                   className={styles.tileImage}

@@ -1,7 +1,7 @@
 import http, { type IncomingMessage, type RequestListener, type ServerResponse } from 'node:http';
 import https from 'node:https';
 import { pathToFileURL } from 'node:url';
-import { AuthErrorCode } from '@platform/contracts';
+import { AuthErrorCode, InternalRevocationSinceQuerySchema } from '@platform/contracts';
 import { loadIdentityConfig, type IdentityConfig } from './config.ts';
 import {
   applyAuthSecurityHeaders,
@@ -11,19 +11,24 @@ import {
   createRedactedLogger,
   extractClientIp,
   getBodyLimitForRoute,
+  isAuthorizedMtlsPeer,
   isInternalRoute,
   mapCsrfRejectionToStatus,
   matchAllowedRoute,
   PayloadTooLargeError,
   readBoundedBody,
-  resolveRegistrationClientIp,
+  resolveForwardedClientIp,
   writeAuthErrorResponse,
   type AllowedRouteId,
   type AuthLogSink,
 } from './http-boundary.ts';
+import type { IdentityRecoveryConfig } from './recovery-config.ts';
 
 export interface IdentityRouteContext {
   request: Request;
+  rawReq: IncomingMessage;
+  pathname: string;
+  searchParams: URLSearchParams;
   bodyBuffer: Buffer;
   clientIp: string;
   config: IdentityConfig;
@@ -53,18 +58,29 @@ export interface IdentityServerHandlers {
   emailChangeVerifyOtp?: IdentityRouteHandler;
   emailChangeCancel?: IdentityRouteHandler;
   emailChangeCommit?: IdentityRouteHandler;
+  pwdRecoveryRequest?: IdentityRouteHandler;
+  pwdRecoveryResend?: IdentityRouteHandler;
+  pwdRecoveryVerifyOtp?: IdentityRouteHandler;
+  pwdRecoveryConfirm?: IdentityRouteHandler;
   claimCheckConsume?: IdentityRouteHandler;
   claimCheckAuthorizeSend?: IdentityRouteHandler;
   claimCheckRelease?: IdentityRouteHandler;
   claimCheckTurnOutcome?: IdentityRouteHandler;
+  internalClaimCheckGet?: IdentityRouteHandler;
+  internalIssueCoreAssertion?: IdentityRouteHandler;
+  internalAuthorizeCoreAction?: IdentityRouteHandler;
   revocationsWatermark?: IdentityRouteHandler;
   revocationsSince?: IdentityRouteHandler;
   revocationsAck?: IdentityRouteHandler;
+  internalRevocationsWatermark?: IdentityRouteHandler;
+  internalRevocationsSince?: IdentityRouteHandler;
+  internalRevocationsAck?: IdentityRouteHandler;
   checkReady?: () => Promise<boolean>;
 }
 
 export interface CreateIdentityListenerOptions {
   config: IdentityConfig;
+  recoveryConfig?: IdentityRecoveryConfig;
   handlers?: IdentityServerHandlers;
   logSink?: AuthLogSink;
 }
@@ -105,7 +121,7 @@ async function sendWebResponse(
 }
 
 export function createIdentityRequestListener(options: CreateIdentityListenerOptions): RequestListener {
-  const { config, handlers = {}, logSink } = options;
+  const { config, recoveryConfig, handlers = {}, logSink } = options;
   const logger = createRedactedLogger(logSink);
 
   return async (req: IncomingMessage, res: ServerResponse) => {
@@ -153,6 +169,32 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
       return;
     }
 
+    const allowedMtlsPrincipals =
+      routeId === 'internal_claim_check_consume' ||
+      routeId === 'internal_claim_check_authorize_send' ||
+      routeId === 'internal_claim_check_release' ||
+      routeId === 'internal_claim_check_turn_outcome'
+        ? ['notification-service']
+        : routeId.startsWith('pwd_recovery_') || routeId.startsWith('internal_')
+          ? undefined
+          : ['web-bff', 'mobile-gateway'];
+
+    if (
+      config.requireMtls &&
+      allowedMtlsPrincipals &&
+      !isAuthorizedMtlsPeer(req, allowedMtlsPrincipals)
+    ) {
+      logger.record({
+        component: 'http-boundary',
+        step: 'mtls_peer_auth',
+        durationMs: performance.now() - startedAt,
+        code: 'UNAUTHORIZED_INTERNAL_CALL',
+        outcome: 'rejected',
+      });
+      writeAuthErrorResponse(res, 401, AuthErrorCode.UNAUTHENTICATED, 'Valid mTLS client certificate is required.');
+      return;
+    }
+
     if (!areQueryParamsAllowedForRoute(routeId, requestUrl.searchParams)) {
       logger.record({
         component: 'http-boundary',
@@ -165,12 +207,31 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
       return;
     }
 
+    if (routeId === 'internal_revocations_since' && Array.from(requestUrl.searchParams.keys()).length > 0) {
+      const queryObj: Record<string, string> = {};
+      for (const k of requestUrl.searchParams.keys()) {
+        queryObj[k] = requestUrl.searchParams.get(k) ?? '';
+      }
+      const parsedQuery = InternalRevocationSinceQuerySchema.safeParse(queryObj);
+      if (!parsedQuery.success) {
+        logger.record({
+          component: 'http-boundary',
+          step: 'revocation_since_query_rejected',
+          durationMs: performance.now() - startedAt,
+          code: AuthErrorCode.BAD_REQUEST,
+          outcome: 'rejected',
+        });
+        writeAuthErrorResponse(res, 400, AuthErrorCode.BAD_REQUEST, 'Invalid revocation query parameters.');
+        return;
+      }
+    }
+
     const clientIp = extractClientIp(req, config);
     let allowedCorsOrigin: string | undefined;
     let internalServicePrincipal: string | undefined;
 
     if (isInternalRoute(routeId)) {
-      const internalAuth = checkInternalServiceAuth(req, clientIp, routeId, config);
+      const internalAuth = checkInternalServiceAuth(req, clientIp, routeId, config, recoveryConfig);
       if (!internalAuth.allowed) {
         logger.record({
           component: 'http-boundary',
@@ -262,13 +323,20 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
       profile_email_change_verify_otp: handlers.emailChangeVerifyOtp,
       profile_email_change_cancel: handlers.emailChangeCancel,
       profile_email_change_commit: handlers.emailChangeCommit,
+      pwd_recovery_request: handlers.pwdRecoveryRequest,
+      pwd_recovery_resend: handlers.pwdRecoveryResend,
+      pwd_recovery_verify_otp: handlers.pwdRecoveryVerifyOtp,
+      pwd_recovery_confirm: handlers.pwdRecoveryConfirm,
+      internal_claim_check_get: handlers.internalClaimCheckGet,
       internal_claim_check_consume: handlers.claimCheckConsume ?? handlers.internalClaimCheckConsume,
       internal_claim_check_authorize_send: handlers.claimCheckAuthorizeSend,
       internal_claim_check_release: handlers.claimCheckRelease,
       internal_claim_check_turn_outcome: handlers.claimCheckTurnOutcome,
-      internal_revocations_watermark: handlers.revocationsWatermark,
-      internal_revocations_since: handlers.revocationsSince,
-      internal_revocations_ack: handlers.revocationsAck,
+      internal_issue_core_assertion: handlers.internalIssueCoreAssertion,
+      internal_authorize_core_action: handlers.internalAuthorizeCoreAction,
+      internal_revocations_watermark: handlers.internalRevocationsWatermark ?? handlers.revocationsWatermark,
+      internal_revocations_since: handlers.internalRevocationsSince ?? handlers.revocationsSince,
+      internal_revocations_ack: handlers.internalRevocationsAck ?? handlers.revocationsAck,
     };
 
     const isA03Route =
@@ -296,11 +364,16 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
     let resolvedClientIp = extractClientIp(req, config);
     if (
       routeId === 'register_v1' ||
+      routeId === 'sign_in_identifier' ||
+      routeId === 'sign_in_email' ||
+      routeId === 'get_session' ||
+      routeId === 'session_touch' ||
+      routeId === 'logout_current' ||
       routeId === 'email_verification_request' ||
       routeId === 'email_verification_send_auth' ||
       routeId === 'email_verification_verify'
     ) {
-      const ipResolution = resolveRegistrationClientIp(req, config);
+      const ipResolution = resolveForwardedClientIp(req, config, process.env, recoveryConfig);
       if (!ipResolution.ok) {
         logger.record({
           component: 'http-boundary',
@@ -333,6 +406,9 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
 
       const response = await targetHandler({
         request: webRequest,
+        rawReq: req,
+        pathname: requestUrl.pathname,
+        searchParams: requestUrl.searchParams,
         bodyBuffer,
         clientIp: resolvedClientIp,
         config,
@@ -358,11 +434,15 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
 
 export function createIdentityHttpServer(options: CreateIdentityListenerOptions): http.Server | https.Server {
   const listener = createIdentityRequestListener(options);
-  if (options.config.tlsCertPem && options.config.tlsKeyPem) {
+  if (options.config.tls) {
     return https.createServer(
       {
-        cert: options.config.tlsCertPem,
-        key: options.config.tlsKeyPem,
+        cert: options.config.tls.cert,
+        key: options.config.tls.key,
+        ca: options.config.tls.ca,
+        requestCert: true,
+        rejectUnauthorized: false,
+        minVersion: 'TLSv1.2',
       },
       listener
     );

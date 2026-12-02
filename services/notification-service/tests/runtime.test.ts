@@ -1,0 +1,127 @@
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { loadNotificationConfig } from '../src/config/env.ts';
+import { createResendEmailProvider } from '../src/providers/resend-client.ts';
+import { createNotificationHttpServer } from '../src/server.ts';
+
+describe('notification-service HTTP runtime listener', () => {
+  const ingestSpy = vi.fn(async () => ({ inserted: true, intentId: 'intent-1' }));
+  let devServer: http.Server;
+  let prodServer: http.Server;
+  let devUrl: string;
+  let prodUrl: string;
+
+  beforeAll(async () => {
+    const common = {
+      pool: { query: async () => ({ rows: [] }) } as unknown as pg.Pool,
+      emailProvider: createResendEmailProvider({ apiKey: '', fromEmail: '', webhookSecret: '' }),
+    };
+    devServer = createNotificationHttpServer({
+      ...common,
+      passwordRecovery: {
+        internalServiceKey: 'notif_internal_key_min_24_chars_ok',
+        reconcileUseCase: {} as never,
+        ingestDispatchEvent: ingestSpy,
+      },
+    });
+    prodServer = createNotificationHttpServer(common);
+    await new Promise<void>((resolve) => devServer.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => prodServer.listen(0, '127.0.0.1', resolve));
+    devUrl = `http://127.0.0.1:${(devServer.address() as AddressInfo).port}`;
+    prodUrl = `http://127.0.0.1:${(prodServer.address() as AddressInfo).port}`;
+  });
+
+  afterAll(async () => {
+    await Promise.all([
+      devServer ? new Promise<void>((resolve) => devServer.close(() => resolve())) : Promise.resolve(),
+      prodServer ? new Promise<void>((resolve) => prodServer.close(() => resolve())) : Promise.resolve(),
+    ]);
+  });
+
+  it('serves /health, guards dev dispatch ingest by internal key, and disables dev ingest in production', async () => {
+    const health = await fetch(`${devUrl}/health`);
+    expect(health.status).toBe(200);
+
+    const unauth = await fetch(`${devUrl}/internal/dev/dispatch-events`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ test: true }),
+    });
+    expect(unauth.status).toBe(401);
+
+    const ok = await fetch(`${devUrl}/internal/dev/dispatch-events`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-internal-service-key': 'notif_internal_key_min_24_chars_ok',
+      },
+      body: JSON.stringify({ eventId: 'evt-1' }),
+    });
+    expect(ok.status).toBe(202);
+    expect(ingestSpy).toHaveBeenCalledWith({ eventId: 'evt-1' });
+
+    const large = await fetch(`${devUrl}/internal/dev/dispatch-events`, {
+      method: 'POST',
+      headers: { 'x-internal-service-key': 'notif_internal_key_min_24_chars_ok' },
+      body: JSON.stringify('a'.repeat(65_536)),
+    });
+    expect(large.status).toBe(413);
+    expect(ingestSpy).toHaveBeenCalledTimes(1);
+
+    const prodResp = await fetch(`${prodUrl}/internal/dev/dispatch-events`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-internal-service-key': 'notif_internal_key_min_24_chars_ok',
+      },
+      body: JSON.stringify({ eventId: 'evt-1' }),
+    });
+    expect(prodResp.status).toBe(404);
+  });
+
+  it('routes to https://api.resend.com when RESEND_API_KEY is set, and falls back to DEV_MAILBOX_URL only in non-prod when empty', () => {
+    const liveDev = loadNotificationConfig({
+      NODE_ENV: 'development',
+      NOTIFICATION_DATABASE_URL: 'postgresql://user:pass@127.0.0.1:5432/notification_test',
+      IDENTITY_INTERNAL_BASE_URL: 'http://127.0.0.1:4010',
+      NOTIFICATION_INTERNAL_SERVICE_KEY: 'notif_internal_key_min_24_chars_ok',
+      NOTIFICATION_PAYLOAD_MAC_KEYS: 'mac-v1:notif_mac_secret_key_v1_at_least_32_chars',
+      NOTIFICATION_PAYLOAD_MAC_ACTIVE_KEY_ID: 'mac-v1',
+      RESEND_WEBHOOK_SECRET: 'whsec_ZGV2X29ubHlfcmVzZW5kX3dlYmhvb2tfc2VjcmV0XzMy',
+      RESEND_API_KEY: 're_live_example_key_123',
+      RESEND_FROM_EMAIL: 'Cinora <onboarding@resend.dev>',
+      RESEND_API_BASE_URL: '',
+      DEV_MAILBOX_URL: 'http://dev-mailbox:4025',
+    });
+    expect(liveDev.resendApiBaseUrl).toBe('https://api.resend.com');
+    expect(liveDev.emailFrom).toBe('Cinora <onboarding@resend.dev>');
+
+    const mailboxFallback = loadNotificationConfig({
+      NODE_ENV: 'development',
+      NOTIFICATION_DATABASE_URL: 'postgresql://user:pass@127.0.0.1:5432/notification_test',
+      IDENTITY_INTERNAL_BASE_URL: 'http://127.0.0.1:4010',
+      NOTIFICATION_INTERNAL_SERVICE_KEY: 'notif_internal_key_min_24_chars_ok',
+      NOTIFICATION_PAYLOAD_MAC_KEYS: 'mac-v1:notif_mac_secret_key_v1_at_least_32_chars',
+      NOTIFICATION_PAYLOAD_MAC_ACTIVE_KEY_ID: 'mac-v1',
+      RESEND_WEBHOOK_SECRET: 'whsec_ZGV2X29ubHlfcmVzZW5kX3dlYmhvb2tfc2VjcmV0XzMy',
+      RESEND_API_KEY: '',
+      DEV_MAILBOX_URL: 'http://dev-mailbox:4025',
+    });
+    expect(mailboxFallback.resendApiBaseUrl).toBe('http://dev-mailbox:4025');
+
+    const prodConfig = loadNotificationConfig({
+      NODE_ENV: 'production',
+      NOTIFICATION_DATABASE_URL: 'postgresql://user:pass@127.0.0.1:5432/notification_test',
+      IDENTITY_INTERNAL_BASE_URL: 'https://identity.internal',
+      NOTIFICATION_INTERNAL_SERVICE_KEY: 'notif_internal_key_min_24_chars_ok',
+      NOTIFICATION_PAYLOAD_MAC_KEYS: 'mac-v1:notif_mac_secret_key_v1_at_least_32_chars',
+      NOTIFICATION_PAYLOAD_MAC_ACTIVE_KEY_ID: 'mac-v1',
+      RESEND_WEBHOOK_SECRET: 'whsec_ZGV2X29ubHlfcmVzZW5kX3dlYmhvb2tfc2VjcmV0XzMy',
+      RESEND_API_KEY: 're_prod_example_key_456',
+      DEV_MAILBOX_URL: 'http://dev-mailbox:4025',
+    });
+    expect(prodConfig.resendApiBaseUrl).toBe('https://api.resend.com');
+  });
+});

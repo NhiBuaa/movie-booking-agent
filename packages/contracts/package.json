@@ -11,6 +11,21 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts",
       "default": "./src/index.ts"
+    },
+    "./server/mtls-transport": {
+      "types": "./src/server/mtls-transport.ts",
+      "import": "./src/server/mtls-transport.ts",
+      "default": "./src/server/mtls-transport.ts"
+    },
+    "./server/local-mtls-pki": {
+      "types": "./src/server/local-mtls-pki.ts",
+      "import": "./src/server/local-mtls-pki.ts",
+      "default": "./src/server/local-mtls-pki.ts"
+    },
+    "./discovery": {
+      "types": "./src/discovery/index.ts",
+      "import": "./src/discovery/index.ts",
+      "default": "./src/discovery/index.ts"
     }
   },
   "scripts": {

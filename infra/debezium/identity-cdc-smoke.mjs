@@ -24,7 +24,9 @@ const env = {
   DEV_REDIS_PORT: '0',
   DEV_IDENTITY_PORT: '0',
   DEV_WEB_PORT: '0',
+  DEV_MAILBOX_PORT: '0',
   DEV_NOTIFICATION_POSTGRES_PORT: '0',
+  DEV_NOTIFICATION_PORT: '0',
   DEV_KAFKA_PORT: '0',
   DEV_DEBEZIUM_PORT: '0',
 };
@@ -78,6 +80,7 @@ try {
       AND NOT has_table_privilege(rolname, 'outbox_events', 'INSERT')
       AND NOT has_table_privilege(rolname, 'users', 'SELECT')
       AND NOT has_table_privilege(rolname, 'claim_check_payloads', 'SELECT')
+      AND NOT has_table_privilege(rolname, 'password_recovery_claim_check_payloads', 'SELECT')
     FROM pg_roles WHERE rolname = 'identity_cdc';
   `), 't');
 

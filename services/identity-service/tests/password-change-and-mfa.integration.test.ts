@@ -184,12 +184,13 @@ describe('T021 Password Change (R3/M2/N8/PWD-004/SP-04/N7/C1) & MFA Verify/Recov
       await env.pool.query(
         `INSERT INTO "verifications" (
            "id", "identifier", "value", "user_id", "purpose", "target_email", "target_email_version",
+           "otp_hmac_key_id", "otp_hmac", "attempt_count", "max_attempts",
            "status", "issued_at", "issued_credential_version", "expires_at", "created_at", "updated_at"
          )
          VALUES
-           ($1, 'pwreset:1', 'v1', $3, 'PASSWORD_RESET', 'r3@example.com', 1, 'PENDING', $4::timestamptz, 1, $5::timestamptz, $4::timestamptz, $4::timestamptz),
-           ($2, 'pwreset:2', 'v2', $3, 'PASSWORD_RESET', 'r3@example.com', 1, 'PENDING', $4::timestamptz, NULL, $5::timestamptz, $4::timestamptz, $4::timestamptz)`,
-        [verifSameMsId, verifNullCredId, userId, t0, new Date(t0.getTime() + 900_000)]
+           ($1, 'pwreset:1', 'v1', $3, 'PASSWORD_RESET', 'r3@example.com', 1, 'otp-k1', $7, 0, 5, 'PENDING', $5::timestamptz, 1, $6::timestamptz, $5::timestamptz, $5::timestamptz),
+           ($2, 'pwreset:2', 'v2', $4, 'PASSWORD_RESET', 'legacy@example.com', 1, 'otp-k1', $8, 0, 5, 'PENDING', $5::timestamptz, NULL, $6::timestamptz, $5::timestamptz, $5::timestamptz)`,
+        [verifSameMsId, verifNullCredId, userId, legacyUserId, t0, new Date(t0.getTime() + 900_000), 'c'.repeat(64), 'd'.repeat(64)]
       );
 
       await env.pool.query(
@@ -326,6 +327,22 @@ describe('T021 Password Change (R3/M2/N8/PWD-004/SP-04/N7/C1) & MFA Verify/Recov
         [userId]
       );
       expect(vAfter.rows.every((r) => r.status === 'REVOKED')).toBe(true);
+
+      const legacyRotateRes = await fetch(`${runtime.baseUrl}/api/v1/identity/profile/password`, {
+        method: 'POST',
+        headers: { Origin: 'http://127.0.0.1:3000', Cookie: legacyCookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          currentPassword: legacyPass,
+          newPassword: 'Legacy#RotatedPass2026!',
+          confirmPassword: 'Legacy#RotatedPass2026!',
+        }),
+      });
+      expect(legacyRotateRes.status).toBe(200);
+      const legacyVAfter = await env.pool.query<{ status: string }>(
+        'SELECT "status" FROM "verifications" WHERE "id" = $1',
+        [verifNullCredId]
+      );
+      expect(legacyVAfter.rows[0]?.status).toBe('REVOKED');
 
       const outbox = await env.pool.query<{ event_type: string; revocation_seq: string }>(
         'SELECT "event_type", "revocation_seq" FROM "outbox_events" WHERE "aggregate_id" = $1 AND "aggregate_type" = \'revocation\'',

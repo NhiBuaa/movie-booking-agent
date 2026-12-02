@@ -25,7 +25,8 @@ import {
   resolveIdentityBaseUrl,
   resolveTrustedOrigins,
 } from './identity-client.ts';
-import { fetchIdentity } from './identity-transport.ts';
+import { resolveIdentityTransportFetch } from './identity-mtls-fetch.ts';
+import { resolveAuthBffClientForwarding } from './recovery-bff-guard.ts';
 
 export interface VerificationBffDeps {
   identityServiceUrl?: string;
@@ -62,9 +63,13 @@ function getInternalServiceKey(deps?: VerificationBffDeps): string {
   ).trim();
 }
 
-function extractTrustedForwardedIp(request: Request, deps?: VerificationBffDeps): string | Response | undefined {
+function extractTrustedForwardedIp(
+  request: Request,
+  edgeClientIp: string | null,
+  deps?: VerificationBffDeps
+): string | Response | undefined {
   const trustProxy = deps?.trustProxy ?? process.env.TRUST_PROXY === 'true';
-  if (!trustProxy) return undefined;
+  if (!trustProxy) return edgeClientIp ?? undefined;
 
   const expected = Buffer.from((deps?.ingressKey ?? process.env.VERIFICATION_INGRESS_KEY ?? '').trim());
   if (expected.length < 32) {
@@ -75,7 +80,7 @@ function extractTrustedForwardedIp(request: Request, deps?: VerificationBffDeps)
   }
 
   const presented = Buffer.from(request.headers.get('x-verification-ingress-key') ?? '');
-  const ip = normalizeIp(request.headers.get('x-real-ip') ?? '');
+  const ip = edgeClientIp ?? normalizeIp(request.headers.get('x-real-ip') ?? '');
   if (presented.length !== expected.length || !crypto.timingSafeEqual(presented, expected) || !net.isIP(ip)) {
     return bffJsonResponse(403, {
       success: false,
@@ -353,7 +358,6 @@ async function forwardToIdentity(
   requireAuthenticated = false
 ): Promise<Response> {
   const internalKey = getInternalServiceKey(deps);
-  const fetchImpl = deps?.fetchImpl ?? fetchIdentity;
   const baseUrl = getIdentityBaseUrl(deps);
   const timeoutMs = deps?.timeoutMs ?? DEFAULT_IDENTITY_TIMEOUT_MS;
 
@@ -361,15 +365,27 @@ async function forwardToIdentity(
     return upstreamUnavailable();
   }
 
+  // Verify the signed address before checking the verification route's separate Caddy ingress key.
+  const forwarding = resolveAuthBffClientForwarding(request, {
+    internalServiceKey: internalKey,
+    identityBaseUrl: baseUrl,
+  });
+  if (!forwarding.ok) return upstreamUnavailable();
+
   const endpoint = `${baseUrl}/api/v1/identity/email-verification/${route}`;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'X-Internal-Service-Key': internalKey,
+    'X-Service-Principal': 'web-bff',
     // Fresh opaque correlation ID generated server-side (`#14`).
     'X-Correlation-Id': crypto.randomUUID(),
   };
 
-  const forwardedIp = extractTrustedForwardedIp(request, deps);
+  const forwardedIp = extractTrustedForwardedIp(
+    request,
+    forwarding.mode === 'edge_verified' ? forwarding.clientIp : null,
+    deps
+  );
   if (forwardedIp instanceof Response) return forwardedIp;
   if (forwardedIp) {
     headers['X-Original-Client-IP'] = forwardedIp;
@@ -384,6 +400,7 @@ async function forwardToIdentity(
   if (cookie) headers['Cookie'] = cookie;
 
   try {
+    const fetchImpl = resolveIdentityTransportFetch({ identityBaseUrl: baseUrl, fetchImpl: deps?.fetchImpl });
     const upstream = await fetchImpl(endpoint, {
       method: 'POST',
       headers,

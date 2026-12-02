@@ -56,7 +56,7 @@ function makeMfaChallenge(challengeId = '01955000-0000-7000-8000-000000000901'):
   return {
     status: 'MFA_REQUIRED',
     challengeId,
-    challengeExpiresAt: '2026-12-02T12:00:00.000Z',
+    challengeExpiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
     recoveryTtlSeconds: 90,
     allowedMethods: ['TOTP', 'BACKUP_CODE'],
   };

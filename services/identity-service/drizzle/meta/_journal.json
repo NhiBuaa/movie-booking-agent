@@ -54,15 +54,22 @@
     {
       "idx": 7,
       "version": "7",
-      "when": 1796090649529,
-      "tag": "0007_profile_password_foundation",
+      "when": 1796180993419,
+      "tag": "0007_password_recovery_foundation",
       "breakpoints": true
     },
     {
       "idx": 8,
       "version": "7",
-      "when": 1796090649530,
-      "tag": "0008_revocation_cdc_pub",
+      "when": 1796180993420,
+      "tag": "0008_profile_password_foundation",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796180993421,
+      "tag": "0009_revocation_cdc_pub",
       "breakpoints": true
     }
   ]

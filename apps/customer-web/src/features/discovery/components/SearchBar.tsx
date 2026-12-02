@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Search, X } from 'lucide-react';
+import { setPendingSearchQuery } from '../../search/model/search-handoff.ts';
 import styles from '../styles/search-bar.module.css';
 
 export const SearchBar: React.FC = () => {
@@ -12,11 +13,8 @@ export const SearchBar: React.FC = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (query.trim()) {
-      router.push(`/search?q=${encodeURIComponent(query.trim())}`);
-    } else {
-      router.push('/search');
-    }
+    setPendingSearchQuery(query);
+    router.push('/search');
   };
 
   return (
@@ -27,8 +25,9 @@ export const SearchBar: React.FC = () => {
           <Search size={16} color="#8F8F8F" className={styles.searchIcon} aria-hidden="true" />
           <input
             type="text"
+            aria-label="Tìm kiếm phim, thể loại hoặc rạp chiếu"
             className={styles.inputField}
-            placeholder="Nhập tên phim, thể loại hoặc rạp chiếu..."
+            placeholder="Tìm tên phim, thể loại hoặc rạp chiếu..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onFocus={() => setIsFocused(true)}

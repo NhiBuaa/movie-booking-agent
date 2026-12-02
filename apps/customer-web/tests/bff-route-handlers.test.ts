@@ -1,10 +1,7 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { AccountStatus, SessionMode, type AuthSnapshot } from '@platform/contracts';
 import { createTestIdentityCertificate } from '../../../services/identity-service/tests/helpers/tls-certificate.ts';
 import { GET as getMovies } from '../src/app/api/movies/route.ts';
@@ -29,8 +26,7 @@ import type { DayScheduleDto, SeatMapDto, TicketQrPayload } from '@platform/cont
 
 const testSessionsByToken = new Map<string, AuthSnapshot>();
 let testIdentityClose: (() => Promise<void>) | undefined;
-let prevIdentityServiceUrl: string | undefined;
-let prevIdentityCaFile: string | undefined;
+const priorIdentityEnv = new Map<string, string | undefined>();
 
 function tokenForEmail(email: string): string {
   const normalized = email.trim().toLowerCase();
@@ -73,9 +69,6 @@ function authGetHeaders(email: string): Record<string, string> {
 describe('BFF Route Handlers — Integration & Contract Validation', () => {
   before(async () => {
     const fixture = createTestIdentityCertificate();
-    const tlsDir = mkdtempSync(join(tmpdir(), 'cinora-route-test-tls-'));
-    const caFile = join(tlsDir, 'ca.pem');
-    writeFileSync(caFile, fixture.cert);
     const server = createServer(fixture, (req, res) => {
       if (req.url === '/api/auth/get-session' && req.method === 'GET') {
         const cookieHeader = req.headers.cookie ?? '';
@@ -89,27 +82,25 @@ describe('BFF Route Handlers — Integration & Contract Validation', () => {
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const port = (server.address() as AddressInfo).port;
-    prevIdentityServiceUrl = process.env.IDENTITY_SERVICE_URL;
-    prevIdentityCaFile = process.env.IDENTITY_INTERNAL_CA_FILE;
-    process.env.IDENTITY_SERVICE_URL = `https://127.0.0.1:${port}`;
-    process.env.IDENTITY_INTERNAL_CA_FILE = caFile;
+    for (const [name, value] of Object.entries({
+      IDENTITY_SERVICE_URL: `https://127.0.0.1:${port}`,
+      IDENTITY_MTLS_CERT_PEM: fixture.cert,
+      IDENTITY_MTLS_KEY_PEM: fixture.key,
+      IDENTITY_MTLS_CA_PEM: fixture.cert,
+      IDENTITY_MTLS_REQUIRED: 'true',
+    })) {
+      priorIdentityEnv.set(name, process.env[name]);
+      process.env[name] = value;
+    }
     testIdentityClose = async () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
-      rmSync(caFile, { force: true });
-      rmdirSync(tlsDir);
     };
   });
 
   after(async () => {
-    if (prevIdentityServiceUrl === undefined) {
-      delete process.env.IDENTITY_SERVICE_URL;
-    } else {
-      process.env.IDENTITY_SERVICE_URL = prevIdentityServiceUrl;
-    }
-    if (prevIdentityCaFile === undefined) {
-      delete process.env.IDENTITY_INTERNAL_CA_FILE;
-    } else {
-      process.env.IDENTITY_INTERNAL_CA_FILE = prevIdentityCaFile;
+    for (const [name, value] of priorIdentityEnv) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
     }
     await testIdentityClose?.();
   });

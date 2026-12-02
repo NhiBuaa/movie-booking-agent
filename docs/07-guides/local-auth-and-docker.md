@@ -1,7 +1,6 @@
 # Hướng dẫn chạy cục bộ Identity, Customer Web và Docker
 
-Hướng dẫn thao tác chạy, migrate/seed dữ liệu thử và kiểm thử các luồng **đăng ký (`A-01` / `007` phần Web + Identity)**, **đăng nhập (`A-03`)** và **xác minh email (`A-02` Giai đoạn 1)** trên checkout hiện hành.
-Lưu ý: Cinema Core chưa có runtime độc lập; các route hold/đơn/thanh toán/vé trong `apps/customer-web` vẫn chạy trên adapter bộ nhớ tiến trình kết hợp xác thực phiên thật từ `services/identity-service`.
+Hướng dẫn chạy và kiểm thử **đăng ký (A-01)**, **xác minh email (A-02 Giai đoạn 1)**, **đăng nhập (A-03)** và **khôi phục mật khẩu (A-05 Wave 1)**. Các route giao dịch Web vẫn dùng adapter mô phỏng.
 
 ## 1. Điều kiện tiên quyết
 
@@ -26,7 +25,9 @@ Trên cùng một Docker Engine, chỉ chạy tối đa **một stack Docker Com
 
 ## 2. Chạy stack phát triển (`docker-compose.dev.yml`)
 
-Stack `dev` khởi chạy PostgreSQL 16, Redis 7, job migrate schema tự động (`identity-migrate`), `identity-service` (cổng `4010`, mount sẵn `./services/identity-service/data` và cấu hình mặc định `DEV_INTERNAL_SERVICE_KEY`) và `customer-web` Next.js (qua Caddy ở cổng `3000`, có `/auth/register`, `/auth/login` và `/auth/verify-email`). A-02 bổ sung `notification-db`, Notification, Kafka KRaft và Debezium Connect. Xem [quickstart A-02](../05-specs/009-email-verification/quickstart.md) để kiểm thử bằng đích gửi cục bộ hoặc cấu hình môi trường thử.
+Stack `dev` dùng Caddy → Edge Signer → Customer Web → Identity. PostgreSQL và Redis phục vụ Identity. Notification dùng PostgreSQL riêng và nhận sự kiện xác minh email qua Debezium/Kafka. Relay nội bộ chuyển riêng sự kiện khôi phục mật khẩu trong `dev`. A-05 có hộp thư thử cục bộ. A-02 giữ Resend trong cấu hình dev và dùng đích HTTP loopback được tiêm riêng khi chạy CI. Xem [quickstart A-02](../05-specs/009-email-verification/quickstart.md).
+
+Nếu volume Identity dev đã chạy migration A-05 thử nghiệm của PR #25 trước khi ghép A-02, migration mới sẽ dừng trước khi ghi. Giữ volume cũ và dùng database dev riêng cho checkout hợp nhất. Database đã chạy migration A-02 trên `main` nâng cấp theo chuỗi bình thường.
 
 Tham số mặc định dành cho phát triển cục bộ đã có sẵn trong [docker-compose.dev.yml](../../docker-compose.dev.yml) và mẫu tuỳ chỉnh nằm tại [.env.dev.example](../../.env.dev.example) (tùy chọn copy sang `.env.dev`).
 
@@ -35,20 +36,33 @@ Tham số mặc định dành cho phát triển cục bộ đã có sẵn trong 
 
 ```powershell
 # Khởi chạy stack dev và tự động seed tài khoản thử vào DB identity_dev_test
-docker compose -f docker-compose.dev.yml --profile seed up --build
+docker compose -f docker-compose.dev.yml --profile seed up -d --build
 
 # Hoặc khởi chạy không seed thêm dữ liệu mẫu
-docker compose -f docker-compose.dev.yml up --build
+docker compose -f docker-compose.dev.yml up -d --build
 ```
 
 Các dịch vụ mặc định:
 
-- **Customer Web**: `http://localhost:3000` (healthcheck `GET /api/movies`)
+- **Customer Web qua Caddy và Edge Signer**: `http://localhost:3000` (Next.js `/api/movies`)
+- **Dev Mailbox (đọc mã OTP 6 chữ số giả lập, chỉ mở trên loopback)**: `http://127.0.0.1:8025` (hoặc `http://localhost:8025`, bind `127.0.0.1:${DEV_MAILBOX_PORT:-8025}:4025`; UI HTML tự làm mới + API `GET /api/emails`)
 - **Identity Service**: `http://localhost:4010` (healthcheck `GET /health`)
-- **PostgreSQL (Identity DB)**: `localhost:5433` -> `5432` trong container (`identity_dev_test`)
+- **PostgreSQL Identity (`identity_dev_test`)**: `localhost:5433` -> `5432` trong container
 - **Redis (Rate limiter)**: `localhost:6380` -> `6379` trong container
 - **Notification**: `http://localhost:4020` (`GET /health`), PostgreSQL riêng ở `localhost:5434`
 - **Kafka / Debezium Connect**: `localhost:9092` và `http://localhost:8083`
+
+### Chuyển từ `dev-mailbox` sang gửi email thật qua Resend
+
+Mặc định khi `RESEND_API_KEY` để trống, `notification-service` chuyển mail OTP qua mạng nội bộ Docker tới `http://dev-mailbox:4025` (truy cập trên máy host tại `http://127.0.0.1:8025`) để test offline. Để gửi email OTP thật ra Internet qua `https://api.resend.com`:
+
+1. Copy [`.env.dev.example`](../../.env.dev.example) thành `.env.dev` (không commit file `.env.dev`).
+2. Điền `RESEND_API_KEY`, địa chỉ gửi đã xác minh trên Resend vào `RESEND_FROM_EMAIL` (hoặc `PASSWORD_RESET_EMAIL_FROM`), và tùy chọn `DEV_SEED_TEST_EMAIL` (email thật của bạn để seed thêm tài khoản nhận thử nếu không tự đăng ký qua `/auth/register`).
+3. Khởi động lại với `--env-file .env.dev` (email OTP dùng mẫu HTML/text Ferrari Dark Cinema tại [`otp-email-template.ts`](../../services/notification-service/src/infrastructure/otp-email-template.ts)):
+
+```powershell
+docker compose --env-file .env.dev -f docker-compose.dev.yml --profile seed up -d --build
+```
 
 Dừng và giữ volume DB/Redis hoặc xóa luôn volume:
 
@@ -71,16 +85,20 @@ Script [`seed-cli.ts`](../../services/identity-service/tests/helpers/seed-cli.ts
 
 ## 3. Chạy stack đánh giá kiểu production (`docker-compose.prod.yml`)
 
-Stack `prd` dùng build đa tầng tối giản ([`services/identity-service/Dockerfile`](../../services/identity-service/Dockerfile) và [`apps/customer-web/Dockerfile`](../../apps/customer-web/Dockerfile) với target `prd`), tắt `IDENTITY_TEST_MODE`, đặt các service backend trong mạng nội bộ `internal`, và public qua reverse proxy TLS Caddy (`80`/`443` theo [`infra/caddy/Caddyfile`](../../infra/caddy/Caddyfile)).
+Stack `prd` dùng build đa tầng tối giản ([`services/identity-service/Dockerfile`](../../services/identity-service/Dockerfile), [`services/edge-signer/Dockerfile`](../../services/edge-signer/Dockerfile) và [`apps/customer-web/Dockerfile`](../../apps/customer-web/Dockerfile) với target `prd`), tắt `IDENTITY_TEST_MODE`, phân tách mạng cô lập (`edge_public` cho Caddy -> `edge_ingress` nội bộ chỉ chứa `caddy` và `edge-signer` với peer allowlist hẹp `EDGE_SIGNER_ALLOWED_PEER_CIDRS=172.29.10.2/32` -> `bff_edge` -> `internal` chỉ chứa Web, Identity, PostgreSQL, Redis, Kafka và Notification), bật **`IDENTITY_REQUIRE_MTLS=true` + HTTPS mTLS (`https://identity.internal:4010`)**, và đưa Web và webhook Resend A-02 ra ngoài qua reverse proxy TLS Caddy (`80`/`443` theo [`infra/caddy/Caddyfile`](../../infra/caddy/Caddyfile)).
 
 1. Tạo `.env.prod` từ [`.env.prod.example`](../../.env.prod.example).
-2. Điền các biến bắt buộc theo mẫu. Cấu hình chứng thư TLS-B của Identity, DSN Notification và thông tin Resend theo [quickstart A-02](../05-specs/009-email-verification/quickstart.md#1-biến-môi-trường-cần-thiết). Compose từ chối cấu hình khi thiếu biến bắt buộc.
+2. Điền các biến bắt buộc theo mẫu và [quickstart A-02](../05-specs/009-email-verification/quickstart.md#1-biến-môi-trường-cần-thiết).
+3. Với đánh giá cục bộ, tạo chứng thư mTLS và điền đường dẫn host tới chứng thư Identity, CA và hai cặp chứng thư/khóa của Web BFF, Notification trong `.env.prod`:
 
 ```powershell
+node scripts/tls/generate-local-mtls-certs.mjs infra/certs/prod
 docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
 ```
 
-Không dùng seed dev cho database production (`seed-cli.ts` từ chối khi `NODE_ENV=production` hoặc tên DB không phải test/ephemeral). Cấu hình này phục vụ dựng/kiểm chứng container cục bộ hoặc môi trường đánh giá; hosting, CD và registry GHCR vẫn tách riêng theo quyết định hoãn triển khai.
+Không tắt `IDENTITY_REQUIRE_MTLS=false` để đánh giá `docker-compose.prod.yml`. Nếu thiếu chứng chỉ trong thư mục mount `/run/secrets/identity-mtls`, cả `identity-service` và `customer-web` BFF sẽ tự từ chối an toàn (fail-closed). Cấu hình này phục vụ **đánh giá cục bộ giống production (`prod-like local evaluation`)** với mTLS thật; việc phát hành bằng PKI/secret manager công cộng, hosting, CD, registry GHCR, webhook Svix công khai và luồng Kafka/Debezium thật vẫn thuộc danh mục hoãn triển khai.
+
+Không dùng seed dev cho database production (`seed-cli.ts` từ chối khi `NODE_ENV=production` hoặc tên DB không phải test/ephemeral).
 
 ## 4. Chạy các bộ kiểm thử liên quan
 
@@ -94,13 +112,20 @@ npm run test:identity:unit
 # Toàn bộ suite Identity gồm tích hợp PostgreSQL/Redis qua Testcontainers (cần Docker)
 npm run test:identity
 
-# Notification qua PostgreSQL/Kafka Testcontainers và Resend SDK nối HTTP cục bộ
+# Unit & tích hợp Testcontainers cho Edge Signer, Notification Service và Cinema Core (008)
+npm run test:edge-signer
 npm run test:notification
+npm run test:cinema-core
 
-# Kiểm kiểu TypeScript toàn bộ workspaces hiện có và build Next.js
+# Schema Pydantic v2 (008) của Agent Service trong môi trường .venv (Windows)
+.venv\Scripts\pytest.exe services/agent-service/tests -v
+
+# Kiểm kiểu TypeScript toàn bộ 7 workspaces (contracts, identity-service, notification-service, cinema-core, edge-signer, test-harness, customer-web) và build Next.js
 npm run typecheck
 npm run build
 ```
+
+Mẫu biến môi trường của luồng khôi phục mật khẩu `008-password-recovery` (`PASSWORD_RECOVERY_OTP_HMAC_KEYS`, `CLAIM_CHECK_ENCRYPTION_KEYS`, `IDENTITY_EMAIL_HMAC_KEY`, `IDENTITY_GRANT_HMAC_KEY`, `EDGE_PROXY_HMAC_SECRET`, `INTERNAL_SERVICE_KEYS`, `CORE_ASSERTION_SIGNING_SECRET`, `NOTIFICATION_PAYLOAD_MAC_KEYS`, `RESEND_WEBHOOK_SECRET`, v.v.) đã được khai báo tại [`.env.dev.example`](../../.env.dev.example) và [`.env.prod.example`](../../.env.prod.example). Gửi email OTP thật qua API Resend (`RESEND_API_KEY` -> `https://api.resend.com` với mẫu Ferrari Dark Cinema tại [`otp-email-template.ts`](../../services/notification-service/src/infrastructure/otp-email-template.ts)) đã được smoke test thành công trên stack `docker-compose.dev.yml`; các bài test tự động `test:notification` tiếp tục kiểm worker/webhook và mẫu email cục bộ bằng Testcontainers + mock HTTP + Vitest, còn đối soát webhook Svix trên domain `prd` công khai và luồng Kafka/Debezium `prd` vẫn chưa kiểm chứng.
 
 Kiểm thử trình duyệt E2E cho `apps/customer-web` bằng Playwright ([`playwright.config.ts`](../../apps/customer-web/playwright.config.ts)):
 

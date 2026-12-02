@@ -27,8 +27,11 @@ import {
   normalizePhoneNumber,
   prepareProfileUpdateInput,
   type CustomerProfileView,
+  type PersonalizationState,
   type ProfileGender,
 } from '@platform/contracts';
+import { PersonalizationControls } from '../../discovery/components/PersonalizationControls.tsx';
+import { sendDiscoverySignalIfActive } from '../../discovery/model/personalization-context.ts';
 import { authClient } from '../../../lib/auth-client.ts';
 import { useSessionSnapshot } from '../../auth/model/session-context.ts';
 import {
@@ -106,6 +109,10 @@ export const ProfileView: React.FC = () => {
   const [verificationBannerNotice, setVerificationBannerNotice] = useState<string | null>(null);
   const [verificationBannerError, setVerificationBannerError] = useState<string | null>(null);
   const verificationRequestRef = useRef<AbortController | null>(null);
+  const personalizationRef = useRef<PersonalizationState | null>(null);
+  const rememberPersonalization = useCallback((state: PersonalizationState) => {
+    personalizationRef.current = state;
+  }, []);
 
   const syncFormFromProfile = useCallback((nextProfile: CustomerProfileView) => {
     setProfile(nextProfile);
@@ -185,6 +192,7 @@ export const ProfileView: React.FC = () => {
     : null;
   // Bind the request scope before the newly rendered account becomes interactive.
   useLayoutEffect(() => {
+    personalizationRef.current = null;
     setIsSendingVerification(false);
     setVerificationCooldown(0);
     setVerificationBannerNotice(null);
@@ -366,6 +374,19 @@ export const ProfileView: React.FC = () => {
   const handleSavePrefs = () => {
     const saved = saveCinePreferences(cinePrefs);
     setCinePrefs(saved);
+    const state = personalizationRef.current;
+    if (state?.mode === 'ON') {
+      const genre = saved.favoriteGenres[0];
+      const format = saved.preferredFormats[0];
+      void sendDiscoverySignalIfActive({
+        personalization: state,
+        signalType: 'DECLARED_PREFERENCE',
+        ...(genre ? { genre } : {}),
+        ...(format ? { format } : {}),
+      });
+      showToast('Đã lưu tùy chọn CinePreferences cục bộ và đồng bộ ưu tiên sang Discovery.');
+      return;
+    }
     showToast('Đã lưu tùy chọn CinePreferences cục bộ trên trình duyệt.');
   };
 
@@ -920,6 +941,9 @@ export const ProfileView: React.FC = () => {
             aria-label="Tùy chọn trải nghiệm rạp cục bộ"
             data-testid="cine-preferences-section"
           >
+            <div style={{ marginBottom: 20 }}>
+              <PersonalizationControls compact onStateChanged={rememberPersonalization} />
+            </div>
             <div className={styles.prefHeaderRow}>
               <div>
                 <h2 className={styles.sectionHeading}>CinePreferences</h2>

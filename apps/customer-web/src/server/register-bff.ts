@@ -1,7 +1,7 @@
-import net from 'node:net';
 import {
   CustomerRegisterRequestSchema,
   CustomerRegistrationErrorCode,
+  PUBLIC_RECOVERY_ERROR_MESSAGES,
   RegisterResponseSchema,
   resolveRegistrationBffErrorResponse,
 } from '@platform/contracts';
@@ -13,37 +13,20 @@ import {
   resolveIdentityBaseUrl,
   resolveTrustedOrigins,
 } from './identity-client.ts';
-import { fetchIdentity } from './identity-transport.ts';
+import {
+  resolveIdentityTransportFetch,
+  type IdentityClientTlsCredentials,
+} from './identity-mtls-fetch.ts';
+import { resolveAuthBffClientForwarding } from './recovery-bff-guard.ts';
 
 export interface RegisterBffOptions {
   identityBaseUrl?: string;
   trustedWebOrigins?: string[];
   internalServiceKey?: string;
   fetchImpl?: typeof fetch;
+  tls?: IdentityClientTlsCredentials;
   timeoutMs?: number;
   logger?: (structuredLine: string) => void;
-}
-
-function normalizeIpCandidate(raw: string | null): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const candidate = trimmed.toLowerCase().startsWith('::ffff:') ? trimmed.slice(7) : trimmed;
-  return net.isIP(candidate) !== 0 ? candidate : null;
-}
-
-function resolveForwardedClientIp(request: Request): string | null {
-  const realIp = normalizeIpCandidate(request.headers.get('x-real-ip'));
-  if (realIp) return realIp;
-
-  const xff = request.headers.get('x-forwarded-for');
-  if (xff) {
-    const firstHop = xff.split(',')[0] ?? null;
-    const validHop = normalizeIpCandidate(firstHop);
-    if (validHop) return validHop;
-  }
-
-  return null;
 }
 
 function buildErrorResponse(
@@ -99,12 +82,29 @@ function emitSafeBffErrorLog(
  * and strict zero Set-Cookie forwarding on both new and duplicate registrations.
  */
 export function createRegisterBffHandler(options: RegisterBffOptions = {}) {
-  const fetchImpl = options.fetchImpl ?? fetchIdentity;
   const timeoutMs = options.timeoutMs ?? DEFAULT_IDENTITY_TIMEOUT_MS;
   const logger = options.logger ?? ((line: string) => console.error(line));
 
   return async function handleRegisterBff(request: Request): Promise<Response> {
     const startedAt = Date.now();
+
+    const forwarding = resolveAuthBffClientForwarding(request, {
+      internalServiceKey: options.internalServiceKey,
+      identityBaseUrl: options.identityBaseUrl,
+    });
+    if (!forwarding.ok) {
+      emitSafeBffErrorLog(logger, {
+        step: 'edge_proof_rejected',
+        durationMs: Date.now() - startedAt,
+        clientStatus: 503,
+        code: CustomerRegistrationErrorCode.SERVICE_UNAVAILABLE,
+      });
+      return buildErrorResponse(
+        503,
+        CustomerRegistrationErrorCode.SERVICE_UNAVAILABLE,
+        PUBLIC_RECOVERY_ERROR_MESSAGES.SERVICE_UNAVAILABLE
+      );
+    }
 
     if (request.method.toUpperCase() !== 'POST') {
       return buildErrorResponse(
@@ -208,14 +208,13 @@ export function createRegisterBffHandler(options: RegisterBffOptions = {}) {
       forwardHeaders.set('user-agent', userAgent);
     }
 
-    const internalKey = (options.internalServiceKey ?? process.env.INTERNAL_SERVICE_KEY ?? '').trim();
-    if (internalKey.length > 0) {
-      forwardHeaders.set('x-internal-service-key', internalKey);
+    if (forwarding.internalServiceKey && forwarding.internalServiceKey.length > 0) {
+      forwardHeaders.set('x-internal-service-key', forwarding.internalServiceKey);
+      forwardHeaders.set('x-service-principal', 'web-bff');
     }
 
-    const forwardedIp = resolveForwardedClientIp(request);
-    if (forwardedIp) {
-      forwardHeaders.set('x-original-client-ip', forwardedIp);
+    if (forwarding.clientIp) {
+      forwardHeaders.set('x-original-client-ip', forwarding.clientIp);
     }
 
     if (process.env.NODE_ENV === 'test') {
@@ -225,17 +224,39 @@ export function createRegisterBffHandler(options: RegisterBffOptions = {}) {
       }
     }
 
+    let transportFetch: typeof fetch;
+    try {
+      transportFetch = resolveIdentityTransportFetch({
+        identityBaseUrl,
+        fetchImpl: options.fetchImpl,
+        tls: options.tls,
+      });
+    } catch {
+      emitSafeBffErrorLog(logger, {
+        step: 'mtls_transport_invalid',
+        durationMs: Date.now() - startedAt,
+        clientStatus: 503,
+        code: CustomerRegistrationErrorCode.SERVICE_UNAVAILABLE,
+      });
+      return buildErrorResponse(
+        503,
+        CustomerRegistrationErrorCode.SERVICE_UNAVAILABLE,
+        'Dịch vụ đăng ký hiện tạm thời không khả dụng. Vui lòng thử lại sau ít phút.'
+      );
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     let upstreamRes: Response;
     try {
-      upstreamRes = await fetchImpl(`${identityBaseUrl}/api/v1/identity/register`, {
+      upstreamRes = await transportFetch(`${identityBaseUrl}/api/v1/identity/register`, {
         method: 'POST',
         headers: forwardHeaders,
         body: JSON.stringify(forwardPayload),
         signal: controller.signal,
         cache: 'no-store',
+        redirect: 'manual',
       });
     } catch {
       emitSafeBffErrorLog(logger, {

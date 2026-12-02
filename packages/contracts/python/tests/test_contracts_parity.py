@@ -430,5 +430,35 @@ def test_zod4_and_pydantic_v2_cross_language_parity() -> None:
 
 def test_agent_service_zero_profile_tools_br34() -> None:
     agent_dir = (CONTRACTS_ROOT.parent.parent / "services" / "agent-service").resolve()
-    files = [p.name for p in agent_dir.rglob("*") if p.is_file()]
-    assert files == ["README.md"]
+    forbidden_name_tokens = ("profile", "email_change", "change_password", "verify_mfa", "two_factor")
+    forbidden_src_symbols = (
+        "profile_password_models",
+        "CustomerProfile",
+        "UpdateProfile",
+        "ChangeCustomerPassword",
+        "EmailChange",
+        "VerifyMfa",
+        "/api/profile",
+        "/change-password",
+        "/verify-mfa",
+    )
+    ignored_dirs = {".venv", "__pycache__", ".pytest_cache"}
+
+    for path in agent_dir.rglob("*"):
+        if any(part in ignored_dirs for part in path.relative_to(agent_dir).parts) or not path.is_file():
+            continue
+        lower_name = path.name.lower()
+        assert not any(token in lower_name for token in forbidden_name_tokens), (
+            f"BR-34 violation: forbidden A-04 file in agent-service: {path.relative_to(agent_dir)}"
+        )
+
+    src_dir = agent_dir / "src"
+    if src_dir.exists():
+        for py_file in src_dir.rglob("*.py"):
+            if "__pycache__" in py_file.parts:
+                continue
+            content = py_file.read_text(encoding="utf-8")
+            for symbol in forbidden_src_symbols:
+                assert symbol not in content, (
+                    f"BR-34 violation: forbidden symbol {symbol!r} in {py_file.relative_to(agent_dir)}"
+                )

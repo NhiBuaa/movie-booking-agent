@@ -18,7 +18,7 @@ export function AuthMotionScope({ children }: { children: ReactNode }) {
     const stopButtons = startSakugaButtons(scope, {
       fixed: true,
       overlaySelector: '[data-sakuga-auth-wedges]',
-      controlSelector: '[data-auth-motion-page] [data-sakuga-button], [data-sakuga-auth-button]',
+      controlSelector: '[data-auth-motion-page] [data-sakuga-button]:not([data-sakuga-local-surface] *), [data-sakuga-auth-button]',
     });
     const stopAuthControls = startSakugaAuthControls(scope, canvas);
     return () => {

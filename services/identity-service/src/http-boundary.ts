@@ -1,8 +1,10 @@
 import crypto from 'node:crypto';
 import net from 'node:net';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { AuthErrorCode } from '@platform/contracts';
+import type { TLSSocket } from 'node:tls';
+import { AuthErrorCode, normalizeCanonicalIpLiteral } from '@platform/contracts';
 import type { IdentityConfig } from './config.ts';
+import type { IdentityRecoveryConfig } from './recovery-config.ts';
 
 export interface SafeAuthLogEntry {
   ts: string;
@@ -96,10 +98,17 @@ export type AllowedRouteId =
   | 'profile_email_change_verify_otp'
   | 'profile_email_change_cancel'
   | 'profile_email_change_commit'
+  | 'pwd_recovery_request'
+  | 'pwd_recovery_resend'
+  | 'pwd_recovery_verify_otp'
+  | 'pwd_recovery_confirm'
+  | 'internal_claim_check_get'
   | 'internal_claim_check_consume'
   | 'internal_claim_check_authorize_send'
   | 'internal_claim_check_release'
   | 'internal_claim_check_turn_outcome'
+  | 'internal_issue_core_assertion'
+  | 'internal_authorize_core_action'
   | 'internal_revocations_watermark'
   | 'internal_revocations_since'
   | 'internal_revocations_ack'
@@ -124,10 +133,16 @@ const ROUTE_ALLOWLIST: ReadonlyArray<{ method: string; path: string; id: Allowed
   { method: 'POST', path: '/api/v1/identity/profile/email-change/verify-otp', id: 'profile_email_change_verify_otp' },
   { method: 'POST', path: '/api/v1/identity/profile/email-change/cancel', id: 'profile_email_change_cancel' },
   { method: 'POST', path: '/api/v1/identity/profile/email-change/commit', id: 'profile_email_change_commit' },
+  { method: 'POST', path: '/api/v1/identity/password-recovery/request', id: 'pwd_recovery_request' },
+  { method: 'POST', path: '/api/v1/identity/password-recovery/resend', id: 'pwd_recovery_resend' },
+  { method: 'POST', path: '/api/v1/identity/password-recovery/verify-otp', id: 'pwd_recovery_verify_otp' },
+  { method: 'POST', path: '/api/v1/identity/password-recovery/confirm', id: 'pwd_recovery_confirm' },
   { method: 'POST', path: '/api/internal/claim-check/consume', id: 'internal_claim_check_consume' },
   { method: 'POST', path: '/api/internal/claim-check/authorize-send', id: 'internal_claim_check_authorize_send' },
   { method: 'POST', path: '/api/internal/claim-check/release', id: 'internal_claim_check_release' },
   { method: 'POST', path: '/api/internal/claim-check/turn-outcome', id: 'internal_claim_check_turn_outcome' },
+  { method: 'POST', path: '/api/v1/internal/auth/issue-core-assertion', id: 'internal_issue_core_assertion' },
+  { method: 'POST', path: '/api/v1/internal/auth/authorize-core-action', id: 'internal_authorize_core_action' },
   { method: 'GET', path: '/api/v1/internal/revocations/watermark', id: 'internal_revocations_watermark' },
   { method: 'GET', path: '/api/v1/internal/revocations/since', id: 'internal_revocations_since' },
   { method: 'POST', path: '/api/v1/internal/revocations/ack', id: 'internal_revocations_ack' },
@@ -139,9 +154,12 @@ const SAFE_GET_ROUTES = new Set<AllowedRouteId>([
   'health',
   'profile_get',
   'profile_email_change_current',
+  'internal_claim_check_get',
   'internal_revocations_watermark',
   'internal_revocations_since',
 ]);
+
+const CLAIM_CHECK_ROUTE_PREFIX = '/api/v1/internal/claim-check/';
 
 const CLAIM_CHECK_ROUTES = new Set<AllowedRouteId>([
   'internal_claim_check_consume',
@@ -181,6 +199,10 @@ export function isRevocationInternalRoute(routeId: AllowedRouteId): boolean {
   return REVOCATION_INTERNAL_ROUTES.has(routeId);
 }
 
+export function isServerToServerRoute(routeId: AllowedRouteId): boolean {
+  return routeId.startsWith('pwd_recovery_') || routeId.startsWith('internal_');
+}
+
 export function getBodyLimitForRoute(routeId: AllowedRouteId, config: IdentityConfig): number {
   return A04_LARGE_BODY_ROUTES.has(routeId) ? config.a04MaxMutationBodyBytes : config.a03MaxLoginBodyBytes;
 }
@@ -191,6 +213,9 @@ export function areQueryParamsAllowedForRoute(routeId: AllowedRouteId, searchPar
     return true;
   }
   if (routeId === 'internal_revocations_since') {
+    if (new Set(keys).size !== keys.length) {
+      return false;
+    }
     return keys.every((key) => key === 'afterSeq' || key === 'limit');
   }
   return false;
@@ -199,7 +224,14 @@ export function areQueryParamsAllowedForRoute(routeId: AllowedRouteId, searchPar
 export function matchAllowedRoute(method: string | undefined, pathname: string): AllowedRouteId | null {
   const upper = (method ?? '').toUpperCase();
   const found = ROUTE_ALLOWLIST.find((route) => route.method === upper && route.path === pathname);
-  return found ? found.id : null;
+  if (found) return found.id;
+  if (upper === 'GET' && pathname.startsWith(CLAIM_CHECK_ROUTE_PREFIX)) {
+    const claimId = pathname.slice(CLAIM_CHECK_ROUTE_PREFIX.length);
+    if (claimId.length > 0 && !claimId.includes('/')) {
+      return 'internal_claim_check_get';
+    }
+  }
+  return null;
 }
 
 export function applyAuthSecurityHeaders(res: ServerResponse, allowedCorsOrigin?: string): void {
@@ -270,6 +302,24 @@ export function checkOriginAndCsrf(
     return { allowed: false, reason: 'CROSS_SITE_FETCH_FORBIDDEN' };
   }
 
+  if (routeId !== 'OPTIONS' && isServerToServerRoute(routeId)) {
+    if (originHeader) {
+      return { allowed: false, reason: 'UNTRUSTED_ORIGIN' };
+    }
+    if (
+      routeId !== 'internal_claim_check_get' &&
+      routeId !== 'internal_revocations_watermark' &&
+      routeId !== 'internal_revocations_since' &&
+      !hasSafeJsonContentType(req)
+    ) {
+      return { allowed: false, reason: 'UNSUPPORTED_MEDIA_TYPE' };
+    }
+    if (routeId === 'internal_claim_check_consume' && req.headers['x-claim-check-key'] === undefined) {
+      return { allowed: false, reason: 'CSRF_ORIGIN_REQUIRED' };
+    }
+    return { allowed: true };
+  }
+
   if (originHeader) {
     if (isTrustedWebOrigin(originHeader, config)) {
       if (routeId !== 'OPTIONS' && !SAFE_GET_ROUTES.has(routeId)) {
@@ -310,14 +360,6 @@ export function checkOriginAndCsrf(
       routeId === 'email_verification_send_auth' ||
       routeId === 'email_verification_verify') &&
     req.headers['x-internal-service-key'] !== undefined &&
-    hasSafeJsonContentType(req)
-  ) {
-    return { allowed: true };
-  }
-
-  if (
-    routeId === 'internal_claim_check_consume' &&
-    req.headers['x-claim-check-key'] !== undefined &&
     hasSafeJsonContentType(req)
   ) {
     return { allowed: true };
@@ -389,7 +431,8 @@ export function checkInternalServiceAuth(
   req: IncomingMessage,
   clientIp: string,
   routeId: AllowedRouteId,
-  config: IdentityConfig
+  config: IdentityConfig,
+  recoveryConfig?: IdentityRecoveryConfig
 ): InternalAuthResult {
   if (!isIpAllowedByCidrs(clientIp, config.internalNetworkCidrs)) {
     return { allowed: false, status: 403, code: 'FORBIDDEN' };
@@ -408,7 +451,15 @@ export function checkInternalServiceAuth(
       !claimKey &&
       typeof req.headers['x-internal-service-key'] === 'string' &&
       req.headers['x-internal-service-key'].trim().length > 0;
-    if (hasBffHeaderInstead) {
+    const matchesWrongPurposeRecoveryKey = Boolean(
+      claimKey &&
+        recoveryConfig &&
+        (!config.internalServiceKey || !constantTimeSecretEqual(claimKey, config.internalServiceKey)) &&
+        Object.values(recoveryConfig.internalServiceKeys).some((candidate) =>
+          constantTimeSecretEqual(claimKey, candidate)
+        )
+    );
+    if (hasBffHeaderInstead || matchesWrongPurposeRecoveryKey) {
       return { allowed: false, status: 403, code: 'UNAUTHORIZED_CLAIM_CHECK_CALLER' };
     }
     const validKey =
@@ -427,22 +478,54 @@ export function checkInternalServiceAuth(
 
   if (isRevocationInternalRoute(routeId)) {
     const internalKeyRaw = req.headers['x-internal-service-key'];
-    const internalKey = typeof internalKeyRaw === 'string' ? internalKeyRaw : '';
-    if (!internalKey || !constantTimeSecretEqual(internalKey, config.internalServiceKey)) {
-      return {
-        allowed: false,
-        status: 403,
-        code: 'UNAUTHORIZED_CONSUMER',
-      };
+    const internalKey = typeof internalKeyRaw === 'string' ? internalKeyRaw.trim() : '';
+    const principalHeaderRaw = req.headers['x-service-principal'];
+    const principalHeader = typeof principalHeaderRaw === 'string' ? principalHeaderRaw.trim() : '';
+    const effectivePrincipal = serviceId || principalHeader;
+
+    const matchesSingleKey =
+      Boolean(internalKey) &&
+      Boolean(config.internalServiceKey) &&
+      constantTimeSecretEqual(internalKey, config.internalServiceKey);
+
+    if (matchesSingleKey) {
+      if (!effectivePrincipal) {
+        return {
+          allowed: false,
+          status: 403,
+          code: 'UNAUTHORIZED_CONSUMER',
+        };
+      }
+      return { allowed: true, servicePrincipal: effectivePrincipal };
     }
-    if (!serviceId) {
-      return {
-        allowed: false,
-        status: 403,
-        code: 'UNAUTHORIZED_CONSUMER',
-      };
+
+    if (internalKey && recoveryConfig) {
+      const matchedEntry = Object.entries(recoveryConfig.internalServiceKeys).find(([, expected]) =>
+        constantTimeSecretEqual(internalKey, expected)
+      );
+      if (matchedEntry) {
+        const [keyPrincipal] = matchedEntry;
+        if (config.requireMtls) {
+          if (!isAuthorizedMtlsPeer(req, [keyPrincipal])) {
+            return {
+              allowed: false,
+              status: 403,
+              code: 'UNAUTHORIZED_CONSUMER',
+            };
+          }
+          return { allowed: true, servicePrincipal: keyPrincipal };
+        }
+        if (effectivePrincipal && effectivePrincipal === keyPrincipal) {
+          return { allowed: true, servicePrincipal: keyPrincipal };
+        }
+      }
     }
-    return { allowed: true, servicePrincipal: serviceId };
+
+    return {
+      allowed: false,
+      status: 403,
+      code: 'UNAUTHORIZED_CONSUMER',
+    };
   }
 
   return { allowed: false, status: 403, code: 'FORBIDDEN' };
@@ -508,12 +591,12 @@ export async function readBoundedBody(req: IncomingMessage, maxBytes: number): P
 }
 
 export function extractClientIp(req: IncomingMessage, config: IdentityConfig): string {
-  const peerIp = normalizeSocketIp(req.socket.remoteAddress) || 'unknown';
+  const peerIp = normalizeCanonicalIpLiteral(req.socket.remoteAddress ?? '') ?? 'unknown';
   if (config.trustProxy && isPeerInTrustedCidr(req.socket.remoteAddress)) {
     const xRealIp = req.headers['x-real-ip'];
     if (typeof xRealIp === 'string') {
-      const candidate = normalizeSocketIp(xRealIp);
-      if (candidate && net.isIP(candidate) !== 0) {
+      const candidate = normalizeCanonicalIpLiteral(xRealIp);
+      if (candidate) {
         return candidate;
       }
     }
@@ -521,8 +604,8 @@ export function extractClientIp(req: IncomingMessage, config: IdentityConfig): s
     if (typeof xff === 'string' && xff.trim().length > 0) {
       const parts = xff
         .split(',')
-        .map((p) => normalizeSocketIp(p))
-        .filter((p) => p.length > 0 && net.isIP(p) !== 0);
+        .map((p) => normalizeCanonicalIpLiteral(p.trim()))
+        .filter((ip): ip is string => ip !== null);
       for (let i = parts.length - 1; i >= 0; i--) {
         if (!isPeerInTrustedCidr(parts[i])) {
           return parts[i]!;
@@ -534,6 +617,28 @@ export function extractClientIp(req: IncomingMessage, config: IdentityConfig): s
     }
   }
   return peerIp;
+}
+
+export function isAuthorizedMtlsPeer(
+  req: IncomingMessage,
+  allowedPrincipals?: readonly string[]
+): boolean {
+  const socket = req.socket as TLSSocket | undefined;
+  if (
+    !socket ||
+    typeof socket.authorized !== 'boolean' ||
+    !socket.authorized ||
+    typeof socket.getPeerCertificate !== 'function'
+  ) {
+    return false;
+  }
+  const cert = socket.getPeerCertificate();
+  const cn = typeof cert?.subject?.CN === 'string' ? cert.subject.CN.trim() : '';
+  if (!cn) return false;
+  if (allowedPrincipals && allowedPrincipals.length > 0) {
+    return allowedPrincipals.includes(cn);
+  }
+  return true;
 }
 
 const TRUSTED_FORWARDING_CIDRS = (() => {
@@ -595,17 +700,18 @@ export type RegistrationIpResolution =
   | { ok: true; clientIp: string }
   | { ok: false; status: 400 | 401; code: 'UNAUTHORIZED_INTERNAL_CALL' | 'MALFORMED_FORWARDED_IP'; message: string };
 
-export function resolveRegistrationClientIp(
+export function resolveForwardedClientIp(
   req: IncomingMessage,
   config: IdentityConfig,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  recoveryConfig?: IdentityRecoveryConfig
 ): RegistrationIpResolution {
   if (config.nodeEnv === 'test' && env.ENABLE_TEST_IP_OVERRIDE === 'true') {
     const rawTestIp = req.headers['x-test-client-ip'];
     if (typeof rawTestIp === 'string' && rawTestIp.trim().length > 0 && !rawTestIp.includes(',')) {
-      const candidate = rawTestIp.trim();
-      if (net.isIP(candidate) !== 0) {
-        return { ok: true, clientIp: candidate };
+      const canonicalTestIp = normalizeCanonicalIpLiteral(rawTestIp.trim());
+      if (canonicalTestIp) {
+        return { ok: true, clientIp: canonicalTestIp };
       }
     }
   }
@@ -614,14 +720,29 @@ export function resolveRegistrationClientIp(
   const rawInternalKey = req.headers['x-internal-service-key'];
   const hasForwardingAttempt = rawForwardedIp !== undefined || rawInternalKey !== undefined;
 
-  if (hasForwardingAttempt && isPeerInTrustedCidr(req.socket.remoteAddress)) {
-    const expectedSecret = config.internalServiceKey;
-    if (
-      !expectedSecret ||
-      typeof rawInternalKey !== 'string' ||
-      rawInternalKey.trim().length === 0 ||
-      !constantTimeSecretEqual(rawInternalKey, expectedSecret)
-    ) {
+  if (hasForwardingAttempt) {
+    if (!isPeerInTrustedCidr(req.socket.remoteAddress)) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'UNAUTHORIZED_INTERNAL_CALL',
+        message: 'Khóa dịch vụ nội bộ không hợp lệ hoặc ngoài dải mạng tin cậy.',
+      };
+    }
+
+    const acceptedKeys = [
+      config.internalServiceKey,
+      recoveryConfig?.internalServiceKeys['web-bff'],
+      recoveryConfig?.internalServiceKeys['mobile-gateway'],
+    ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+
+    const presentedKey = typeof rawInternalKey === 'string' ? rawInternalKey.trim() : '';
+    const keyMatches =
+      presentedKey.length > 0 &&
+      (!config.claimCheckServiceKey || !constantTimeSecretEqual(presentedKey, config.claimCheckServiceKey)) &&
+      acceptedKeys.some((expected) => constantTimeSecretEqual(presentedKey, expected));
+
+    if (!keyMatches) {
       return {
         ok: false,
         status: 401,
@@ -640,7 +761,8 @@ export function resolveRegistrationClientIp(
         };
       }
       const trimmedIp = rawForwardedIp.trim();
-      if (trimmedIp.length === 0 || net.isIP(trimmedIp) === 0) {
+      const canonicalIp = normalizeCanonicalIpLiteral(trimmedIp);
+      if (!trimmedIp || !canonicalIp) {
         return {
           ok: false,
           status: 400,
@@ -648,12 +770,14 @@ export function resolveRegistrationClientIp(
           message: 'Địa chỉ IP chuyển tiếp không đúng định dạng đơn trị IPv4 hoặc IPv6.',
         };
       }
-      return { ok: true, clientIp: trimmedIp };
+      return { ok: true, clientIp: canonicalIp };
     }
   }
 
   return { ok: true, clientIp: extractClientIp(req, config) };
 }
+
+export const resolveRegistrationClientIp = resolveForwardedClientIp;
 
 export function mapCsrfRejectionToStatus(reason: string | undefined): {
   status: number;

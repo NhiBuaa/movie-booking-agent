@@ -5,7 +5,7 @@ import {
   type AuthContext,
 } from '@platform/contracts';
 import { resolveIdentityBaseUrl } from './identity-client.ts';
-import { fetchIdentity } from './identity-transport.ts';
+import { resolveIdentityTransportFetch } from './identity-mtls-fetch.ts';
 
 export type CustomerAuthAction = 'mutate' | 'read_or_cancel';
 
@@ -175,21 +175,27 @@ export async function resolveServerAuthContext(
     };
   }
 
-  const fetchImpl = options.fetchImpl ?? fetchIdentity;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   let upstreamRes: Response;
   try {
+    const fetchImpl = resolveIdentityTransportFetch({ identityBaseUrl, fetchImpl: options.fetchImpl });
     const forwardHeaders = new Headers({ cookie: cookieHeader });
     const ua = request.headers.get('user-agent');
     if (ua) forwardHeaders.set('user-agent', ua);
+    const internalKey = (process.env.WEB_BFF_INTERNAL_SERVICE_KEY ?? process.env.INTERNAL_SERVICE_KEY)?.trim();
+    if (internalKey) {
+      forwardHeaders.set('x-internal-service-key', internalKey);
+      forwardHeaders.set('x-service-principal', 'web-bff');
+    }
 
     upstreamRes = await fetchImpl(`${identityBaseUrl}/api/auth/get-session`, {
       method: 'GET',
       headers: forwardHeaders,
       cache: 'no-store',
+      redirect: 'manual',
       signal: controller.signal,
     });
   } catch {

@@ -1,8 +1,22 @@
 export * from './types.ts';
 export * from './schemas.ts';
 export * from './registration.ts';
+export * from './password-recovery.ts';
 export * from './email-verification.ts';
 export * from './profile.ts';
+export {
+  OTP_CODE_REGEX,
+  UserSessionsRevokedEventSchema,
+  SessionSidRevokedEventSchema,
+  IdentityRevocationStreamEventSchema,
+  RevocationStreamHeartbeatEventSchema,
+  InternalRevocationWatermarkResponseSchema,
+  InternalRevocationBatchResponseSchema,
+  RevocationHistoryPrunedErrorSchema,
+  InternalRevocationAckRequestSchema,
+  InternalRevocationAckResponseSchema,
+  InternalRevocationAckErrorSchema,
+} from './profile.ts';
 export {
   InternalClaimCheckConsumeRequestSchema,
   InternalClaimCheckConsumeResponseSchema,

@@ -68,6 +68,8 @@ export function mapLoginErrorToVietnamese(error: unknown, options: { isMfaStep?:
         return 'Vui lòng nhập email hoặc số điện thoại hợp lệ và mật khẩu để đăng nhập.';
       case AuthErrorCode.FORBIDDEN:
         return 'Yêu cầu đăng nhập bị từ chối bởi chính sách bảo mật nguồn.';
+      case AuthErrorCode.ACCOUNT_ACTION_RESTRICTED:
+        return 'Tài khoản thuộc diện yêu cầu xác thực hai yếu tố (MFA), hiện chưa khả dụng trong phiên bản này.';
       case AuthErrorCode.PAYLOAD_TOO_LARGE:
         return 'Dữ liệu gửi lên vượt quá giới hạn cho phép.';
       default:

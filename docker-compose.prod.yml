@@ -61,7 +61,7 @@ services:
       IDENTITY_TEST_MODE: "false"
       IDENTITY_BIND_HOST: "0.0.0.0"
       IDENTITY_PORT: "4010"
-      IDENTITY_TRUST_PROXY: "true"
+      IDENTITY_TRUST_PROXY: "false"
       IDENTITY_BASE_URL: ${IDENTITY_BASE_URL:?Set https:// IDENTITY_BASE_URL in .env.prod}
       IDENTITY_DATABASE_URL: postgresql://${POSTGRES_USER:-cinema_identity}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.prod}@postgres:5432/${POSTGRES_DB:-cinema_identity}
       IDENTITY_REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env.prod}@redis:6379/0
@@ -74,6 +74,7 @@ services:
       CLAIM_CHECK_SERVICE_KEY: ${CLAIM_CHECK_SERVICE_KEY:?Set CLAIM_CHECK_SERVICE_KEY in .env.prod}
       IDENTITY_TLS_CERT_FILE: /run/cinora/identity-tls/chain.pem
       IDENTITY_TLS_KEY_FILE: /run/cinora/identity-tls/key.pem
+      IDENTITY_TLS_CA_FILE: /run/cinora/identity-tls/ca.pem
       IDENTITY_INTERNAL_CA_FILE: /run/cinora/identity-tls/ca.pem
       IDENTITY_AUDIT_COLLECTOR_URL: ${IDENTITY_AUDIT_COLLECTOR_URL:-}
       IDENTITY_TRUSTED_WEB_ORIGINS: ${IDENTITY_TRUSTED_WEB_ORIGINS:?Set https:// IDENTITY_TRUSTED_WEB_ORIGINS in .env.prod}
@@ -87,6 +88,18 @@ services:
       A04_MAX_MUTATION_BODY_BYTES: ${A04_MAX_MUTATION_BODY_BYTES:-327680}
       A03_MAX_LOGIN_BODY_BYTES: ${A03_MAX_LOGIN_BODY_BYTES:-16384}
       CLAIM_CHECK_RETENTION_AFTER_EXPIRY_MINUTES: ${CLAIM_CHECK_RETENTION_AFTER_EXPIRY_MINUTES:-60}
+      PASSWORD_RECOVERY_OTP_HMAC_KEYS: ${PASSWORD_RECOVERY_OTP_HMAC_KEYS:?Set PASSWORD_RECOVERY_OTP_HMAC_KEYS in .env.prod}
+      PASSWORD_RECOVERY_OTP_ACTIVE_KEY_ID: ${PASSWORD_RECOVERY_OTP_ACTIVE_KEY_ID:?Set PASSWORD_RECOVERY_OTP_ACTIVE_KEY_ID in .env.prod}
+      CLAIM_CHECK_ENCRYPTION_KEYS: ${CLAIM_CHECK_ENCRYPTION_KEYS:?Set CLAIM_CHECK_ENCRYPTION_KEYS in .env.prod}
+      CLAIM_CHECK_ACTIVE_KEY_VERSION: ${CLAIM_CHECK_ACTIVE_KEY_VERSION:?Set CLAIM_CHECK_ACTIVE_KEY_VERSION in .env.prod}
+      IDENTITY_EMAIL_HMAC_KEY: ${IDENTITY_EMAIL_HMAC_KEY:?Set IDENTITY_EMAIL_HMAC_KEY in .env.prod}
+      IDENTITY_GRANT_HMAC_KEY: ${IDENTITY_GRANT_HMAC_KEY:?Set IDENTITY_GRANT_HMAC_KEY in .env.prod}
+      EDGE_PROXY_HMAC_SECRET: ${EDGE_PROXY_HMAC_SECRET:?Set EDGE_PROXY_HMAC_SECRET in .env.prod}
+      INTERNAL_SERVICE_KEYS: ${INTERNAL_SERVICE_KEYS:?Set INTERNAL_SERVICE_KEYS in .env.prod}
+      INTERNAL_NETWORK_CIDRS: ${INTERNAL_NETWORK_CIDRS:-172.29.30.0/24}
+      IDENTITY_REQUIRE_MTLS: "true"
+      CORE_ASSERTION_SIGNING_SECRET: ${CORE_ASSERTION_SIGNING_SECRET:?Set CORE_ASSERTION_SIGNING_SECRET in .env.prod}
+      ARGON2_PARALLELISM: ${ARGON2_PARALLELISM:-4}
     volumes:
       - type: bind
         source: ${IDENTITY_TLS_CERT_FILE:?Set the Identity certificate chain host path in IDENTITY_TLS_CERT_FILE}
@@ -106,6 +119,12 @@ services:
         read_only: true
         bind:
           create_host_path: false
+    healthcheck:
+      test: ["CMD", "node", "-e", "const fs=require('node:fs'),https=require('node:https'); const ca=fs.readFileSync(process.env.IDENTITY_TLS_CA_FILE); const req=https.request({host:'127.0.0.1',servername:'identity.internal',port:4010,path:'/health',ca},(r)=>process.exit(r.statusCode===200?0:1)); req.on('error',()=>process.exit(1)); req.end();"]
+      interval: 10s
+      timeout: 3s
+      start_period: 15s
+      retries: 5
     networks:
       internal:
         aliases:
@@ -129,17 +148,32 @@ services:
       PORT: "3000"
       HOSTNAME: "0.0.0.0"
       NEXT_TELEMETRY_DISABLED: "1"
-      IDENTITY_SERVICE_URL: https://identity.internal:4010
-      IDENTITY_INTERNAL_CA_FILE: /run/cinora/identity-tls/ca.pem
-      TRUST_PROXY: "true"
-      VERIFICATION_INGRESS_KEY: ${VERIFICATION_INGRESS_KEY:?Set VERIFICATION_INGRESS_KEY in .env.prod}
+      IDENTITY_SERVICE_URL: ${IDENTITY_SERVICE_URL:-https://identity.internal:4010}
+      IDENTITY_INTERNAL_BASE_URL: ${IDENTITY_INTERNAL_BASE_URL:-https://identity.internal:4010}
+      IDENTITY_MTLS_REQUIRED: "true"
+      IDENTITY_MTLS_CERT_FILE: /run/cinora/identity-tls/web-bff.crt
+      IDENTITY_MTLS_KEY_FILE: /run/cinora/identity-tls/web-bff.key
+      IDENTITY_MTLS_CA_FILE: /run/cinora/identity-tls/ca.pem
       WEB_ALLOWED_ORIGINS: ${WEB_ALLOWED_ORIGINS:?Set https:// WEB_ALLOWED_ORIGINS in .env.prod}
       IDENTITY_TRUSTED_WEB_ORIGINS: ${IDENTITY_TRUSTED_WEB_ORIGINS:?Set https:// IDENTITY_TRUSTED_WEB_ORIGINS in .env.prod}
       INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:?Set INTERNAL_SERVICE_KEY in .env.prod}
+      CATALOG_SERVICE_URL: ${CATALOG_SERVICE_URL:-http://catalog-service:4021}
+      CINEMA_CORE_URL: ${CINEMA_CORE_URL:-http://cinema-core:4022}
+      COMMUNITY_SERVICE_URL: ${COMMUNITY_SERVICE_URL:-http://community-service:4023}
+      DISCOVERY_STRICT_OWNERS: ${DISCOVERY_STRICT_OWNERS:-true}
+      DISCOVERY_LEASE_SIGNING_SECRET: ${DISCOVERY_LEASE_SIGNING_SECRET:?Set DISCOVERY_LEASE_SIGNING_SECRET in .env.prod}
+      DIAGNOSTIC_EXPORT_TOKEN: ${DIAGNOSTIC_EXPORT_TOKEN:?Set DIAGNOSTIC_EXPORT_TOKEN in .env.prod}
+      DISCOVERY_DIAGNOSTIC_EXPORT_TOKEN: ${DIAGNOSTIC_EXPORT_TOKEN:?Set DIAGNOSTIC_EXPORT_TOKEN in .env.prod}
+      WEB_BFF_INTERNAL_SERVICE_KEY: ${WEB_BFF_INTERNAL_SERVICE_KEY:?Set WEB_BFF_INTERNAL_SERVICE_KEY in .env.prod}
+      EDGE_PROXY_HMAC_SECRET: ${EDGE_PROXY_HMAC_SECRET:?Set EDGE_PROXY_HMAC_SECRET in .env.prod}
+      EDGE_SIGNER_REQUIRED: "true"
       CINEMA_CORE_WEBHOOK_SECRET: ${CINEMA_CORE_WEBHOOK_SECRET:?Set CINEMA_CORE_WEBHOOK_SECRET in .env.prod}
       CINEMA_CORE_TICKET_SECRET: ${CINEMA_CORE_TICKET_SECRET:?Set CINEMA_CORE_TICKET_SECRET in .env.prod}
       A04_MAX_MUTATION_BODY_BYTES: ${A04_MAX_MUTATION_BODY_BYTES:-327680}
       A03_MAX_LOGIN_BODY_BYTES: ${A03_MAX_LOGIN_BODY_BYTES:-16384}
+      IDENTITY_INTERNAL_CA_FILE: /run/cinora/identity-tls/ca.pem
+      TRUST_PROXY: "true"
+      VERIFICATION_INGRESS_KEY: ${VERIFICATION_INGRESS_KEY:?Set VERIFICATION_INGRESS_KEY in .env.prod}
     volumes:
       - type: bind
         source: ${IDENTITY_INTERNAL_CA_FILE:?Set the CA bundle host path in IDENTITY_INTERNAL_CA_FILE}
@@ -147,10 +181,51 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      - type: bind
+        source: ${WEB_BFF_MTLS_CERT_FILE:?Set WEB_BFF_MTLS_CERT_FILE in .env.prod}
+        target: /run/cinora/identity-tls/web-bff.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${WEB_BFF_MTLS_KEY_FILE:?Set WEB_BFF_MTLS_KEY_FILE in .env.prod}
+        target: /run/cinora/identity-tls/web-bff.key
+        read_only: true
+        bind:
+          create_host_path: false
     networks:
+      - bff_edge
       - internal
     depends_on:
       identity-service:
+        condition: service_healthy
+      catalog-service:
+        condition: service_healthy
+      cinema-core:
+        condition: service_healthy
+      community-service:
+        condition: service_healthy
+
+  edge-signer:
+    build:
+      context: .
+      dockerfile: services/edge-signer/Dockerfile
+      target: prd
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      EDGE_SIGNER_PORT: "3010"
+      EDGE_SIGNER_BIND_HOST: "0.0.0.0"
+      EDGE_SIGNER_UPSTREAM_URL: http://customer-web:3000
+      EDGE_SIGNER_TRUST_CADDY_HEADER: "true"
+      EDGE_SIGNER_ALLOWED_PEER_CIDRS: ${EDGE_SIGNER_ALLOWED_PEER_CIDRS:-172.29.10.2/32}
+      EDGE_PROXY_HMAC_SECRET: ${EDGE_PROXY_HMAC_SECRET:?Set EDGE_PROXY_HMAC_SECRET in .env.prod}
+    networks:
+      edge_ingress:
+        ipv4_address: ${EDGE_SIGNER_INGRESS_IP:-172.29.10.3}
+      bff_edge:
+    depends_on:
+      customer-web:
         condition: service_healthy
 
   caddy:
@@ -158,6 +233,8 @@ services:
     restart: unless-stopped
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+      TRUSTED_EDGE_PROXY_CIDRS: ${TRUSTED_EDGE_PROXY_CIDRS:-127.0.0.1/32 ::1/128}
+      CADDY_UPSTREAM: edge-signer:3010
       VERIFICATION_INGRESS_KEY: ${VERIFICATION_INGRESS_KEY:?Set VERIFICATION_INGRESS_KEY in .env.prod}
     ports:
       - "${PRD_HTTP_PORT:-80}:80"
@@ -167,9 +244,12 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     networks:
-      - internal
+      edge_public:
+      edge_ingress:
+        ipv4_address: ${CADDY_INGRESS_IP:-172.29.10.2}
+      notification_webhook:
     depends_on:
-      customer-web:
+      edge-signer:
         condition: service_healthy
 
   notification-db:
@@ -309,6 +389,9 @@ services:
       PGDATABASE: ${NOTIFICATION_POSTGRES_DB:-notification}
       IDENTITY_INTERNAL_URL: https://identity.internal:4010
       IDENTITY_INTERNAL_CA_FILE: /run/cinora/identity-tls/ca.pem
+      NOTIFICATION_MTLS_CA_FILE: /run/cinora/identity-tls/ca.pem
+      NOTIFICATION_MTLS_CERT_FILE: /run/cinora/identity-tls/notification-service.crt
+      NOTIFICATION_MTLS_KEY_FILE: /run/cinora/identity-tls/notification-service.key
       CLAIM_CHECK_SERVICE_KEY: ${CLAIM_CHECK_SERVICE_KEY:?Set CLAIM_CHECK_SERVICE_KEY in .env.prod}
       KAFKA_BROKERS: kafka:9092
       RESEND_API_KEY: ${RESEND_API_KEY:?Set RESEND_API_KEY in .env.prod}
@@ -322,8 +405,22 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      - type: bind
+        source: ${NOTIFICATION_MTLS_CERT_FILE:?Set NOTIFICATION_MTLS_CERT_FILE in .env.prod}
+        target: /run/cinora/identity-tls/notification-service.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${NOTIFICATION_MTLS_KEY_FILE:?Set NOTIFICATION_MTLS_KEY_FILE in .env.prod}
+        target: /run/cinora/identity-tls/notification-service.key
+        read_only: true
+        bind:
+          create_host_path: false
     networks:
       - internal
+      - notification_webhook
+      - notification_egress
     depends_on:
       notification-db:
         condition: service_healthy
@@ -332,13 +429,367 @@ services:
       kafka:
         condition: service_healthy
 
+  d01-postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    command:
+      - "postgres"
+      - "-c"
+      - "wal_level=logical"
+      - "-c"
+      - "max_wal_senders=6"
+      - "-c"
+      - "max_replication_slots=6"
+    environment:
+      POSTGRES_USER: ${D01_POSTGRES_ADMIN_USER:-d01_admin}
+      POSTGRES_PASSWORD: ${D01_POSTGRES_ADMIN_PASSWORD:?Set D01_POSTGRES_ADMIN_PASSWORD in .env.prod}
+      POSTGRES_DB: postgres
+      CATALOG_DB_NAME: ${CATALOG_DB_NAME:-catalog}
+      CINEMA_CORE_DB_NAME: ${CINEMA_CORE_DB_NAME:-cinema_core}
+      COMMUNITY_DB_NAME: ${COMMUNITY_DB_NAME:-community}
+      CATALOG_DB_PASSWORD: ${CATALOG_DB_PASSWORD:?Set CATALOG_DB_PASSWORD in .env.prod}
+      CINEMA_CORE_DB_PASSWORD: ${CINEMA_CORE_DB_PASSWORD:?Set CINEMA_CORE_DB_PASSWORD in .env.prod}
+      COMMUNITY_DB_PASSWORD: ${COMMUNITY_DB_PASSWORD:?Set COMMUNITY_DB_PASSWORD in .env.prod}
+      DEBEZIUM_PG_PASSWORD: ${DEBEZIUM_PG_PASSWORD:?Set DEBEZIUM_PG_PASSWORD in .env.prod}
+    volumes:
+      - ./infra/d01/postgres/init-prod.sh:/docker-entrypoint-initdb.d/01-init-prod.sh:ro
+      - prd_d01_pg_data:/var/lib/postgresql/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${D01_POSTGRES_ADMIN_USER:-d01_admin} -d ${CATALOG_DB_NAME:-catalog}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  d01-fence-postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${D01_FENCE_ADMIN_USER:-fence_admin}
+      POSTGRES_PASSWORD: ${D01_FENCE_ADMIN_PASSWORD:?Set D01_FENCE_ADMIN_PASSWORD in .env.prod}
+      POSTGRES_DB: postgres
+      FENCE_DB_NAME: ${FENCE_DB_NAME:-discovery_fence}
+      FENCE_DB_PASSWORD: ${FENCE_DB_PASSWORD:?Set FENCE_DB_PASSWORD in .env.prod}
+    volumes:
+      - ./infra/d01/fence-postgres/init-prod.sh:/docker-entrypoint-initdb.d/01-init-fence-prod.sh:ro
+      - prd_d01_fence_data:/var/lib/postgresql/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${D01_FENCE_ADMIN_USER:-fence_admin} -d ${FENCE_DB_NAME:-discovery_fence}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  d01-redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$REDIS_PASSWORD\""]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env.prod}
+    volumes:
+      - prd_d01_redis_data:/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  typesense:
+    image: typesense/typesense:27.1
+    restart: unless-stopped
+    environment:
+      TYPESENSE_API_KEY: ${TYPESENSE_API_KEY:?Set TYPESENSE_API_KEY in .env.prod}
+      TYPESENSE_DATA_DIR: /data
+      TYPESENSE_ENABLE_CORS: "false"
+    volumes:
+      - prd_d01_typesense_data:/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c \"exec 3<>/dev/tcp/127.0.0.1/8108 && printf 'GET /health HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q 'true' <&3\""]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 10
+
+  d01-kafka:
+    image: apache/kafka:3.9.0
+    restart: unless-stopped
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: "broker,controller"
+      KAFKA_LISTENERS: "PLAINTEXT://:9092,CONTROLLER://:9093"
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://d01-kafka:9092"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT"
+      KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_INTER_BROKER_LISTENER_NAME: "PLAINTEXT"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@d01-kafka:9093"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+    volumes:
+      - prd_d01_kafka_data:/var/lib/kafka/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 15s
+      retries: 10
+
+  d01-kafka-init:
+    image: apache/kafka:3.9.0
+    depends_on:
+      d01-kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: d01-kafka:9092
+      KAFKA_TOPIC_PREFIX: ${D01_KAFKA_TOPIC_PREFIX:-prd}
+    volumes:
+      - ./infra/d01/kafka/create-topics.sh:/scripts/create-topics.sh:ro
+    entrypoint: ["/bin/sh", "/scripts/create-topics.sh"]
+    networks:
+      - internal
+    restart: "no"
+
+  d01-debezium:
+    image: quay.io/debezium/connect:3.0
+    restart: unless-stopped
+    depends_on:
+      d01-postgres:
+        condition: service_healthy
+      d01-kafka:
+        condition: service_healthy
+    environment:
+      BOOTSTRAP_SERVERS: d01-kafka:9092
+      GROUP_ID: ${D01_KAFKA_TOPIC_PREFIX:-prd}-debezium-connect
+      CONFIG_STORAGE_TOPIC: ${D01_KAFKA_TOPIC_PREFIX:-prd}.debezium.configs
+      OFFSET_STORAGE_TOPIC: ${D01_KAFKA_TOPIC_PREFIX:-prd}.debezium.offsets
+      STATUS_STORAGE_TOPIC: ${D01_KAFKA_TOPIC_PREFIX:-prd}.debezium.statuses
+      CONFIG_STORAGE_REPLICATION_FACTOR: "1"
+      OFFSET_STORAGE_REPLICATION_FACTOR: "1"
+      STATUS_STORAGE_REPLICATION_FACTOR: "1"
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8083/connectors || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 12
+
+  catalog-migrate:
+    build:
+      context: .
+      dockerfile: services/catalog-service/Dockerfile
+      target: prd
+    restart: "no"
+    environment:
+      NODE_ENV: production
+      CATALOG_DATABASE_URL: ${CATALOG_DATABASE_URL:?Set CATALOG_DATABASE_URL in .env.prod}
+      SEED_D01_FIXTURES: "false"
+    command: ["node", "dist/db/migrate.js"]
+    networks:
+      - internal
+    depends_on:
+      d01-postgres:
+        condition: service_healthy
+
+  d01-debezium-init:
+    image: node:24.19.0-slim
+    restart: "no"
+    depends_on:
+      d01-debezium:
+        condition: service_healthy
+      d01-kafka-init:
+        condition: service_completed_successfully
+      catalog-migrate:
+        condition: service_completed_successfully
+    environment:
+      DEBEZIUM_CONNECT_URL: http://d01-debezium:8083
+      KAFKA_TOPIC_PREFIX: ${D01_KAFKA_TOPIC_PREFIX:-prd}
+      CATALOG_PG_HOST: d01-postgres
+      CATALOG_PG_PORT: "5432"
+      CATALOG_PG_DB: ${CATALOG_DB_NAME:-catalog}
+      DEBEZIUM_PG_USER: debezium_cdc
+      DEBEZIUM_PG_PASSWORD: ${DEBEZIUM_PG_PASSWORD:?Set DEBEZIUM_PG_PASSWORD in .env.prod}
+    volumes:
+      - ./infra/d01/debezium/register-connector.sh:/scripts/register-connector.sh:ro
+    entrypoint: ["/bin/sh", "/scripts/register-connector.sh"]
+    networks:
+      - internal
+
+  catalog-service:
+    build:
+      context: .
+      dockerfile: services/catalog-service/Dockerfile
+      target: prd
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "4021"
+      HOST: "0.0.0.0"
+      CATALOG_DATABASE_URL: ${CATALOG_DATABASE_URL:?Set CATALOG_DATABASE_URL in .env.prod}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:?Set INTERNAL_SERVICE_KEY in .env.prod}
+    networks:
+      - internal
+    depends_on:
+      d01-postgres:
+        condition: service_healthy
+      catalog-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4021/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+
+  cinema-core-migrate:
+    build:
+      context: .
+      dockerfile: services/cinema-core/Dockerfile
+      target: prd
+    restart: "no"
+    environment:
+      NODE_ENV: production
+      CINEMA_CORE_DATABASE_URL: ${CINEMA_CORE_DATABASE_URL:?Set CINEMA_CORE_DATABASE_URL in .env.prod}
+      RECOVERY_FENCE_DATABASE_URL: ${RECOVERY_FENCE_DATABASE_URL:?Set RECOVERY_FENCE_DATABASE_URL in .env.prod}
+      SEED_D01_FIXTURES: "false"
+    command: ["node", "dist/db/migrate.js"]
+    networks:
+      - internal
+    depends_on:
+      d01-postgres:
+        condition: service_healthy
+      d01-fence-postgres:
+        condition: service_healthy
+
+  cinema-core:
+    build:
+      context: .
+      dockerfile: services/cinema-core/Dockerfile
+      target: prd
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "4022"
+      HOST: "0.0.0.0"
+      CINEMA_CORE_DATABASE_URL: ${CINEMA_CORE_DATABASE_URL:?Set CINEMA_CORE_DATABASE_URL in .env.prod}
+      RECOVERY_FENCE_DATABASE_URL: ${RECOVERY_FENCE_DATABASE_URL:?Set RECOVERY_FENCE_DATABASE_URL in .env.prod}
+      DISCOVERY_REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env.prod}@d01-redis:6379/0
+      DISCOVERY_REDIS_GUEST_PREFIX: ${D01_REDIS_GUEST_PREFIX:-prd:guest:}
+      DISCOVERY_REDIS_QUEUE_PREFIX: ${D01_REDIS_QUEUE_PREFIX:-prd:queue:}
+      TYPESENSE_URL: ${TYPESENSE_URL:-http://typesense:8108}
+      TYPESENSE_API_KEY: ${TYPESENSE_API_KEY:?Set TYPESENSE_API_KEY in .env.prod}
+      TYPESENSE_COLLECTION_PREFIX: ${D01_TYPESENSE_COLLECTION_PREFIX:-prd}
+      KAFKA_BROKERS: ${KAFKA_BROKERS:-d01-kafka:9092}
+      KAFKA_TOPIC_PREFIX: ${D01_KAFKA_TOPIC_PREFIX:-prd}
+      CATALOG_SERVICE_URL: ${CATALOG_SERVICE_URL:-http://catalog-service:4021}
+      COMMUNITY_SERVICE_URL: ${COMMUNITY_SERVICE_URL:-http://community-service:4023}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:?Set INTERNAL_SERVICE_KEY in .env.prod}
+      DISCOVERY_DIAGNOSTIC_EXPORT_TOKEN: ${DIAGNOSTIC_EXPORT_TOKEN:?Set DIAGNOSTIC_EXPORT_TOKEN in .env.prod}
+      SEMANTIC_PROVIDER_MODE: ${SEMANTIC_PROVIDER_MODE:-disabled}
+    networks:
+      - internal
+    depends_on:
+      d01-postgres:
+        condition: service_healthy
+      d01-fence-postgres:
+        condition: service_healthy
+      d01-redis:
+        condition: service_healthy
+      typesense:
+        condition: service_healthy
+      cinema-core-migrate:
+        condition: service_completed_successfully
+      catalog-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4022/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      start_period: 15s
+      retries: 5
+
+  community-migrate:
+    build:
+      context: .
+      dockerfile: services/community-service/Dockerfile
+      target: prd
+    restart: "no"
+    environment:
+      NODE_ENV: production
+      COMMUNITY_DATABASE_URL: ${COMMUNITY_DATABASE_URL:?Set COMMUNITY_DATABASE_URL in .env.prod}
+      SEED_D01_FIXTURES: "false"
+    command: ["node", "dist/db/migrate.js"]
+    networks:
+      - internal
+    depends_on:
+      d01-postgres:
+        condition: service_healthy
+
+  community-service:
+    build:
+      context: .
+      dockerfile: services/community-service/Dockerfile
+      target: prd
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "4023"
+      HOST: "0.0.0.0"
+      COMMUNITY_DATABASE_URL: ${COMMUNITY_DATABASE_URL:?Set COMMUNITY_DATABASE_URL in .env.prod}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:?Set INTERNAL_SERVICE_KEY in .env.prod}
+    networks:
+      - internal
+    depends_on:
+      d01-postgres:
+        condition: service_healthy
+      community-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4023/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+
 networks:
+  edge_public:
+    driver: bridge
+  edge_ingress:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: ${EDGE_INGRESS_SUBNET:-172.29.10.0/29}
+  bff_edge:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: ${BFF_EDGE_SUBNET:-172.29.20.0/29}
   internal:
     driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: ${INTERNAL_BACKEND_SUBNET:-172.29.30.0/24}
   cdc-database:
     internal: true
   cdc-broker:
     internal: true
+  notification_webhook:
+    internal: true
+  notification_egress:
+    driver: bridge
 
 volumes:
   prd_pg_data:
@@ -347,3 +798,8 @@ volumes:
   prd_kafka_data:
   caddy_data:
   caddy_config:
+  prd_d01_pg_data:
+  prd_d01_fence_data:
+  prd_d01_redis_data:
+  prd_d01_typesense_data:
+  prd_d01_kafka_data:

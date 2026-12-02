@@ -74,6 +74,18 @@ describe('A-02 Notification delivery unit tests (Resend SDK local wire, Svix web
     expect(() => loadNotificationConfig({ ...env, PGPASSWORD: '' })).toThrow('PGPASSWORD');
   });
 
+  it('keeps the password recovery dev mailbox separate from verification delivery', () => {
+    const config = loadNotificationConfig({
+      NODE_ENV: 'development',
+      NOTIFICATION_DATABASE_URL: 'postgres://user:pass@localhost:5432/notification_test',
+      CLAIM_CHECK_SERVICE_KEY: 'test-claim-check-service-key-min-32-chars!',
+      DEV_MAILBOX_URL: 'http://dev-mailbox:4025',
+    });
+    expect(config.resendBaseUrl).toBeUndefined();
+    expect(config.resendApiKey).toBe('');
+    expect(config.resendFromEmail).toBe('');
+  });
+
   it('sends the alert to the configured path, trailing slash and query', async () => {
     const target = '/alerts/incoming/?channel=ops&label=email%2Fverification';
     let received: string | undefined;
@@ -108,6 +120,8 @@ describe('A-02 Notification delivery unit tests (Resend SDK local wire, Svix web
       NODE_ENV: 'production',
       IDENTITY_INTERNAL_URL: 'https://identity.internal:4010',
       IDENTITY_INTERNAL_CA_PEM: 'fixture',
+      NOTIFICATION_MTLS_CERT_PEM: 'fixture',
+      NOTIFICATION_MTLS_KEY_PEM: 'fixture',
     })).toThrow(/NOTIFICATION_ALERT_WEBHOOK_URL must use https/);
   });
 
@@ -381,9 +395,16 @@ describe('A-02 Notification delivery unit tests (Resend SDK local wire, Svix web
     ).toThrow(/IDENTITY_INTERNAL_CA_FILE/);
 
     const { cert: certPem, key: keyPem } = createTestIdentityCertificate();
+    const clientTlsFixture = createTestIdentityCertificate({ dnsNames: ['notification-service'] });
 
     let sendRedirect = false;
-    const tlsClaimSrv = httpsMod.createServer({ cert: certPem, key: keyPem }, (req, res) => {
+    const tlsClaimSrv = httpsMod.createServer({
+      cert: certPem,
+      key: keyPem,
+      ca: clientTlsFixture.cert,
+      requestCert: true,
+      rejectUnauthorized: true,
+    }, (req, res) => {
       if (sendRedirect) {
         res.statusCode = 302;
         res.setHeader('Location', 'https://127.0.0.1:9/steal');
@@ -405,11 +426,21 @@ describe('A-02 Notification delivery unit tests (Resend SDK local wire, Svix web
       IDENTITY_INTERNAL_URL: `https://127.0.0.1:${tlsPort}`,
       CLAIM_CHECK_SERVICE_KEY: 'test-claim-check-service-key-32-chars!',
       IDENTITY_INTERNAL_CA_PEM: certPem,
+      NOTIFICATION_MTLS_CERT_PEM: clientTlsFixture.cert,
+      NOTIFICATION_MTLS_KEY_PEM: clientTlsFixture.key,
     });
+    expect(() => loadNotificationConfig({
+      NODE_ENV: 'production',
+      NOTIFICATION_DATABASE_URL: tlsConfig.databaseUrl,
+      IDENTITY_INTERNAL_URL: tlsConfig.identityInternalUrl,
+      CLAIM_CHECK_SERVICE_KEY: tlsConfig.claimCheckServiceKey,
+      IDENTITY_INTERNAL_CA_PEM: certPem,
+    })).toThrow(/NOTIFICATION_MTLS_CERT/);
     const tlsClient = createClaimCheckClient({
       identityInternalUrl: tlsConfig.identityInternalUrl,
       claimCheckServiceKey: tlsConfig.claimCheckServiceKey,
       caPem: tlsConfig.identityInternalCaPem,
+      clientTls: tlsConfig.identityInternalClientTls,
     });
     const okRes = await tlsClient.consume({ claimId: '01945000-0000-7000-8000-000000000501', attemptNumber: 1 });
     expect(okRes).toMatchObject({ status: 'READY', toEmail: 'tls@example.com', otp: '112233' });

@@ -1,7 +1,7 @@
 /**
  * A-04 Customer Profile, Password Change & 2-Step Email Change Contract Definitions (v0.3.6 — R1, R2a/R2b, R4a/R4b, R5 Fixed; R3/R6 Kept)
  *
- * Path: packages/contracts/src/auth/profile.ts (synced from docs/05-specs/010-customer-profile-password/contracts/profile-password.contract.ts)
+ * Path: packages/contracts/src/auth/profile.ts (synced from docs/05-specs/012-customer-profile-password/contracts/profile-password.contract.ts)
  *
  * Ràng buộc tuân thủ Constitution v2.0.1 Nguyên tắc III & ADR-0014:
  * - Toàn bộ Wire Schemas thuần túy cấu trúc bằng Zod 4 (`z.strictObject`), tương thích 100%

@@ -11,7 +11,7 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "next typegen && tsc --noEmit",
-    "test:node": "node --test tests/agent-chat.test.ts tests/auth-flow.test.ts tests/bff-route-handlers.test.ts tests/booking-seats.test.ts tests/cinemas-and-tickets.test.ts tests/discovery.test.ts tests/global-layout.test.ts tests/media-trailers-gallery.test.ts tests/movie-details.test.ts tests/payment.test.ts tests/profile-preferences.test.ts tests/profile-security-and-routes.test.ts tests/search.test.ts",
+    "test:node": "node --test tests/agent-chat.test.ts tests/auth-flow.test.ts tests/bff-route-handlers.test.ts tests/booking-seats.test.ts tests/cinemas-and-tickets.test.ts tests/discovery.test.ts tests/discovery-client.test.ts tests/discovery-personalization-routes.test.ts tests/discovery-public-routes.test.ts tests/discovery-reviews-route.test.ts tests/discovery-search-route.test.ts tests/global-layout.test.ts tests/media-trailers-gallery.test.ts tests/movie-details.test.ts tests/payment.test.ts tests/profile-preferences.test.ts tests/profile-security-and-routes.test.ts tests/search.test.ts",
     "test:vitest": "vitest run",
     "test:e2e": "playwright test",
     "test": "npm run test:node && npm run test:vitest"

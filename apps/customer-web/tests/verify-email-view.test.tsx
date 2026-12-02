@@ -12,6 +12,8 @@ import {
   VERIFICATION_USER_MISMATCH_MESSAGE,
   type AuthSnapshot,
   type CustomerProfileView,
+  type DiscoveryCinemaDetailDto,
+  type PublicShowtimeSnippet,
   type SeatMapDto,
   type SeatStateDto,
 } from '@platform/contracts';
@@ -30,6 +32,9 @@ vi.mock('next/navigation', () => ({
   usePathname: () => '/auth/verify-email',
   notFound: () => { throw new Error('Route not found'); },
 }));
+
+const { requestHeaders } = vi.hoisted(() => ({ requestHeaders: vi.fn() }));
+vi.mock('next/headers', () => ({ headers: requestHeaders }));
 
 function buildAuthContextValue(overrides: Partial<AuthSessionState> = {}): AuthSessionState {
   return {
@@ -104,14 +109,40 @@ const TEST_SEAT: SeatStateDto = {
   id: 'C4', row: 'C', col: 4, label: 'C4', type: 'vip', status: 'available', price: 178000,
 };
 
+const CINEMA: DiscoveryCinemaDetailDto = {
+  cinemaId: 'cgv-vincom-dong-khoi',
+  slug: 'cgv-vincom-dong-khoi',
+  name: 'CGV Đồng Khởi',
+  city: 'TP.HCM',
+  address: '72 Lê Thánh Tôn',
+  timezone: 'Asia/Ho_Chi_Minh',
+  amenities: [],
+  formats: ['2D'],
+  showtimes: [],
+};
+
+const MOVIE = {
+  movieId: 'thanh-pho-khong-ngu',
+  slug: 'thanh-pho-khong-ngu',
+  title: 'Thành phố không ngủ',
+  ageRating: 'T13',
+  catalogVersion: 1,
+  releaseStatus: 'NOW_SHOWING',
+  genres: [],
+  durationMinutes: 110,
+  formats: ['2D'],
+} as const;
+
 describe('A-02 Customer Web Views (VerifyEmailView, ProfileView A-02, SeatSelectionView Gate)', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    requestHeaders.mockReset().mockResolvedValue(new Headers());
   });
 
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
   it('pastes 6-digit OTP preserving leading zeros, handles unauthenticated verify -> login link (0 session mutations)', async () => {
@@ -608,7 +639,12 @@ function makeUnverifiedProfile(snapshot: AuthSnapshot): CustomerProfileView {
       .mockResolvedValueOnce(makeUnverifiedProfile(previous))
       .mockResolvedValueOnce(makeUnverifiedProfile(next));
     const response = Promise.withResolvers<Response>();
-    const fetchMock = vi.fn<typeof fetch>(() => response.promise);
+    const sendVerification = vi.fn<typeof fetch>(() => response.promise);
+    const fetchMock = vi.fn<typeof fetch>((input, init) =>
+      String(input).endsWith('/api/auth/verification/send')
+        ? sendVerification(input, init)
+        : Promise.resolve(Response.json({ success: false }, { status: 503 }))
+    );
     vi.stubGlobal('fetch', fetchMock);
     const draw = (snapshot: AuthSnapshot) => (
       <AuthSessionContext.Provider value={buildAuthContextValue({ status: 'authenticated', snapshot })}>
@@ -625,7 +661,8 @@ function makeUnverifiedProfile(snapshot: AuthSnapshot): CustomerProfileView {
     await waitFor(() => {
       expect(screen.getByTestId('profile-send-verification-btn')).toBeEnabled();
     });
-    expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    expect(sendVerification).toHaveBeenCalledOnce();
+    expect(sendVerification.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
     await act(async () => {
       response.resolve(Response.json({
         sent: true,
@@ -870,30 +907,114 @@ function makeUnverifiedProfile(snapshot: AuthSnapshot): CustomerProfileView {
     expect(window.sessionStorage.getItem('cinora_seat_draft:khac:st-canonical')).toBeNull();
   });
 
-  it('follows a cinema date and movie into the same live seat map even when a URL time is supplied', async () => {
+  it('keeps the cinema, movie and offer when checking a showtime on the selected date', async () => {
+    vi.stubEnv('CINEMA_CORE_URL', 'http://cinema-core.test');
+    vi.stubEnv('CATALOG_SERVICE_URL', 'http://catalog.test');
+    vi.stubEnv('IDENTITY_SERVICE_URL', 'http://identity.test');
+    vi.stubEnv('IDENTITY_MTLS_REQUIRED', 'false');
+    requestHeaders.mockResolvedValue(new Headers({ cookie: 'auth_session=test' }));
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+    const showtime: PublicShowtimeSnippet = {
+      showtimeId: 'cgv-dong-khoi-slot-tp-05-1',
+      movieId: MOVIE.movieId,
+      cinemaId: CINEMA.cinemaId,
+      cinemaName: CINEMA.name,
+      startTime: '2026-11-05T12:30:00.000Z',
+      localDate: '2026-11-05',
+      localTime: '19:30',
+      format: '2D',
+      salesState: 'OPEN',
+      availabilityState: 'AVAILABLE',
+      basePriceVnd: 135000,
+      priceConfirmed: true,
+      availableSeatsCount: 32,
+      offerRevision: 7,
+    };
+    const cinema = {
+      ...CINEMA,
+      showtimes: [
+        {
+          ...showtime,
+          showtimeId: 'cgv-dong-khoi-slot-tp-04-1',
+          startTime: '2026-11-04T03:00:00.000Z',
+          localDate: '2026-11-04',
+          localTime: '10:00',
+        },
+        showtime,
+      ],
+      movies: [MOVIE],
+    };
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      switch (String(input)) {
+        case 'http://identity.test/api/auth/get-session':
+          return Response.json(makeUnverifiedSnapshot());
+        case 'http://cinema-core.test/internal/public/cinemas':
+          return Response.json({ cinemas: [CINEMA] });
+        case `http://cinema-core.test/internal/public/cinemas/${CINEMA.slug}`:
+          return Response.json({ cinema });
+        case 'http://cinema-core.test/internal/public/selection/check':
+          return Response.json({
+            eligibleForBooking: true,
+            status: 'VERIFIED_READY',
+            handoffBoundary: 'BEFORE_SEAT_HOLD',
+            movie: MOVIE,
+            cinema: CINEMA,
+            showtime: { ...showtime, currency: 'VND' },
+            nextStep: { b01SeatMapAvailable: false },
+          });
+        default:
+          return Response.json({ success: false }, { status: 503 });
+      }
+    });
+    vi.stubGlobal('fetch', fetchMock);
     const { unmount } = render(await CinemaDetailPage({
-      params: Promise.resolve({ cinemaId: 'cgv-vincom-dong-khoi' }),
+      params: Promise.resolve({ cinemaId: CINEMA.slug }),
     }));
-    const movieTitle = 'Thành phố không ngủ';
-    const movie = () => screen.getByRole('heading', { name: movieTitle }).closest('article')!;
+    const movie = () => screen.getByRole('heading', { name: MOVIE.title }).closest('article')!;
     expect(movie().querySelector('a[title="Đặt vé suất 19:30"]')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /05\/11/ }));
+    expect(screen.getByRole('button', { name: /05\/11/ })).toHaveAttribute('aria-pressed', 'true');
     const href = movie().querySelector('a[title="Đặt vé suất 19:30"]')?.getAttribute('href');
-    expect(href).toBe('/showtimes/cgv-dong-khoi-slot-tp-05-1/seats');
+    expect(href).toBe(`/showtimes/${showtime.showtimeId}/seats?movieId=${MOVIE.movieId}&cinemaId=${CINEMA.cinemaId}&expectedPrice=135000&offerRevision=7`);
     unmount();
 
     const route = new URL(href!, 'http://localhost');
-    const showtimeId = route.pathname.split('/')[2];
+    render(await ShowtimeSeatsPage({
+      params: Promise.resolve({ showtimeId: route.pathname.split('/')[2] }),
+      searchParams: Promise.resolve({ ...Object.fromEntries(route.searchParams), time: '00:01' }),
+    }));
+    const check = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/selection/check'));
+    expect(JSON.parse(String(check?.[1]?.body))).toEqual({
+      movieId: MOVIE.movieId,
+      cinemaId: CINEMA.cinemaId,
+      showtimeId: showtime.showtimeId,
+      expectedBasePriceVnd: 135000,
+      seenOfferRevision: 7,
+    });
+    expect(screen.getByTestId('d01-selection-verified-boundary')).toHaveTextContent(MOVIE.title);
+    expect(screen.getByText(/2026-11-05 lúc 19:30/)).toBeVisible();
+    expect(screen.queryByText(/00:01/)).toBeNull();
+    const verification = new URL(screen.getByRole('link', { name: 'Xác minh email' }).getAttribute('href')!, route);
+    expect(verification.pathname).toBe('/auth/verify-email');
+    expect(verification.searchParams.get('returnTo')).toBe(
+      `${route.pathname}?movieId=${MOVIE.movieId}&cinemaId=${CINEMA.cinemaId}`
+    );
+  });
+
+  it('keeps the legacy showtime and movie alias on the canonical seat map even when a URL time is supplied', async () => {
+    vi.stubEnv('DISCOVERY_STRICT_OWNERS', 'false');
+    vi.stubEnv('CINEMA_CORE_URL', '');
+    vi.stubEnv('CATALOG_SERVICE_URL', '');
+    const showtimeId = 'cgv-dong-khoi-slot-tp-05-1';
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) =>
-      getLiveSeatMap(new Request(new URL(String(input), route)))
+      getLiveSeatMap(new Request(new URL(String(input), 'http://localhost')))
     ));
     const draw = (time?: string) => ShowtimeSeatsPage({
       params: Promise.resolve({ showtimeId }),
       searchParams: Promise.resolve({ time }),
     });
     const { rerender } = render(await draw('00:01'));
-    expect(await screen.findByRole('heading', { name: movieTitle })).toBeVisible();
+    expect(await screen.findByRole('heading', { name: MOVIE.title })).toBeVisible();
     expect(screen.getByText(/Suất cgv-dong-khoi-slot-tp-05-1/)).toHaveTextContent(
       'CGV Đồng Khởi · Rạp 4 · 19:30'
     );
@@ -912,11 +1033,23 @@ function makeUnverifiedProfile(snapshot: AuthSnapshot): CustomerProfileView {
 
   it('shows an empty schedule for a known cinema with no published showtimes', async () => {
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+    vi.stubEnv('CINEMA_CORE_URL', 'http://cinema-core.test');
+    const cinema = { ...CINEMA, cinemaId: 'bhd-star-bitexco', slug: 'bhd-star-bitexco', name: 'BHD Star Cineplex Bitexco' };
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => {
+      if (String(input) === `http://cinema-core.test/internal/public/cinemas/${cinema.slug}`) {
+        return Response.json({ cinema });
+      }
+      if (String(input) === 'http://cinema-core.test/internal/public/cinemas') {
+        return Response.json({ cinemas: [cinema] });
+      }
+      return Response.json({ success: false }, { status: 503 });
+    }));
     render(await CinemaDetailPage({
       params: Promise.resolve({ cinemaId: 'bhd-star-bitexco' }),
     }));
     expect(screen.getByRole('heading', { name: 'BHD Star Cineplex Bitexco' })).toBeVisible();
-    expect(screen.getByText('Rạp chưa có lịch chiếu công bố.')).toBeVisible();
+    expect(screen.getByText('Không có lịch chiếu đã xác nhận cho ngày này.')).toBeVisible();
+    expect(screen.queryByTestId('discovery-degraded-banner')).toBeNull();
     expect(screen.queryByRole('link', { name: /10:00|19:30/ })).toBeNull();
   });
 });

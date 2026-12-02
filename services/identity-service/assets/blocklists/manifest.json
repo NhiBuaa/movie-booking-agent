@@ -16,5 +16,23 @@
   "envOverrides": {
     "path": "IDENTITY_COMMON_PASSWORDS_PATH",
     "sha256": "IDENTITY_COMMON_PASSWORDS_SHA256"
-  }
+  },
+  "version": "2026-11-30",
+  "sourceCommit": "1a7bb9127eca9e6ff2fc0301c597fe6e16a0cb56",
+  "sourceRepo": "https://github.com/danielmiessler/SecLists",
+  "normalization": "NFC_TRIM_OR_LOWERCASE",
+  "files": [
+    {
+      "filename": "100k-most-used-passwords-NCSC.txt",
+      "description": "UK NCSC 100k most used passwords via SecLists Passwords/Common-Credentials",
+      "sha256": "c2e5696882c603b76bb67a47ee970897e5a76fc4c3f5547abe3d0ca340c576e0",
+      "lineCount": 99840
+    },
+    {
+      "filename": "vietnamese-common-passwords.txt",
+      "description": "Curated Vietnamese and Cinora-domain common weak password blocklist (lowercased + NFC)",
+      "sha256": "29e8f6d7f2d9055e14ee0b0eedb4434e9f50a4786a9c5878206133a6637c0656",
+      "lineCount": 100
+    }
+  ]
 }

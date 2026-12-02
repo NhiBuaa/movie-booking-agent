@@ -524,11 +524,20 @@ describe('T027 & T028: Email Change Endpoints & Notification Claim Check v2 Live
       const oldResetVerif = generateUUIDv7(fakeNow.getTime());
       const oldResetGrantId = generateUUIDv7(fakeNow.getTime());
       await env.pool.query(
-        `INSERT INTO "verifications" ("id", "identifier", "value", "user_id", "purpose", "target_email", "target_email_version", "status", "issued_at", "issued_credential_version", "expires_at", "created_at", "updated_at")
+        `INSERT INTO "verifications" ("id", "identifier", "value", "user_id", "purpose", "target_email", "target_email_version", "otp_hmac_key_id", "otp_hmac", "attempt_count", "max_attempts", "status", "issued_at", "issued_credential_version", "expires_at", "created_at", "updated_at")
          VALUES
-           ($1, $2, 'CLAIM_CHECK', $5, 'EMAIL_VERIFICATION', 'vflow@example.com', 1, 'PENDING', $7::timestamptz, 1, $6::timestamptz, $7::timestamptz, $7::timestamptz),
-           ($3, $4, 'reset-v1', $5, 'PASSWORD_RESET', 'vflow@example.com', 1, 'PENDING', $7::timestamptz, 1, $6::timestamptz, $7::timestamptz, $7::timestamptz)`,
-        [oldVerifA02, `a02:${oldVerifA02}`, oldResetVerif, `a05:${oldResetVerif}`, userId, new Date(fakeNow.getTime() + 900_000), fakeNow]
+           ($1, $2, 'CLAIM_CHECK', $5, 'EMAIL_VERIFICATION', 'vflow@example.com', 1, NULL, NULL, 0, 5, 'PENDING', $7::timestamptz, 1, $6::timestamptz, $7::timestamptz, $7::timestamptz),
+           ($3, $4, 'reset-v1', $5, 'PASSWORD_RESET', 'vflow@example.com', 1, 'otp-k1', $8, 0, 5, 'PENDING', $7::timestamptz, 1, $6::timestamptz, $7::timestamptz, $7::timestamptz)`,
+        [
+          oldVerifA02,
+          `a02:${oldVerifA02}`,
+          oldResetVerif,
+          `a05:${oldResetVerif}`,
+          userId,
+          new Date(fakeNow.getTime() + 900_000),
+          fakeNow,
+          'b'.repeat(64),
+        ]
       );
       await env.pool.query(
         `INSERT INTO "password_recovery_reset_grants" (

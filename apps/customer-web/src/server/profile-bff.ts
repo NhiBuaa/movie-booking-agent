@@ -22,7 +22,11 @@ import {
 } from '@platform/contracts';
 import type { z } from 'zod';
 import { loadCustomerWebEnvConfig } from '../config/env.ts';
-import { fetchIdentity } from './identity-transport.ts';
+import {
+  resolveIdentityTransportFetch,
+  type IdentityClientTlsCredentials,
+} from './identity-mtls-fetch.ts';
+import { resolveAuthBffClientForwarding } from './recovery-bff-guard.ts';
 import {
   buildBffSecurityHeaders,
   checkWebCsrf,
@@ -99,6 +103,8 @@ const PROFILE_ENDPOINT_SPECS: Readonly<Record<ProfileBffEndpointKey, EndpointSpe
 export interface ProfileBffOptions {
   identityBaseUrl?: string;
   trustedWebOrigins?: string[];
+  internalServiceKey?: string;
+  tls?: IdentityClientTlsCredentials;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
 }
@@ -208,8 +214,6 @@ function mapUpstreamProfileError(status: number, rawPayload: unknown, retryAfter
 }
 
 export function createProfileBffHandler(options: ProfileBffOptions = {}) {
-  const fetchImpl = options.fetchImpl ?? fetchIdentity;
-
   return async function handleProfileBff(request: Request, endpointKey: ProfileBffEndpointKey): Promise<Response> {
     const spec = PROFILE_ENDPOINT_SPECS[endpointKey];
     if (request.method.toUpperCase() !== spec.method) {
@@ -219,6 +223,18 @@ export function createProfileBffHandler(options: ProfileBffOptions = {}) {
     const reqUrl = new URL(request.url);
     if (Array.from(reqUrl.searchParams.keys()).length > 0) {
       return profileErrorResponse(ProfileErrorCode.BAD_REQUEST, 'Query parameters are not permitted.', 400);
+    }
+
+    const forwarding = resolveAuthBffClientForwarding(request, {
+      internalServiceKey: options.internalServiceKey,
+      identityBaseUrl: options.identityBaseUrl,
+    });
+    if (!forwarding.ok) {
+      return profileErrorResponse(
+        ProfileErrorCode.SERVICE_UNAVAILABLE,
+        'Dịch vụ xác thực biên hoặc định danh hiện chưa khả dụng.',
+        503
+      );
     }
 
     const envCfg = loadCustomerWebEnvConfig(process.env, {
@@ -297,13 +313,38 @@ export function createProfileBffHandler(options: ProfileBffOptions = {}) {
     if (userAgent) {
       forwardHeaders.set('user-agent', userAgent);
     }
-    const xff = request.headers.get('x-forwarded-for');
-    if (xff) {
-      forwardHeaders.set('x-forwarded-for', xff);
+    if (forwarding.internalServiceKey && forwarding.internalServiceKey.length > 0) {
+      forwardHeaders.set('x-internal-service-key', forwarding.internalServiceKey);
+      forwardHeaders.set('x-service-principal', 'web-bff');
+      if (forwarding.clientIp) {
+        forwardHeaders.set('x-original-client-ip', forwarding.clientIp);
+      }
+    } else if (forwarding.mode === 'direct_non_edge' && forwarding.clientIp) {
+      forwardHeaders.set('x-forwarded-for', forwarding.clientIp);
+    } else {
+      const xff = request.headers.get('x-forwarded-for');
+      if (xff) {
+        forwardHeaders.set('x-forwarded-for', xff);
+      }
     }
     if (spec.method === 'POST' || spec.method === 'PATCH') {
       forwardHeaders.set('origin', verifiedOrigin);
       forwardHeaders.set('content-type', 'application/json');
+    }
+
+    let transportFetch: typeof fetch;
+    try {
+      transportFetch = resolveIdentityTransportFetch({
+        identityBaseUrl: envCfg.identityBaseUrl,
+        fetchImpl: options.fetchImpl,
+        tls: options.tls,
+      });
+    } catch {
+      return profileErrorResponse(
+        ProfileErrorCode.SERVICE_UNAVAILABLE,
+        'Cấu hình kết nối mTLS tới dịch vụ định danh không hợp lệ.',
+        503
+      );
     }
 
     const controller = new AbortController();
@@ -311,7 +352,7 @@ export function createProfileBffHandler(options: ProfileBffOptions = {}) {
 
     let upstreamRes: Response;
     try {
-      upstreamRes = await fetchImpl(`${envCfg.identityBaseUrl}${spec.identityPath}`, {
+      upstreamRes = await transportFetch(`${envCfg.identityBaseUrl}${spec.identityPath}`, {
         method: spec.method,
         headers: forwardHeaders,
         body: forwardBody,

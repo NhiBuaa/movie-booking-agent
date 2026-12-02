@@ -66,6 +66,7 @@ const ALLOWED_VERIFICATION_RETURN_PATHS = [
 const SEAT_ROUTE_QUERY_VALIDATORS = {
   showtimeId: /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/,
   movie: /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/,
+  movieId: /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/,
   cinema: /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/,
   cinemaId: /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/,
   time: /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/,
@@ -114,7 +115,7 @@ export function sanitizeInternalReturnPath(raw: string | null | undefined): stri
     rawPathOnly.startsWith('/booking/')
       ? ['showtimeId', 'cinema', 'cinemaId', 'time']
       : rawPathOnly.startsWith('/showtimes/')
-        ? ['movie', 'cinema', 'time']
+        ? ['movie', 'cinema', 'time', 'movieId', 'cinemaId']
         : [];
   const query = new URLSearchParams();
   for (const key of allowedKeys) {

@@ -31,9 +31,9 @@ Cinoragent tập trung khám phá phim, tra cứu rạp, tìm suất chiếu và
 
 ## Tính năng chính
 
-- **Đã triển khai:** Customer Web thích ứng với kích thước màn hình, có khám phá phim và chi tiết rạp từ dữ liệu mẫu. Web và Identity Service hỗ trợ đăng ký, xác minh email, đăng nhập bằng email hoặc số điện thoại Việt Nam và quản lý phiên.
-- **Mô phỏng:** Buaa AI dùng quy tắc phía trình duyệt và dữ liệu mẫu. Giữ ghế, đơn hàng, thanh toán và vé QR dùng bộ điều hợp lưu trong bộ nhớ của Web.
-- **Dự kiến:** Agent Service dùng mô hình ngôn ngữ, giao dịch thật qua Cinema Core, các luồng email giao dịch khác, Customer Mobile và Organizer Web, Mobile.
+- **Đã triển khai:** Customer Web thích ứng với kích thước màn hình, có khám phá phim và chi tiết rạp từ dữ liệu mẫu. Customer Web và Identity Service hỗ trợ đăng ký tài khoản (`A-01`), xác minh email (`A-02`), đăng nhập bằng email hoặc số điện thoại Việt Nam (`A-03`), quản lý phiên và khôi phục mật khẩu 3 bước qua Email OTP (`A-05` / `008` Wave 1, kèm Notification Claim Check, mẫu email OTP nhận diện Ferrari Dark Cinema và reverse proxy Edge Signer trong Docker Compose `dev`).
+- **Mô phỏng:** Buaa AI dùng quy tắc phía trình duyệt và dữ liệu mẫu (gói Python Agent Service hiện có Pydantic schema `008`). Giữ ghế, đơn hàng, thanh toán và vé QR dùng bộ điều hợp lưu trong bộ nhớ của Web (Cinema Core mới có projection/guard thu hồi phiên `008`, còn thiếu 3 handler đặt vé thật `R5`).
+- **Dự kiến:** Runtime Agent Service dùng mô hình ngôn ngữ, giao dịch đặt vé thật qua Cinema Core, Customer Mobile (`008` Wave 2), Organizer Web và Organizer Mobile.
 
 ## Chạy thử nhanh
 
@@ -62,12 +62,12 @@ Mở `http://localhost:3000`. Bộ dịch vụ phát triển mở các cổng c�
 
 | Phạm vi | Trạng thái | Chi tiết |
 | --- | --- | --- |
-| Customer Web và Identity | Đã triển khai | Giao diện công khai, đăng ký, đăng nhập và phiên. Danh mục công khai dùng dữ liệu mẫu. |
-| Đặt vé, thanh toán và vé QR | Mô phỏng | Bộ điều hợp đặt vé trong bộ nhớ và xác nhận thanh toán cho luồng chạy local. |
-| Buaa AI | Mô phỏng | Bản thử hội thoại theo quy tắc trên Customer Web. |
-| Khôi phục mật khẩu | Đang phát triển | Đã có đặc tả và kế hoạch dự thảo. Màn hình hiện thông báo khôi phục chưa khả dụng. |
+| Customer Web và Identity | Đã triển khai | Giao diện công khai, đăng ký (`007`), đăng nhập (`A-03`), quản lý phiên và khôi phục mật khẩu 3 bước Email OTP (`008` Wave 1) kèm hiệu ứng Sakuga `Input`, `Button – Primary/Secondary`, `Tabs` và `Checkbox` (`ADR-0037`). Danh mục công khai dùng dữ liệu mẫu. |
+| Notification (`008` Email OTP) | Đã triển khai (Wave 1 / dev) | Worker Claim Check + MAC, mẫu email HTML/text OTP Ferrari Dark Cinema ([`otp-email-template.ts`](services/notification-service/src/infrastructure/otp-email-template.ts)), đối soát Svix `email.failed`, `dev-mailbox` (`:8025`). Chuyển phát A-05 trong production vẫn chờ cổng nghiệm thu. |
+| Đặt vé, thanh toán và vé QR | Mô phỏng | Bộ điều hợp đặt vé trong bộ nhớ và xác nhận thanh toán cho luồng chạy local (Cinema Core đã có projection/guard thu hồi phiên `008`, còn thiếu 3 handler ghi `R5`). |
+| Buaa AI | Mô phỏng | Bản thử hội thoại theo quy tắc trên Customer Web (gói Python Agent Service hiện có Pydantic schema `008`). |
 | Xác minh email (A-02) | Đã triển khai Giai đoạn 1 | Customer Web và chuỗi gửi email qua Identity và Notification. Xem [hướng dẫn chạy và nghiệm thu](docs/05-specs/009-email-verification/quickstart.md). |
-| Giao dịch thật và các ứng dụng khác | Dự kiến | Runtime độc lập cho Cinema Core và Agent, Customer Mobile, Organizer Web và Organizer Mobile. |
+| Giao dịch thật và các ứng dụng khác | Dự kiến | runtime đầy đủ cho Cinema Core (`R5`) và Agent, Customer Mobile (`008` Wave 2), Organizer Web và Organizer Mobile. |
 
 **Ví dụ trong mã hiện tại.** Identity ghi tài khoản khách hàng, quyền được gán và sự kiện `CUSTOMER_REGISTERED` vào outbox trong cùng một giao dịch PostgreSQL. Các route đặt vé được bảo vệ xác minh phiên và quyền sở hữu của khách hàng phía máy chủ. [Mã đăng ký](services/identity-service/src/routes/register-customer.ts) · [Đặc tả BFF](docs/05-specs/002-web-bff-routes/spec.md)
 
@@ -107,8 +107,8 @@ Thiết kế đích quy định thời hạn giữ ghế, đối soát thanh to�
 | Lớp | Đang sử dụng | Đã chọn cho kiến trúc đích |
 | --- | --- | --- |
 | Ứng dụng | Next.js App Router, React, TypeScript, CSS Modules | React Native và Expo Router cho mobile. React, Vite và TanStack Router cho Organizer Web. |
-| Định danh và dữ liệu | Node.js, Better Auth, Drizzle ORM, PostgreSQL, Redis | NestJS và Fastify cho Cinema Core. Debezium và Kafka cho một số luồng sự kiện. |
-| Agent và email | Quy tắc phía trình duyệt và dữ liệu mẫu trong Customer Web | Python, FastAPI, LangGraph và Cloudflare Workers AI cho Agent. Resend cho email giao dịch. |
+| Định danh và dịch vụ | Node.js, Better Auth, Drizzle ORM, PostgreSQL, Redis, Edge Signer, Resend (Notification Wave 1) | NestJS và Fastify cho Cinema Core. Debezium và Kafka cho luồng sự kiện production. |
+| Agent và email | Quy tắc phía trình duyệt và dữ liệu mẫu trong Customer Web; Agent Pydantic v2 schema (`008`) | Python, FastAPI, LangGraph và Cloudflare Workers AI cho runtime Agent; bộ email đầy đủ (`A-02`+) & webhook `prd`. |
 | Hợp đồng và công cụ | Zod, npm workspaces, Docker Compose, GitHub Actions | Xem [danh mục ADR](docs/06-decisions/README.md) để biết quyết định và phạm vi áp dụng. |
 
 ## Phát triển và tài liệu
@@ -123,7 +123,9 @@ Thiết kế đích quy định thời hạn giữ ghế, đối soát thanh to�
 | `npm run test:all` | Chạy kiểm thử hợp đồng và Customer Web. |
 | `npm run test:identity:unit` | Chạy kiểm thử đơn vị và ranh giới HTTP của Identity. |
 | `npm run test:identity` | Chạy bộ kiểm thử Identity, gồm tích hợp PostgreSQL và Redis qua Testcontainers. Cần Docker. |
-| `npm run typecheck` / `npm run build` | Kiểm tra kiểu cho các workspace TypeScript và build Customer Web. |
+| `npm run test:notification` / `npm run test:edge-signer` / `npm run test:cinema-core` | Chạy suite Wave 1 `008` cho Notification (Claim Check, `otp-email-template`, Svix), Edge Signer và projection/guard Cinema Core. |
+| `.venv\Scripts\pytest.exe services/agent-service/tests -v` | Chạy kiểm thử hợp đồng Pydantic v2 `008` của Agent Service (khi đã thiết lập `.venv`). |
+| `npm run typecheck` / `npm run build` | Kiểm kiểu cho cả 7 workspace TypeScript và build Customer Web. |
 | `npm run test:e2e --workspace=apps/customer-web` | Chạy Playwright với Web đang hoạt động. Xem hướng dẫn chạy cục bộ để chuẩn bị trình duyệt và Identity. |
 
 [GitHub Actions CI](.github/workflows/ci.yml) chạy kiểm thử, kiểm kiểu, build Customer Web, tích hợp Identity, kiểm tra Docker và tài liệu khi mở PR vào `main` hoặc push lên `main`. Playwright Web chạy riêng. Triển khai tự động nằm ngoài quy trình này.

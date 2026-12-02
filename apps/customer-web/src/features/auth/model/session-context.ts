@@ -18,6 +18,7 @@ import {
   type PasswordChangeLockResult,
   type WebSessionStoreState,
 } from './session-state.ts';
+import type { ConfirmCacheFenceStoreAdapter } from '../utils/session-cache-fence.ts';
 
 export type AuthViewStatus =
   | 'loading'
@@ -44,6 +45,7 @@ export interface AuthSessionState {
   logoutCurrent: () => Promise<LogoutCurrentResult>;
   retryLogout: () => Promise<LogoutCurrentResult>;
   recordActivity: () => Promise<void>;
+  cacheFenceStore?: ConfirmCacheFenceStoreAdapter;
 }
 
 export const AuthSessionContext = createContext<AuthSessionState | null>(null);

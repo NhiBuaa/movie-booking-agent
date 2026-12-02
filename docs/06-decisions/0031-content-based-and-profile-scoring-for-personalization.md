@@ -66,8 +66,7 @@ khám phá ngay, không hỏi sở thích ban đầu. Không tự nhập toàn b
   trang khám phá có thể cá nhân hóa mạnh hơn, vẫn giữ bộ lọc. Ngưỡng tương đương chưa được chốt.
 - Quyền bật/tắt học và dùng hồ sơ, đặt lại dữ liệu đã học được chọn tiếp tại
   [BR-40 của mô hình sản phẩm](../03-product/use-cases.md#4-quy-tắc-đã-thống-nhất);
-  chưa thêm xem/xóa từng tương tác ở bản đầu. Retention raw/derived, xử lý tín hiệu cũ khi đặt lại/bật lại,
-  thời hạn phiên guest còn mở. Việc chuyển phiên đã chọn tại
+  chưa thêm xem/xóa từng tương tác ở bản đầu. [Clarifications 2026-11-30](../05-specs/009-movie-cinema-showtime-discovery/spec.md#clarifications) ghi mặc định tắt, thời hạn phiên khách và tín hiệu gốc cùng hành vi khi bật lại hoặc đặt lại. [Clarifications 2026-12-01](../05-specs/009-movie-cinema-showtime-discovery/spec.md#session-2026-12-01) thay mốc 30 ngày bằng việc giữ hồ sơ sở thích của tài khoản qua thời gian không hoạt động. Cùng nguồn này chốt phiên khách hết hạn thì về Tắt và bật lại trong cùng phiên giữ mốc 24 giờ ban đầu. OPEN-11 giữ phần thiết kế và kiểm chứng còn mở. Việc chuyển phiên đã chọn tại
   [BR-41](../03-product/use-cases.md#4-quy-tắc-đã-thống-nhất): không nhập hành vi guest khi login;
   giữ hồ sơ tài khoản và học tiếp sau đăng nhập khi cá nhân hóa được bật.
   Không dùng phương pháp này làm quyền tracking/mở rộng dữ liệu; xóa profile cần xét cache/
@@ -75,7 +74,7 @@ khám phá ngay, không hỏi sở thích ban đầu. Không tự nhập toàn b
 - Đánh giá riêng search và khám phá: tên chính xác/alias/typo/no-accent/semantic, cold/warm users,
   relevance có nhãn, coverage/diversity, filter correctness, latency, chi phí/quota và fallback.
   So baseline không cá nhân hóa; khi đánh giá mô hình học cần tách thời gian/chống leakage.
-- Chưa có dữ liệu, metric threshold, đo chất lượng Việt, privacy lifecycle hoặc runtime acceptance.
+- Chưa có bộ dữ liệu đánh giá được duyệt, ngưỡng chất lượng tìm kiếm tiếng Việt hay bằng chứng nghiệm thu runtime và kiểm chứng vòng đời dữ liệu.
   Owner search được chọn tiếp tại [ADR-0035](0035-search-module-in-cinema-core.md): module Search trong Core,
   BullMQ indexing nền. Quyền sở hữu profile/tín hiệu, contracts/events và cách lấy tín hiệu mua từ Core
   vẫn cần thiết kế theo ranh giới đã chọn.

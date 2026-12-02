@@ -118,18 +118,28 @@ describe('T008 & T009 Incremental A-04 migrations across 0000/0001/0002 baseline
         [verId, `pwd-reset:${uid}`, 'a'.repeat(64)]
       );
 
-      // Run 0007 & 0008 atop 0006
+      // Run 0007-0009 atop 0006
       await runIdentityMigrations(env.databaseUrl);
 
-      // Simulate inserting legacy NULL issued_credential_version OTP, then re-verify idempotent 0007 SQL statement semantics:
+      // Simulate inserting legacy NULL issued_credential_version OTP, then re-verify idempotent 0008 SQL statement semantics:
       await env.pool.query(
         `UPDATE "verifications"
-            SET "user_id" = $1, "purpose" = 'PASSWORD_RESET', "status" = 'PENDING', "issued_credential_version" = NULL
+            SET "user_id" = $1,
+                "purpose" = 'PASSWORD_RESET',
+                "target_email" = 'a02-legacy@example.com',
+                "target_email_version" = 1,
+                "otp_hmac_key_id" = 'otp-k1',
+                "otp_hmac" = $3,
+                "attempt_count" = 0,
+                "max_attempts" = 5,
+                "status" = 'PENDING',
+                "issued_at" = clock_timestamp(),
+                "issued_credential_version" = NULL
           WHERE "id" = $2`,
-        [uid, verId]
+        [uid, verId, 'a'.repeat(64)]
       );
-      const mig0007 = await fs.readFile(path.join(MIGRATIONS_DIR, '0007_profile_password_foundation.sql'), 'utf8');
-      for (const stmt of mig0007.split('--> statement-breakpoint')) {
+      const mig0008 = await fs.readFile(path.join(MIGRATIONS_DIR, '0008_profile_password_foundation.sql'), 'utf8');
+      for (const stmt of mig0008.split('--> statement-breakpoint')) {
         const trimmed = stmt.trim();
         if (trimmed) await env.pool.query(trimmed);
       }

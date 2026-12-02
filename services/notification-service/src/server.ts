@@ -1,6 +1,12 @@
+import { timingSafeEqual } from 'node:crypto';
 import http, { type IncomingMessage, type RequestListener, type ServerResponse } from 'node:http';
 import type pg from 'pg';
 import { enqueueOperationalAlert } from './alert-relay.ts';
+import {
+  extractIntentRefTagFromWebhook,
+  ResendWebhookPayloadSchema,
+  type WebhookReconciliationUseCase,
+} from './application/webhook-reconciliation.usecase.ts';
 import type { EmailProvider, VerifiedResendWebhookEvent } from './providers/resend-client.ts';
 import { mapWebhookDispatchStatus, nextWebhookDispatchStatus, webhookBounceErrorCode } from './webhook-status.ts';
 
@@ -12,15 +18,13 @@ async function readBoundedUtf8Body(req: IncomingMessage, maxBytes: number): Prom
 
   return new Promise<string>((resolve, reject) => {
     req.on('data', (chunk: Buffer) => {
+      if (total > maxBytes) return;
       total += chunk.length;
-      if (total > maxBytes) {
-        req.destroy();
-        reject(new Error('PAYLOAD_TOO_LARGE'));
-        return;
-      }
+      if (total > maxBytes) return reject(new Error('PAYLOAD_TOO_LARGE'));
       chunks.push(chunk);
     });
     req.on('end', () => {
+      if (total > maxBytes) return;
       try {
         const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
         resolve(utf8.decode(Buffer.concat(chunks)));
@@ -140,14 +144,21 @@ export async function applyResendWebhookEvent(input: {
   }
 }
 
-export function createNotificationRequestListener(options: {
+interface NotificationHttpOptions {
   pool: pg.Pool;
   emailProvider: EmailProvider;
+  passwordRecovery?: {
+    internalServiceKey: string;
+    reconcileUseCase: WebhookReconciliationUseCase;
+    ingestDispatchEvent: (rawEvent: unknown) => Promise<{ inserted: boolean; intentId: string | null }>;
+  };
   isConsumerReady?: () => boolean;
   now?: () => Date;
   onLog?: (entry: Record<string, unknown>) => void;
-}): RequestListener {
-  const { pool, emailProvider, isConsumerReady, now = () => new Date(), onLog } = options;
+}
+
+export function createNotificationRequestListener(options: NotificationHttpOptions): RequestListener {
+  const { pool, emailProvider, passwordRecovery, isConsumerReady, now = () => new Date(), onLog } = options;
 
   return async (req: IncomingMessage, res: ServerResponse) => {
     const method = (req.method ?? 'GET').toUpperCase();
@@ -178,12 +189,42 @@ export function createNotificationRequestListener(options: {
       return;
     }
 
+    if (passwordRecovery && method === 'POST' && pathname === '/internal/dev/dispatch-events') {
+      const header = req.headers['x-internal-service-key'];
+      const supplied = Buffer.from(typeof header === 'string' ? header.trim() : '');
+      const expected = Buffer.from(passwordRecovery.internalServiceKey);
+      if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+        sendJson(res, 401, { success: false, code: 'UNAUTHORIZED_INTERNAL_CALL' });
+        return;
+      }
+      let rawEvent: unknown;
+      try {
+        rawEvent = JSON.parse(await readBoundedUtf8Body(req, MAX_WEBHOOK_BYTES));
+      } catch (err) {
+        if (err instanceof Error && err.message === 'PAYLOAD_TOO_LARGE') {
+          res.setHeader('Connection', 'close');
+          sendJson(res, 413, { success: false, code: 'PAYLOAD_TOO_LARGE' });
+        } else {
+          sendJson(res, 400, { success: false, code: 'MALFORMED_DISPATCH_JSON' });
+        }
+        return;
+      }
+      try {
+        const result = await passwordRecovery.ingestDispatchEvent(rawEvent);
+        sendJson(res, 202, { accepted: true, ...result });
+      } catch {
+        sendJson(res, 503, { success: false, code: 'DISPATCH_INGEST_UNAVAILABLE' });
+      }
+      return;
+    }
+
     if (method === 'POST' && pathname === '/api/v1/notifications/webhooks/resend') {
       let rawBody: string;
       try {
         rawBody = await readBoundedUtf8Body(req, MAX_WEBHOOK_BYTES);
       } catch (err) {
         if (err instanceof Error && err.message === 'PAYLOAD_TOO_LARGE') {
+          res.setHeader('Connection', 'close');
           sendJson(res, 413, { ok: false, errorCode: 'PAYLOAD_TOO_LARGE' });
         } else {
           sendJson(res, 400, { ok: false, errorCode: 'INVALID_WEBHOOK_BODY' });
@@ -205,6 +246,31 @@ export function createNotificationRequestListener(options: {
         });
         sendJson(res, 400, { ok: false, errorCode: 'INVALID_WEBHOOK_SIGNATURE' });
         return;
+      }
+
+      // Tagged events belong to their own pipeline. Old recovery events may carry only a provider ID.
+      if (passwordRecovery && !verifiedEvent?.dispatchIntentId) {
+        const header = [req.headers['svix-id'], req.headers['webhook-id']]
+          .map((value) => Array.isArray(value) ? value[0] : value)
+          .find((value) => value?.trim());
+        try {
+          const recoveryEvent = ResendWebhookPayloadSchema.safeParse(JSON.parse(rawBody));
+          if (header && recoveryEvent.success) {
+            const recoveryTag = extractIntentRefTagFromWebhook(recoveryEvent.data.data.tags);
+            const result = await passwordRecovery.reconcileUseCase.reconcile({
+              svixId: header.trim(),
+              rawPayload: recoveryEvent.data,
+              auditUnmatched: Boolean(recoveryTag) || !verifiedEvent,
+            });
+            if (recoveryTag || result.matched || result.duplicate || !verifiedEvent) {
+              sendJson(res, 200, { success: true, ...result });
+              return;
+            }
+          }
+        } catch {
+          sendJson(res, 503, { success: false, code: 'WEBHOOK_RECONCILIATION_UNAVAILABLE' });
+          return;
+        }
       }
 
       if (!verifiedEvent) {
@@ -230,12 +296,6 @@ export function createNotificationRequestListener(options: {
   };
 }
 
-export function createNotificationHttpServer(options: {
-  pool: pg.Pool;
-  emailProvider: EmailProvider;
-  isConsumerReady?: () => boolean;
-  now?: () => Date;
-  onLog?: (entry: Record<string, unknown>) => void;
-}): http.Server {
+export function createNotificationHttpServer(options: NotificationHttpOptions): http.Server {
   return http.createServer(createNotificationRequestListener(options));
 }

@@ -33,7 +33,6 @@ Thumbs.db
 .agents/**/secrets*
 .agents/**/auth*
 .codegraph/
-
 # Python tooling & virtual environments (ADR-0014 / uv)
 __pycache__/
 *.py[cod]
@@ -41,3 +40,9 @@ __pycache__/
 venv/
 .pytest_cache/
 *.egg-info/
+
+# Local mTLS evaluation certificates & keys (never commit private keys)
+infra/certs/**/*.crt
+infra/certs/**/*.key
+infra/certs/**/*.pem
+infra/certs/**/*.srl

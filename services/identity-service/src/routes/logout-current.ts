@@ -5,6 +5,7 @@ import type { IdentityConfig } from '../config.ts';
 import type { IdentityRouteContext } from '../server.ts';
 import { verifySignedSessionCookieToken } from '../session-policy.ts';
 import { emitRevocationEventsInTx } from './revocations-internal.ts';
+import { generateUUIDv7 } from '../utils/uuid.ts';
 
 function jsonResponse(body: unknown, status: number, setCookies: string[] = []): Response {
   const headers = new Headers({
@@ -71,7 +72,7 @@ function isStillActiveAtTime(row: SessionPostconditionRow, nowMs: number): boole
 /**
  * Authoritative single-session revocation endpoint (T023 single ACID TX):
  * - Unlocked pointer read -> TX Layer 1 users FOR SHARE -> Layer 9 DELETE RETURNING -> postcondition check ->
- *   Layer 10 SESSION_SID_REVOKED outbox + AUD-03 mandatory audit.
+ *   Layer 10 SESSION_SID_REVOKED outbox + AUD-03 audit_outbox_events & password_recovery_audit_outbox_events.
  * - Returns 503 `LOGOUT_UNCONFIRMED` with 0 expired cookies on any DB failure.
  */
 export function createLogoutCurrentHandler(deps: LogoutCurrentHandlerDeps) {
@@ -103,6 +104,7 @@ export function createLogoutCurrentHandler(deps: LogoutCurrentHandlerDeps) {
     }
 
     const resolvedNow = now ? now() : undefined;
+    const requestId = ctx.request.headers.get('x-request-id')?.trim() || generateUUIDv7(resolvedNow?.getTime());
     let client: pg.PoolClient | undefined;
     let ownsConnection = false;
 
@@ -157,7 +159,7 @@ export function createLogoutCurrentHandler(deps: LogoutCurrentHandlerDeps) {
         deletedSession = delRes.rows[0];
       }
 
-      // Postcondition check: ensure no active session row remains for token
+      // Postcondition check INSIDE the same client/TX: ensure no active session row remains for token
       const checkRes = await client.query<SessionPostconditionRow>(
         'SELECT "id", "expires_at", "idle_expires_at", "absolute_expires_at" FROM "sessions" WHERE "token" = $1 LIMIT 1',
         [token]
@@ -206,6 +208,20 @@ export function createLogoutCurrentHandler(deps: LogoutCurrentHandlerDeps) {
           hmacKey: config.emailQuotaHmacKey,
           occurredAt: txNow,
         });
+
+        await client.query(
+          `INSERT INTO "password_recovery_audit_outbox_events" (
+             "id", "event_type", "request_id", "occurred_at", "recorded_at",
+             "actor_user_id", "actor_scope", "target_type", "target_id",
+             "outcome", "reason_code", "expires_at"
+           )
+           VALUES (
+             $1::uuid, 'SESSION_LOGOUT_COMPLETED', $2::varchar, $3::timestamptz, $3::timestamptz,
+             $4::uuid, 'ACT-CUSTOMER_WEB', 'SESSION', $5::uuid,
+             'SUCCESS', 'LOGOUT_CURRENT', $3::timestamptz + interval '30 days'
+           )`,
+          [generateUUIDv7(txNow.getTime()), requestId, txNow, deletedSession.user_id, deletedSession.id]
+        );
       }
 
       if (ownsConnection) {

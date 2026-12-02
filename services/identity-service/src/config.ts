@@ -1,4 +1,6 @@
-import fs from 'node:fs';
+import { loadTlsBundleFromEnv, type TlsCertificateBundle } from '@platform/contracts/server/mtls-transport';
+
+export type IdentityTlsConfig = TlsCertificateBundle;
 
 export interface IdentityConfig {
   nodeEnv: 'development' | 'test' | 'production';
@@ -20,9 +22,9 @@ export interface IdentityConfig {
   trustedWebOrigins: string[];
   trustedNativeSchemes: string[];
   trustProxy: boolean;
+  requireMtls: boolean;
+  tls?: IdentityTlsConfig;
   claimCheckServiceKey?: string;
-  tlsCertPem?: string;
-  tlsKeyPem?: string;
   auditCollectorUrl?: string;
   isTestMode: boolean;
   bodyLimitBytes: number;
@@ -167,27 +169,6 @@ function parsePositiveIntInRange(raw: string | undefined, envName: string, fallb
   }
   return parsed;
 }
-
-function loadOptionalPem(pemEnv: string | undefined, fileEnv: string | undefined, label: string): string | undefined {
-  if (pemEnv && pemEnv.trim().length > 0) {
-    return pemEnv.trim();
-  }
-  if (fileEnv && fileEnv.trim().length > 0) {
-    try {
-      const content = fs.readFileSync(fileEnv.trim(), 'utf8').trim();
-      if (!content) {
-        throw new Error(`${label} file is empty.`);
-      }
-      return content;
-    } catch (err) {
-      throw new Error(
-        `Unable to load ${label} from ${fileEnv.trim()}: ${err instanceof Error ? err.message : 'read error'}`
-      );
-    }
-  }
-  return undefined;
-}
-
 const ALLOWED_BIND_HOSTS = new Set(['127.0.0.1', '::1', 'localhost', '0.0.0.0'] as const);
 
 function parseBindHost(raw: string | undefined): '127.0.0.1' | '::1' | 'localhost' | '0.0.0.0' {
@@ -212,6 +193,17 @@ export function loadIdentityConfig(env: NodeJS.ProcessEnv = process.env): Identi
     if (nodeEnv === 'production' || !isLoopbackHostname(parsedBase.hostname)) {
       throw new Error('IDENTITY_BASE_URL may use http:// only on loopback hosts in non-production environments.');
     }
+  }
+
+  const rawRequireMtls = env.IDENTITY_REQUIRE_MTLS?.trim();
+  const requireMtls =
+    nodeEnv === 'production' || rawRequireMtls === 'true' || rawRequireMtls === '1';
+
+  const tls = loadTlsBundleFromEnv(env, ['IDENTITY_TLS']);
+  if (requireMtls && !tls) {
+    throw new Error(
+      'IDENTITY_TLS_CERT_FILE, IDENTITY_TLS_KEY_FILE, and IDENTITY_TLS_CA_FILE (or *_PEM equivalents) are required when IDENTITY_REQUIRE_MTLS=true.'
+    );
   }
 
   const databaseUrl = requireUrl(env.IDENTITY_DATABASE_URL, 'IDENTITY_DATABASE_URL', ['postgres:', 'postgresql:']);
@@ -313,12 +305,6 @@ export function loadIdentityConfig(env: NodeJS.ProcessEnv = process.env): Identi
   const trustedWebOrigins = parseExactOrigins(env.IDENTITY_TRUSTED_WEB_ORIGINS, 'IDENTITY_TRUSTED_WEB_ORIGINS');
   const trustedNativeSchemes = parseNativeSchemes(env.IDENTITY_TRUSTED_NATIVE_SCHEMES);
 
-  const tlsCertPem = loadOptionalPem(env.IDENTITY_TLS_CERT_PEM, env.IDENTITY_TLS_CERT_FILE, 'IDENTITY_TLS_CERT');
-  const tlsKeyPem = loadOptionalPem(env.IDENTITY_TLS_KEY_PEM, env.IDENTITY_TLS_KEY_FILE, 'IDENTITY_TLS_KEY');
-  if ((nodeEnv === 'production' || tlsCertPem || tlsKeyPem) && (!tlsCertPem || !tlsKeyPem)) {
-    throw new Error('Both IDENTITY_TLS_CERT_FILE and IDENTITY_TLS_KEY_FILE must be provided together.');
-  }
-
   const auditCollectorUrl =
     env.IDENTITY_AUDIT_COLLECTOR_URL && env.IDENTITY_AUDIT_COLLECTOR_URL.trim().length > 0
       ? requireUrl(
@@ -366,9 +352,9 @@ export function loadIdentityConfig(env: NodeJS.ProcessEnv = process.env): Identi
     trustedWebOrigins,
     trustedNativeSchemes,
     trustProxy: env.IDENTITY_TRUST_PROXY === 'true',
+    requireMtls,
+    ...(tls ? { tls } : {}),
     ...(claimCheckServiceKey ? { claimCheckServiceKey } : {}),
-    ...(tlsCertPem ? { tlsCertPem } : {}),
-    ...(tlsKeyPem ? { tlsKeyPem } : {}),
     ...(auditCollectorUrl ? { auditCollectorUrl } : {}),
     isTestMode,
     bodyLimitBytes: a03MaxLoginBodyBytes,

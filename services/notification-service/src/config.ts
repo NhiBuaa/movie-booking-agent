@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import type { TlsCertificateBundle } from '@platform/contracts/server/mtls-transport';
 
 export interface NotificationConfig {
   nodeEnv: 'development' | 'test' | 'production';
@@ -7,6 +8,7 @@ export interface NotificationConfig {
   databaseUrl: string;
   identityInternalUrl: string;
   identityInternalCaPem?: string;
+  identityInternalClientTls?: TlsCertificateBundle;
   claimCheckServiceKey: string;
   resendApiKey: string;
   resendFromEmail: string;
@@ -70,7 +72,7 @@ function loadOptionalPem(
   label: string
 ): string | undefined {
   if (pemEnv && pemEnv.trim().length > 0) {
-    return pemEnv.trim();
+    return pemEnv.trim().replace(/\\n/g, '\n');
   }
   if (fileEnv && fileEnv.trim().length > 0) {
     try {
@@ -144,12 +146,27 @@ export function loadNotificationConfig(env: NodeJS.ProcessEnv = process.env): No
   );
 
   const identityInternalCaPem = loadOptionalPem(
+    env.NOTIFICATION_MTLS_CA_PEM,
+    env.NOTIFICATION_MTLS_CA_FILE,
+    'NOTIFICATION_MTLS_CA'
+  ) ?? loadOptionalPem(
     env.IDENTITY_INTERNAL_CA_PEM,
     env.IDENTITY_INTERNAL_CA_FILE,
     'IDENTITY_INTERNAL_CA'
   );
   if (nodeEnv === 'production' && !identityInternalCaPem) {
-    throw new Error('IDENTITY_INTERNAL_CA_FILE (or IDENTITY_INTERNAL_CA_PEM) is required in production.');
+    throw new Error('NOTIFICATION_MTLS_CA_FILE or IDENTITY_INTERNAL_CA_FILE (or inline PEM) is required in production.');
+  }
+  const cert = loadOptionalPem(env.NOTIFICATION_MTLS_CERT_PEM, env.NOTIFICATION_MTLS_CERT_FILE, 'NOTIFICATION_MTLS_CERT');
+  const key = loadOptionalPem(env.NOTIFICATION_MTLS_KEY_PEM, env.NOTIFICATION_MTLS_KEY_FILE, 'NOTIFICATION_MTLS_KEY');
+  if ((nodeEnv === 'production' || cert || key) && (!cert || !key || !identityInternalCaPem)) {
+    throw new Error('Paired NOTIFICATION_MTLS_CERT and NOTIFICATION_MTLS_KEY plus a CA are required for mTLS.');
+  }
+  const identityInternalClientTls = cert && key && identityInternalCaPem
+    ? { cert, key, ca: identityInternalCaPem }
+    : undefined;
+  if (identityInternalClientTls && !identityInternalUrl.startsWith('https://')) {
+    throw new Error('IDENTITY_INTERNAL_URL must use https:// when mTLS is configured.');
   }
 
   // Dedicated Claim Check credential (`#3`) — never falls back to BFF INTERNAL_SERVICE_KEY.
@@ -187,6 +204,7 @@ export function loadNotificationConfig(env: NodeJS.ProcessEnv = process.env): No
     databaseUrl,
     identityInternalUrl,
     ...(identityInternalCaPem ? { identityInternalCaPem } : {}),
+    ...(identityInternalClientTls ? { identityInternalClientTls } : {}),
     claimCheckServiceKey,
     resendApiKey: env.RESEND_API_KEY?.trim() ?? '',
     resendFromEmail: env.RESEND_FROM_EMAIL?.trim() ?? '',

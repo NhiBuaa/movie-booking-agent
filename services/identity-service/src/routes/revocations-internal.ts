@@ -127,7 +127,7 @@ export function createRevocationsInternalHandlers(deps: RevocationInternalDeps):
       const rowsRes = await client.query<{ payload: unknown }>(
         `SELECT "payload"
            FROM "outbox_events"
-          WHERE "aggregate_type" = 'revocation'
+          WHERE ("aggregate_type" = 'revocation' OR "topic" = 'USER_SESSION_REVOCATION')
             AND "revocation_seq" IS NOT NULL
             AND "revocation_seq" > $1
           ORDER BY "revocation_seq" ASC
@@ -450,15 +450,15 @@ export async function emitRevocationEventsInTx(
 
     await client.query(
       `INSERT INTO "outbox_events" (
-         "id", "aggregate_type", "aggregate_id", "event_type", "payload", "revocation_seq", "status", "created_at"
+         "id", "aggregate_type", "aggregate_id", "aggregate_sequence_number", "event_type", "payload", "revocation_seq", "topic", "status", "created_at"
        )
-       VALUES ($1, 'revocation', $2, $3, $4::jsonb, $5, 'PENDING', $6::timestamptz)`,
+       VALUES ($1, 'revocation', $2, $3, $4, $5::jsonb, $3, 'USER_SESSION_REVOCATION', 'PENDING', $6::timestamptz)`,
       [
         eventId,
         desc.kind === 'USER_SESSIONS_REVOKED' ? desc.userId : desc.sessionId,
+        seq,
         payload.eventType,
         JSON.stringify(payload),
-        seq,
         input.txNow,
       ]
     );

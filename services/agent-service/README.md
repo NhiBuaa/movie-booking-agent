@@ -1,7 +1,8 @@
 # Movie Booking AI Agent Service (`services/agent-service`)
 
-**Phạm vi tài liệu:** trách nhiệm dịch vụ mục tiêu. Logic chat client/fixture hiện có không xác nhận
-LLM/tool calling runtime đã tích hợp; xem [CONTEXT](../../CONTEXT.md).
+**Phạm vi tài liệu & hiện trạng:** phần LLM, FastAPI và LangGraph runtime chưa triển khai; logic chat client/fixture hiện có không xác nhận
+LLM/tool calling runtime đã tích hợp; xem [CONTEXT](../../CONTEXT.md). Trong Wave 1 `008-password-recovery`, mới dựng package Python [`pyproject.toml`](pyproject.toml),
+model Pydantic v2 cho `008` ([`src/schemas/password_recovery.py`](src/schemas/password_recovery.py)) và unit test `pytest` tại [`tests/`](tests/test_password_recovery_schemas.py).
 
 **Stack đã chọn:** Python + FastAPI + LangGraph và uv quản lý môi trường/gói Python theo
 [ADR-0009](../../docs/06-decisions/0009-python-fastapi-langgraph-and-uv-for-agent-service.md).
@@ -9,10 +10,10 @@ Theo [ADR-0013](../../docs/06-decisions/0013-modular-agent-postgres-checkpoints-
 `langgraph` + `langchain-core` theo module, `langgraph-checkpoint-postgres`/`AsyncPostgresSaver`
 với Psycopg 3 async pool trong database PostgreSQL logic riêng và HTTPX `AsyncClient` gọi API đọc
 Catalog/Core theo quyền. Checkpoint không thay trạng thái Core; không chứa credential giao dịch của khách.
-`packages/contracts` vẫn sở hữu hợp đồng; chọn Zod 4 → JSON Schema → `datamodel-code-generator` →
+`packages/contracts` vẫn sở hữu hợp đồng; chọn Zod 4 → JSON Schema →
 Pydantic v2 theo [ADR-0014](../../docs/06-decisions/0014-zod-json-schema-and-pydantic-contracts.md).
-Adapter model, profile codegen và cấu hình cần thiết kế/kiểm chứng;
-chưa cài package, sinh model, tạo cấu hình môi trường hoặc xác nhận runtime.
+Đã cấu hình [`pyproject.toml`](pyproject.toml) (`pydantic>=2.14.0,<3.0.0`, `pytest`), xuất JSON Schema `008` và có module [`src/schemas/password_recovery.py`](src/schemas/password_recovery.py) kèm kiểm thử tương đương với `@platform/contracts`;
+các hợp đồng domain ngoài `008`, `uv.lock`, FastAPI app, LangGraph checkpoints, HTTPX client và adapter model vẫn chưa triển khai.
 
 **Quan sát Agent đã chọn:** LangSmith Cloud theo
 [ADR-0010](../../docs/06-decisions/0010-langsmith-cloud-for-agent-observability.md).
@@ -25,10 +26,10 @@ Chưa tạo tài khoản, cài SDK hoặc gửi trace; lựa chọn này không 
 xuyên dịch vụ và cảnh báo. Giữ LangSmith cho graph/model/tools; chưa chọn bridge tự động,
 cấu hình FastAPI/HTTPX/SSE instrumentation hoặc xác nhận runtime.
 
-**Kiểm thử mục tiêu:** pytest và Testcontainers Python theo
+**Kiểm thử mục tiêu & hiện có:** `pytest` và Testcontainers Python theo
 [ADR-0021](../../docs/06-decisions/0021-layered-testing-stack-for-platform.md).
-Async lifecycle, checkpoint/resume, Core-tool effects và tương thích contracts cần đặc tả;
-chưa cấu hình hoặc chạy. Giữ LangSmith cho đánh giá chất lượng Agent.
+Đã cấu hình `pytest` trong [`pyproject.toml`](pyproject.toml) và chạy [`tests/test_smoke.py`](tests/test_smoke.py) + [`tests/test_password_recovery_schemas.py`](tests/test_password_recovery_schemas.py) kiểm tương đương Pydantic v2 cho `008` (qua `.venv\Scripts\pytest.exe services/agent-service/tests -v`);
+async lifecycle, checkpoint/resume, Core-tool effects và Testcontainers Python vẫn chưa cài/chạy. Giữ LangSmith cho đánh giá chất lượng Agent.
 
 **Streaming đã chọn:** SSE + `sse-starlette` theo
 [ADR-0011](../../docs/06-decisions/0011-sse-starlette-for-agent-streaming.md).

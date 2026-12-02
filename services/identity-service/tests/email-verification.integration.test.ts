@@ -1034,6 +1034,7 @@ describe('A-02 (009) Email Verification integration (OTP lifecycle, anti-enumera
       CLAIM_CHECK_SERVICE_KEY: CLAIM_CHECK_KEY,
       IDENTITY_TLS_CERT_PEM: tlsCertPem,
       IDENTITY_TLS_KEY_PEM: tlsKeyPem,
+      IDENTITY_TLS_CA_PEM: tlsCertPem,
     });
 
     const lim = createVerificationLimiter({ redis: env.redis, hmacSecret: tlsConfig.rateLimitHmacSecret, strictRedis: true });

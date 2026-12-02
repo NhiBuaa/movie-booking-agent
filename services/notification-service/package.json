@@ -4,13 +4,16 @@
   "private": true,
   "type": "module",
   "description": "Transactional notification dispatch service (Kafka Claim Check consumer, Resend delivery, webhook reconciliation)",
+  "engines": {
+    "node": ">=24.19.0 <25"
+  },
   "scripts": {
     "dev": "node --watch src/runtime.ts",
     "start": "node src/runtime.ts",
     "migrate": "node src/db/migrate.ts",
     "db:generate": "drizzle-kit generate",
     "test": "vitest run",
-    "test:unit": "vitest run tests/notification-delivery.test.ts",
+    "test:unit": "vitest run --exclude \"tests/**/*.integration.test.ts\" --exclude \"tests/integration/**\"",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

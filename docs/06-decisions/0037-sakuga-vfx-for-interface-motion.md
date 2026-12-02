@@ -3,7 +3,7 @@
 ## Status
 
 Accepted — chủ sản phẩm chọn Sakuga VFX ngày 2026-11-30 trong hội thoại **Design**
-(`01a2266d-ad65-7d61-a6d8-d3d025073ddd`). Sau khi xem bản thử, chủ sản phẩm duyệt cách sử dụng
+(`01a2266d-ad65-7d61-a6d8-d3d025073ddd`), và mở rộng bổ sung **Input** cùng **Button – Primary** cho toàn bộ cụm xác thực ngày 2026-12-01. Sau khi xem bản thử, chủ sản phẩm duyệt cách sử dụng
 trên S01 và header được ghi trong phần Quyết định.
 
 ## Context
@@ -12,8 +12,12 @@ Hướng thiết kế đã duyệt là **Ferrari Dark Cinema — Cinematic Kinet
 [`DESIGN.md`](../../DESIGN.md) quy định nhận diện, còn [chuẩn chuyển động](../04-standards/motion-design.md)
 quy định vai trò, cường độ và các mẫu chuyển động theo bề mặt. Customer Web đã có các hiệu ứng CSS và
 Web Animations API (WAAPI) theo quyết định trước đây. Các hành vi dưới đây được duyệt trong hội thoại
-**Design** và đã có trên `main` qua [PR #16](https://github.com/NhiBuaa/movie-booking-agent/pull/16),
-commit `07e1b2f9adfa222ddd2dbc7340ac891f6b479313`.
+**Design** và đã có trên `main` qua [PR #16](https://github.com/NhiBuaa/movie-booking-agent/pull/16)
+(commit `07e1b2f9adfa222ddd2dbc7340ac891f6b479313`),
+[PR #18](https://github.com/NhiBuaa/movie-booking-agent/pull/18)
+(commit `a660147e92f31b9203ff286312feb0089bd02ffd`), và
+[PR #20](https://github.com/NhiBuaa/movie-booking-agent/pull/20)
+(commit `f9dea9847a236be400209a45d7ecaca8f0000efa`).
 
 | Bề mặt Customer Web | Quyết định chuyển động trước đây |
 | :--- | :--- |
@@ -50,7 +54,8 @@ commit `07e1b2f9adfa222ddd2dbc7340ac891f6b479313`.
 | **S01 — Tìm kiếm và đặt vé nhanh** | Nút xóa truy vấn và các nút mở bộ chọn dùng **Button – Secondary**. Trường nhập giữ phản hồi focus. **Tìm phim**, **Đặt ngay**, **Đặt vé ngay** và các liên kết mở trang khác trong nội dung Home dùng hành vi điều hướng trực tiếp vì hiệu ứng tại nút sẽ bị cắt khi rời trang. |
 | **S01 — Lưu voucher** | Dùng **Button – Secondary** khi người dùng nhấn **Lưu voucher**. Trạng thái lưu do luồng xử lý hiện có quyết định. Dấu xác nhận bằng hiệu ứng chỉ được dùng sau khi hệ thống xác nhận lưu thành công. |
 | **S01 — Hero và cuộn trang** | Giữ chuyển động mở màn và hé lộ khi cuộn đã duyệt. **Xem trailer** áp dụng mẫu nút khi có trình phát thật. |
-| **S31 — Đăng nhập (`/auth/login`), Đăng ký (`/auth/register`) và chuyển tab** | Thanh chuyển tab **Đăng nhập / Đăng ký tài khoản** dùng **Tabs** trong layout dùng chung giữa `/auth/login` và `/auth/register` để hiệu ứng không bị cắt khi chuyển route; điều hướng diễn ra ngay. Trên cả hai màn hình, nút **Tiếp tục với Google**, **Tiếp tục với Apple** và các nút hiện/ẩn mật khẩu (1 nút ở đăng nhập; cả 2 nút **Mật khẩu khởi tạo** và **Xác nhận mật khẩu** ở đăng ký) dùng **Button – Secondary**. Hộp kiểm **Ghi nhớ đăng nhập trên thiết bị này** và hộp kiểm **Đồng ý Điều khoản dịch vụ & Chính sách bảo mật** dùng **Checkbox** khi nhấp hoặc chạm (bỏ qua VFX với bàn phím `Space` và `prefers-reduced-motion: reduce`, đồng thời tách liên kết điều khoản ra ngoài `<label>` để giữ truy cập). Nút **Gửi lại email xác minh** trên màn tiếp nhận đăng ký dùng **Button – Secondary** khi ở trạng thái khả dụng (`không` gọi `done()`), còn khi dịch vụ email (A-02) chưa sẵn sàng thì vô hiệu hóa trung thực không gắn Sakuga. Form Đăng ký dùng **Input** cho năm ô nhập và **Button – Primary** cho **TẠO TÀI KHOẢN CINEMEMBER NGAY** khi nhấp hoặc chạm. Phản hồi nhấn chạy ngay, không gọi `done()` vì phản hồi đăng ký là trung tính. Form Đăng nhập, chỉ báo hướng dẫn mật khẩu và các liên kết rời trang giữ phạm vi như trước. |
+| **S31 — Đăng nhập (`/auth/login`), Đăng ký (`/auth/register`) và chuyển tab** | Layout chung `AuthMotionScope` giữ lớp vẽ dùng chung để giữ lớp VFX xuyên suốt khi chuyển tab hoặc sang màn tiếp nhận. Thanh chuyển tab **Đăng nhập / Đăng ký tài khoản** dùng **Tabs** trong layout dùng chung giữa `/auth/login` và `/auth/register`; điều hướng diễn ra ngay. Toàn bộ trường nhập liệu (`#login-identifier`, `#login-password`, `#reg-full-name`, `#reg-phone`, `#reg-email`, `#reg-password`, `#reg-confirm-password`) dùng **Input** (`sakuga-input.ts`: 3 vệt wedge góc trên phải + nảy nhẹ khi focus, bật khói bụi & mảnh tinh thể ở vị trí con trỏ khi gõ và che con trỏ mật khẩu bằng ký tự chấm `•`, giải phóng `will-change` ngay khi dừng). Nút CTA gửi biểu mẫu chính (**Đăng Nhập Vào Cinoragent** / **TẠO TÀI KHOẢN CINEMEMBER NGAY**) dùng **Button – Primary** (`sakuga-primary-button.ts`: ép phẳng khi nhấn, đảo khung tương phản Ferrari White trong 190ms lúc thả chuột/chạm kèm star burst cắt sau nút, 11 mảnh văng, 4 đám mây góc, chữ manga **ドン!**, bật lại kèm 3 vòng khói tan ở mốc 200ms) và gửi form ngay không trễ; `không` gọi `.done()` để bảo toàn tính trung tính chống dò tài khoản trước khi điều hướng hoặc sang màn tiếp nhận. Các nút **Tiếp tục với Google**, **Tiếp tục với Apple**, các nút hiện/ẩn mật khẩu (1 nút ở đăng nhập; 2 nút ở đăng ký) và **Gửi lại email xác minh** (khi ở trạng thái khả dụng) giữ **Button – Secondary**. Hộp kiểm **Ghi nhớ đăng nhập trên thiết bị này** (chữ chấm `ZUZA_WORD`, `will-change: transform` bật động) và hộp kiểm **Đồng ý Điều khoản dịch vụ & Chính sách bảo mật** giữ **Checkbox** khi nhấp/chạm. Chỉ báo hướng dẫn mật khẩu NFC, màn tiếp nhận trung tính và các liên kết rời trang giữ không gắn Sakuga. |
+| **S31 — Khôi phục mật khẩu (`/auth/forgot-password`, 008 / A-05)** | Vỏ wizard `ForgotPasswordWizardView` giữ `sakugaStyles.scope`, `<SakugaWedges />` và `<SakugaFxCanvas />` xuyên suốt 3 bước + màn hoàn tất (`START -> EMAIL -> OTP -> NEW_PASSWORD -> DONE`). Toàn bộ trường nhập liệu ở cả 3 bước (`#recovery-email-input` Bước 1, 6 ô nhập OTP Bước 2 căn tâm con trỏ từng ô, `#recovery-new-password` và `#recovery-confirm-password` Bước 3) dùng **Input** (`sakuga-input.ts`). Ba nút CTA gửi form chính (*Gửi mã xác thực OTP*, *Xác thực OTP*, *Lưu mật khẩu mới*) dùng **Button – Primary** (`sakuga-primary-button.ts`), kích hoạt tức thời theo nhấp/chạm mà không chặn hay trễ chuyển bước và **không** gọi `.done()` để giữ chuẩn chống dò tài khoản (`FR-003`). Trên Bước 2, hai nút thao tác phụ trong trang là **Thay đổi địa chỉ email** và **Gửi lại mã OTP** (khi khả dụng ngoài cooldown và không `disabled`/đang gửi) giữ **Button – Secondary**; trên Bước 3, hai nút hiện/ẩn mật khẩu giữ **Button – Secondary**. Bộ đếm chờ gửi lại, hotline CSKH `1900-CINORA`, màn hoàn tất `DONE` và các liên kết rời trang (*Quay lại Đăng nhập*, *Khám phá phim với tư cách Khách*, *Đăng nhập với mật khẩu mới*) không gắn Sakuga. |
 
 Trên màn tiếp nhận đăng ký, **Nhập mã OTP xác minh email** dùng **Button – Primary**.
 **Quay về đăng nhập**, **Khôi phục mật khẩu** và **Gửi lại email xác minh** khi khả dụng dùng
@@ -60,8 +65,11 @@ nhấn nút và các ô email/OTP có thể chỉnh sửa dùng **Input**. Màn 
 Layout Web giữ lớp vẽ riêng của luồng xác thực qua điều hướng tức thì.
 Xem [chuẩn chuyển động A-02](../04-standards/motion-design.md).
 
-Phản hồi Sakuga ở đợt tích hợp này dành cho nhấp và chạm. Điều hướng bằng bàn phím và chế độ giảm
-chuyển động vẫn thực hiện tác vụ tức thì và giữ chỉ báo focus.
+Phản hồi Sakuga ở đợt tích hợp này là lớp trang trí SVG/canvas không chặn thao tác dành cho nhấp,
+chạm và nhập liệu (`Input` / `Button – Primary` / `Button – Secondary` / `Tabs` / `Checkbox`), luôn xóa
+`will-change` và `transform` khi ổn định; mọi điều khiển trạng thái biểu mẫu, điều hướng, thao tác bàn
+phím cho nút/tab/checkbox và chế độ `prefers-reduced-motion: reduce` luôn giữ ngưỡng `Level 1 — Minimal`
+(tức thời hoặc `100ms – 200ms`) và bảo toàn chỉ báo focus.
 
 ## Alternatives Considered
 
@@ -76,8 +84,7 @@ chuyển động vẫn thực hiện tác vụ tức thì và giữ chỉ báo f
   bộ token chung cho màu sắc.
 - Sakuga VFX cung cấp các mẫu phản hồi cho điều khiển Web. Khả năng áp dụng vào các chuyển cảnh như
   hé lộ tiêu đề, hé lộ khi cuộn và đổi nền header cần được đối chiếu theo từng mẫu.
-- Phạm vi tích hợp đã triển khai gồm S01, header Customer Web, bề mặt đăng nhập và đăng ký S31 cùng thanh chuyển tab
-  `/auth/login` ↔ `/auth/register`. Các bề mặt khác tiếp tục dùng chuyển động đã duyệt cho đến khi có mẫu phù hợp.
+- Phạm vi tích hợp đã triển khai gồm S01, header Customer Web và đầy đủ cụm xác thực S31 (`/auth/login`, `/auth/register`, `/auth/forgot-password`): `Tabs` cho chuyển tab đăng nhập/đăng ký, `Checkbox` cho các hộp kiểm, `Button – Secondary` cho nút phụ/ẩn-hiện mật khẩu/gửi lại khả dụng, `Button – Primary` (`sakuga-primary-button.ts`) cho các nút CTA gửi form chính và `Input` (`sakuga-input.ts`) cho toàn bộ ô nhập liệu & 6 ô OTP. Các bề mặt khác tiếp tục dùng chuyển động đã duyệt cho đến khi có mẫu phù hợp.
 - Customer Web tích hợp các mẫu đã chọn từ mã nguồn cùng thông báo MIT. Thêm gói hoặc áp dụng mẫu
   cho bề mặt khác tiếp tục theo chuẩn chuyển động và phạm vi đã duyệt.
 
@@ -88,3 +95,5 @@ chuyển động vẫn thực hiện tác vụ tức thì và giữ chỉ báo f
   [thông báo giấy phép MIT đi cùng Customer Web](../../apps/customer-web/public/third-party-licenses/sakuga-vfx.txt).
 - [Chuẩn chuyển động của dự án](../04-standards/motion-design.md).
 - [PR #16 — Chuyển động Customer Web và layout dùng chung](https://github.com/NhiBuaa/movie-booking-agent/pull/16).
+- [PR #18 — Áp dụng Sakuga cho trang chủ và header](https://github.com/NhiBuaa/movie-booking-agent/pull/18).
+- [PR #20 — Áp dụng Sakuga cho đăng nhập S31 và thanh chuyển tab Auth](https://github.com/NhiBuaa/movie-booking-agent/pull/20).

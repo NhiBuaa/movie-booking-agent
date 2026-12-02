@@ -71,6 +71,45 @@ export function isUsableAccountStatus(status: string): status is 'ACTIVE' | 'PEN
   return status === AccountStatus.ACTIVE || status === AccountStatus.PENDING_CLOSURE;
 }
 
+export interface UserMfaRequirement {
+  requiresMfa: boolean;
+  hasVerifiedTwoFactor: boolean;
+  hasMfaMandatoryRole: boolean;
+}
+
+/**
+ * Evaluates authoritative Identity MFA enforcement per NFR-SEC-01 §9.14.2 & §9.14.6
+ * and 008 FR-013:
+ * - Accounts with verified MFA (`two_factors.verified = true`) always require second factor.
+ * - Elevated/operational roles (`role_code <> 'CUSTOMER'`) require MFA at sign-in.
+ */
+export async function readUserMfaRequirement(
+  executor: Pick<pg.PoolClient, 'query'>,
+  userId: string
+): Promise<UserMfaRequirement> {
+  const res = await executor.query<{
+    has_verified_two_factor: boolean;
+    has_mfa_mandatory_role: boolean;
+  }>(
+    `SELECT
+       EXISTS(
+         SELECT 1 FROM "two_factors" WHERE "user_id" = $1::uuid AND "verified" = true
+       ) AS has_verified_two_factor,
+       EXISTS(
+         SELECT 1 FROM "user_role_assignments" WHERE "user_id" = $1::uuid AND "role_code" <> 'CUSTOMER'
+       ) AS has_mfa_mandatory_role`,
+    [userId]
+  );
+  const row = res.rows[0];
+  const hasVerifiedTwoFactor = Boolean(row?.has_verified_two_factor);
+  const hasMfaMandatoryRole = Boolean(row?.has_mfa_mandatory_role);
+  return {
+    requiresMfa: hasVerifiedTwoFactor || hasMfaMandatoryRole,
+    hasVerifiedTwoFactor,
+    hasMfaMandatoryRole,
+  };
+}
+
 export function mapJoinedRowToAuthoritativeSession(
   row: SessionJoinedRow,
   now: Date

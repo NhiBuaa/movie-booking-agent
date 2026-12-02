@@ -16,44 +16,55 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import type { MovieDetailData } from '../model/types.ts';
-import { S22A_VIDEO_PLAYLIST, type MovieVideoItem } from '../model/media-fixtures.ts';
+import type { MovieVideoItem } from '../model/media-fixtures.ts';
+import panelStyles from '../../discovery/styles/discovery-panels.module.css';
 import styles from '../styles/movie-trailers.module.css';
 
 interface MovieTrailersViewProps {
   movie: MovieDetailData;
+  videos?: MovieVideoItem[];
 }
 
-export const MovieTrailersView: React.FC<MovieTrailersViewProps> = ({ movie }) => {
+export const MovieTrailersView: React.FC<MovieTrailersViewProps> = ({
+  movie,
+  videos: S22A_VIDEO_PLAYLIST = [],
+}) => {
   const [selectedVideoIndex, setSelectedVideoIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [volume, setVolume] = useState(85);
   const [isMuted, setIsMuted] = useState(false);
-  const [currentTimeSec, setCurrentTimeSec] = useState(74); // 01:14 per Figma specs
+  const [currentTimeSec, setCurrentTimeSec] = useState(0);
   const [captionsActive, setCaptionsActive] = useState(false);
   const [selectedResolution, setSelectedResolution] = useState('1080p Full HD');
   const [autoplay, setAutoplay] = useState(true);
 
-  const activeVideo: MovieVideoItem = S22A_VIDEO_PLAYLIST[selectedVideoIndex];
+  const activeVideo: MovieVideoItem | undefined =
+    S22A_VIDEO_PLAYLIST[selectedVideoIndex] ?? S22A_VIDEO_PLAYLIST[0];
+  const activeDuration = Math.max(1, activeVideo?.durationSeconds ?? 1);
   const scrubberRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const movieFormatsLabel = movie.formats.length > 0 ? movie.formats.join(' · ') : '2D';
+  const primaryFormatLabel = movie.formats[0] ?? '2D';
+  const isDirectVideo = Boolean(
+    activeVideo?.videoUrl && /\.(mp4|webm|ogg|mov)(\?|$)/i.test(activeVideo.videoUrl),
+  );
 
-  // Auto increment simulated playback if playing
   useEffect(() => {
-    let interval: NodeJS.Timeout | null = null;
+    const el = videoRef.current;
+    if (!el || !isDirectVideo) return;
+    el.muted = isMuted;
+    el.volume = Math.min(1, Math.max(0, volume / 100));
+  }, [volume, isMuted, isDirectVideo]);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || !isDirectVideo) return;
     if (isPlaying) {
-      interval = setInterval(() => {
-        setCurrentTimeSec((prev) => {
-          if (prev >= activeVideo.durationSeconds) {
-            setIsPlaying(false);
-            return 0;
-          }
-          return prev + 1;
-        });
-      }, 1000);
+      void el.play().catch(() => setIsPlaying(false));
+    } else {
+      el.pause();
     }
-    return () => {
-      if (interval) clearInterval(interval);
-    };
-  }, [isPlaying, activeVideo.durationSeconds]);
+  }, [isPlaying, isDirectVideo, selectedVideoIndex]);
 
   const formatTime = (secs: number) => {
     const m = Math.floor(secs / 60);
@@ -61,20 +72,24 @@ export const MovieTrailersView: React.FC<MovieTrailersViewProps> = ({ movie }) =
     return `${m < 10 ? '0' : ''}${m}:${s < 10 ? '0' : ''}${s}`;
   };
 
-  const playedPercent = Math.min(100, Math.max(0, (currentTimeSec / activeVideo.durationSeconds) * 100));
+  const playedPercent = Math.min(100, Math.max(0, (currentTimeSec / activeDuration) * 100));
 
   const handleSelectVideo = (index: number) => {
     setSelectedVideoIndex(index);
     setCurrentTimeSec(0);
-    setIsPlaying(true);
+    setIsPlaying(false);
   };
 
   const handleScrubberClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!scrubberRef.current) return;
+    if (!scrubberRef.current || !activeVideo) return;
     const rect = scrubberRef.current.getBoundingClientRect();
     const clickX = e.clientX - rect.left;
     const pct = Math.min(1, Math.max(0, clickX / rect.width));
-    setCurrentTimeSec(Math.round(pct * activeVideo.durationSeconds));
+    const targetSec = Math.round(pct * activeDuration);
+    setCurrentTimeSec(targetSec);
+    if (videoRef.current && isDirectVideo) {
+      videoRef.current.currentTime = targetSec;
+    }
   };
 
   return (
@@ -99,7 +114,7 @@ export const MovieTrailersView: React.FC<MovieTrailersViewProps> = ({ movie }) =
             <div className={styles.movieMetaGroup}>
               <h1 className={styles.movieTitle}>{movie.title}</h1>
               <p className={styles.movieMetaRow1}>
-                {movie.durationMinutes} phút · {movie.ageRating} · IMAX Laser 2D · Phụ đề tiếng Việt
+                {movie.durationMinutes} phút · {movie.ageRating} · {movieFormatsLabel} · Phụ đề tiếng Việt
               </p>
               <p className={styles.movieMetaRow2}>
                 Đạo diễn: {movie.director} · Khởi chiếu: {movie.releaseDate}
@@ -142,7 +157,9 @@ export const MovieTrailersView: React.FC<MovieTrailersViewProps> = ({ movie }) =
         {/* 03 / Video playlist sidebar (Figma Node 577:870) */}
         <aside className={styles.sidebarPlaylist} aria-label="Danh sách video phim">
           <div className={styles.sidebarHeader}>
-            <h2 className={styles.sidebarHeading}>DANH SÁCH VIDEO (04)</h2>
+            <h2 className={styles.sidebarHeading}>
+              DANH SÁCH VIDEO ({String(S22A_VIDEO_PLAYLIST.length).padStart(2, '0')})
+            </h2>
             <button
               type="button"
               className={styles.autoplayToggle}
@@ -167,13 +184,17 @@ export const MovieTrailersView: React.FC<MovieTrailersViewProps> = ({ movie }) =
                   aria-current={isActive ? 'true' : undefined}
                 >
                   <div className={styles.thumbnailContainer}>
-                    <Image
-                      src={video.thumbnailUrl}
-                      alt=""
-                      fill
-                      sizes="80px"
-                      className={styles.thumbnailImg}
-                    />
+                    {video.thumbnailUrl ? (
+                      <Image
+                        src={video.thumbnailUrl}
+                        alt=""
+                        fill
+                        sizes="80px"
+                        className={styles.thumbnailImg}
+                      />
+                    ) : (
+                      <div className={panelStyles.mediaPlaceholder}>VIDEO</div>
+                    )}
                     <div className={styles.thumbnailPlayOverlay}>
                       <Play
                         size={14}
@@ -206,38 +227,92 @@ export const MovieTrailersView: React.FC<MovieTrailersViewProps> = ({ movie }) =
             data-testid="sidebar-to-gallery-link"
           >
             <ImageIcon size={14} aria-hidden="true" />
-            <span>XEM TOÀN BỘ 24 ẢNH HẬU TRƯỜNG →</span>
+            <span>XEM THƯ VIỆN ẢNH PHIM ({movie.galleryCount}) →</span>
           </Link>
         </aside>
 
         {/* Right Section: 04. Player + 05. Controls + 06. Synopsis */}
         <div className={styles.playerColumn}>
-          {/* 04 / Cinematic video player (Figma Node 577:908) */}
+          {!activeVideo ? (
+            <div className={panelStyles.panelCard}>
+              <p className={panelStyles.eyebrowDanger}>
+                Chưa có trailer được duyệt
+              </p>
+              <p className={panelStyles.bodyCopy}>
+                Phim {movie.title} hiện chưa có video trailer hoặc teaser công khai từ Catalog.
+              </p>
+              <div className={panelStyles.actionRow}>
+                <Link
+                  href={`/movies/${movie.slug}#showtimes`}
+                  className={styles.actionBookBtn}
+                >
+                  <span>XEM LỊCH CHIẾU &amp; ĐẶT VÉ</span>
+                  <ArrowRight size={14} aria-hidden="true" />
+                </Link>
+              </div>
+            </div>
+          ) : (
+            <>
+          {/* 04 / Cinematic video player */}
           <div className={styles.videoPlayerViewport}>
-            <Image
-              src={activeVideo.thumbnailUrl}
-              alt={activeVideo.title}
-              fill
-              priority
-              className={styles.videoBackdrop}
-              sizes="980px"
-            />
+            {isDirectVideo ? (
+              <video
+                ref={videoRef}
+                src={activeVideo.videoUrl}
+                poster={activeVideo.thumbnailUrl || undefined}
+                playsInline
+                preload="metadata"
+                className={styles.videoBackdrop}
+                onTimeUpdate={(e) => setCurrentTimeSec(Math.floor(e.currentTarget.currentTime))}
+                onEnded={() => {
+                  setIsPlaying(false);
+                  if (autoplay && selectedVideoIndex + 1 < S22A_VIDEO_PLAYLIST.length) {
+                    setSelectedVideoIndex(selectedVideoIndex + 1);
+                  }
+                }}
+              />
+            ) : activeVideo.thumbnailUrl ? (
+              <Image
+                src={activeVideo.thumbnailUrl}
+                alt={activeVideo.title}
+                fill
+                priority
+                className={styles.videoBackdrop}
+                sizes="980px"
+              />
+            ) : (
+              <div className={panelStyles.heroFallbackBg} />
+            )}
             <div className={styles.videoVignette} />
 
             <div className={styles.formatBadgeTopRight}>
-              IMAX LASER 2D
+              {primaryFormatLabel.toUpperCase()}
             </div>
 
-            {/* Center Big Play Button */}
-            {!isPlaying ? (
-              <button
-                type="button"
-                className={styles.bigPlayBtn}
-                onClick={() => setIsPlaying(true)}
-                aria-label="Bắt đầu phát video"
-              >
-                <Play size={28} fill="#ffffff" color="#ffffff" style={{ marginLeft: 4 }} aria-hidden="true" />
-              </button>
+            {isDirectVideo ? (
+              !isPlaying ? (
+                <button
+                  type="button"
+                  className={styles.bigPlayBtn}
+                  onClick={() => setIsPlaying(true)}
+                  aria-label="Bắt đầu phát video"
+                >
+                  <Play size={28} fill="#ffffff" color="#ffffff" style={{ marginLeft: 4 }} aria-hidden="true" />
+                </button>
+              ) : (
+                <div
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                  }}
+                  onClick={() => setIsPlaying(false)}
+                  title="Nhấn để tạm dừng"
+                />
+              )
             ) : (
               <div
                 style={{
@@ -246,18 +321,25 @@ export const MovieTrailersView: React.FC<MovieTrailersViewProps> = ({ movie }) =
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  cursor: 'pointer',
                 }}
-                onClick={() => setIsPlaying(false)}
-                title="Nhấn để tạm dừng"
               >
-                {/* Playing overlay indicator */}
+                <a
+                  href={activeVideo.videoUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={styles.actionBookBtn}
+                  data-testid="external-trailer-link"
+                >
+                  <Play size={14} fill="#ffffff" color="#ffffff" aria-hidden="true" />
+                  <span>MỞ VIDEO TỪ NGUỒN CHÍNH ({activeVideo.duration})</span>
+                </a>
               </div>
             )}
           </div>
 
-          {/* 05 / Video controls & scrubber (Figma Node 577:923) */}
-          <div className={styles.controlsBar} aria-label="Điều khiển video">
+          {/* 05 / Video controls & scrubber (shown for direct video streams) */}
+          {isDirectVideo && (
+            <div className={styles.controlsBar} aria-label="Điều khiển video">
             {/* Scrubber progress bar */}
             <div
               className={styles.scrubberTrackContainer}
@@ -359,6 +441,7 @@ export const MovieTrailersView: React.FC<MovieTrailersViewProps> = ({ movie }) =
                 <button
                   type="button"
                   className={styles.controlIconBtn}
+                  onClick={() => videoRef.current?.requestFullscreen?.()}
                   aria-label="Toàn màn hình"
                 >
                   <Maximize size={16} aria-hidden="true" />
@@ -366,6 +449,7 @@ export const MovieTrailersView: React.FC<MovieTrailersViewProps> = ({ movie }) =
               </div>
             </div>
           </div>
+          )}
 
           {/* 06 / Film synopsis & booking CTA (Figma Node 577:943) */}
           <div className={styles.synopsisCtaBar}>
@@ -384,6 +468,8 @@ export const MovieTrailersView: React.FC<MovieTrailersViewProps> = ({ movie }) =
               <ArrowRight size={14} aria-hidden="true" />
             </Link>
           </div>
+            </>
+          )}
         </div>
       </main>
     </div>
