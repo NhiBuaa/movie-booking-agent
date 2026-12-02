@@ -284,4 +284,15 @@ describe('T038/T039 Personalization BFF Routes & Late-Response Guard', () => {
       true,
     );
   });
+
+  it('PR-28-R04 accepts unranked fallback results while personalization is on', () => {
+    const active = { scopeMarker: 'account:current', stateRevision: 5, mode: 'ON' as const };
+    const response = {
+      executionMode: 'SOURCE_FALLBACK' as const,
+      scopeMarker: active.scopeMarker, stateRevision: 0, personalizationApplied: false,
+    };
+    assert.equal(shouldAcceptDiscoveryResponse({ active, response }), true);
+    assert.equal(shouldAcceptDiscoveryResponse({ active, response: { ...response, personalizationApplied: true } }), false);
+    assert.equal(shouldAcceptDiscoveryResponse({ active, response: { ...response, scopeMarker: 'account:previous' } }), false);
+  });
 });

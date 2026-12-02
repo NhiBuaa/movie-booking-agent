@@ -23,7 +23,7 @@ const ISSUE_MESSAGES: Record<string, string> = {
   REVIEWS_UNAVAILABLE:
     'Đánh giá cộng đồng tạm thời chưa sẵn sàng.',
   SEARCH_INDEX_DEGRADED:
-    'Chỉ mục tìm kiếm nâng cao đang bận; hệ thống đang dùng kết quả đối chiếu trực tiếp từ nguồn chính.',
+    'Chỉ mục tìm kiếm đang gián đoạn. Bạn vẫn có thể tìm theo tên hoặc tên gọi khác và dùng bộ lọc. Tìm theo nội dung, sửa lỗi gõ và xếp hạng cá nhân hóa đang tạm dừng.',
   INDEX_UNAVAILABLE:
     'Chỉ mục tìm kiếm đang gián đoạn; kết quả đã đối chiếu trực tiếp từ nguồn chính.',
   SEMANTIC_UNAVAILABLE:

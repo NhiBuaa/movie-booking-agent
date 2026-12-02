@@ -16,16 +16,18 @@ export interface ActivePersonalizationSnapshot {
  */
 export function shouldAcceptDiscoveryResponse(params: {
   active: ActivePersonalizationSnapshot;
-  response: Pick<DiscoveryPage, 'scopeMarker' | 'stateRevision' | 'personalizationApplied'>;
+  response: Pick<DiscoveryPage, 'scopeMarker' | 'stateRevision' | 'personalizationApplied'> &
+    Partial<Pick<DiscoveryPage, 'executionMode'>>;
 }): boolean {
   const { active, response } = params;
+  if (response.scopeMarker !== active.scopeMarker) return false;
+  if (response.executionMode === 'SOURCE_FALLBACK') {
+    return !response.personalizationApplied;
+  }
   if (active.mode === 'OFF' && response.personalizationApplied) {
     return false;
   }
-  if (response.scopeMarker !== active.scopeMarker || response.stateRevision < active.stateRevision) {
-    return false;
-  }
-  return true;
+  return response.stateRevision >= active.stateRevision;
 }
 
 export async function fetchPersonalizationState(): Promise<PersonalizationState | null> {

@@ -639,7 +639,7 @@ export class DiscoverySearchService {
     let effectiveScopeMarker =
       scope.scopeType === 'PUBLIC' ? 'public:default' : scope.scopeMarker;
 
-    if (this.personalizationHook) {
+    if (executionMode !== 'SOURCE_FALLBACK' && this.personalizationHook) {
       const tied = await this.personalizationHook(ranked, scope, {
         now: options.now,
         sort: queryInput.sort,

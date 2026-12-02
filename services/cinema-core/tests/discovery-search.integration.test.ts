@@ -8,6 +8,7 @@ import { seedCinemaCoreDiscoveryFixtures } from '../src/db/seed.ts';
 import { createCinemaCoreApp } from '../src/main.ts';
 import { PublicShowtimesRepository } from '../src/discovery/public-showtimes.ts';
 import { SemanticSearchAdapter } from '../src/discovery/semantic-search.ts';
+import { GuestLeaseStore, InMemoryLeaseKv } from '../src/discovery/personalization/guest-lease.ts';
 
 describe('T016 Cinema Core — Hybrid Search, Exact-First Ranking, Post-Filter Pagination & Fallback', () => {
   let pgContainer: StartedPostgreSqlContainer | null = null;
@@ -18,6 +19,7 @@ describe('T016 Cinema Core — Hybrid Search, Exact-First Ranking, Post-Filter P
   let catalogUrl = '';
   let typesenseUrl = '';
   let failTypesense = false;
+  const leaseKv = new InMemoryLeaseKv();
 
   const catalogMovies = [
     {
@@ -187,6 +189,7 @@ describe('T016 Cinema Core — Hybrid Search, Exact-First Ranking, Post-Filter P
 
     app = await createCinemaCoreApp({
       pool,
+      leaseKv,
       catalogServiceUrl: catalogUrl,
       typesenseUrl,
       typesenseApiKey: 'test_key',
@@ -343,6 +346,33 @@ describe('T016 Cinema Core — Hybrid Search, Exact-First Ranking, Post-Filter P
       expect(embed).not.toHaveBeenCalled();
     } finally {
       embed.mockRestore();
+      failTypesense = false;
+    }
+  });
+
+  it('PR-28-R04 keeps fallback public for a guest with an active learned profile', async () => {
+    const guestStore = new GuestLeaseStore(leaseKv);
+    const { leaseId, scopeMarker, stateRevision } = await guestStore.setMode({ mode: 'ON' });
+    expect(await guestStore.recordSignal(
+      leaseId!, { signalType: 'MOVIE_VIEW', genre: 'Tâm lý' }, new Date(), stateRevision,
+    )).toMatchObject({ accepted: true });
+    const request = () => app.inject({
+      method: 'POST', url: '/internal/discovery/search',
+      headers: {
+        'x-internal-service-key': 'test_internal_key',
+        'x-discovery-scope-type': 'GUEST',
+        'x-discovery-scope-marker': scopeMarker,
+        'x-discovery-guest-lease-id': leaseId,
+      },
+      payload: { query: 'Chuyen tau dem' },
+    });
+    expect((await request()).json().personalizationApplied).toBe(true);
+    failTypesense = true;
+    try {
+      expect((await request()).json()).toMatchObject({
+        executionMode: 'SOURCE_FALLBACK', scopeMarker, personalizationApplied: false,
+      });
+    } finally {
       failTypesense = false;
     }
   });
