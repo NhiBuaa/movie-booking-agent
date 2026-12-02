@@ -26,7 +26,7 @@ describe('T037 — AUD-03 Mandatory Rollback, Audit Relay & Identity F4 Fault Re
 
   beforeEach(async () => {
     await env.pool.query(
-      `TRUNCATE TABLE audit_outbox_events, outbox_events, password_recovery_verify_intakes, password_recovery_intake_requests, password_recovery_reset_grants, claim_check_payloads, sessions, accounts, verifications, users RESTART IDENTITY CASCADE`
+      `TRUNCATE TABLE password_recovery_audit_outbox_events, outbox_events, password_recovery_verify_intakes, password_recovery_intake_requests, password_recovery_reset_grants, password_recovery_claim_check_payloads, sessions, accounts, verifications, users RESTART IDENTITY CASCADE`
     );
     await env.redis.flushdb();
   });
@@ -155,12 +155,12 @@ describe('T037 — AUD-03 Mandatory Rollback, Audit Relay & Identity F4 Fault Re
     expect(outboxAfter.rowCount).toBe(0);
   });
 
-  it('forwards PENDING audit_outbox_events without dropping on transient failure and purges expired rows after retention', async () => {
+  it('forwards PENDING password_recovery_audit_outbox_events without dropping on transient failure and purges expired rows after retention', async () => {
     const idPending = generateUUIDv7();
     const idExpired = generateUUIDv7();
 
     await env.pool.query(
-      `INSERT INTO audit_outbox_events (
+      `INSERT INTO password_recovery_audit_outbox_events (
          id, event_type, request_id, actor_user_id, actor_scope, target_type, target_id, outcome, reason_code, expires_at
        ) VALUES
          ($1::uuid, 'PASSWORD_RESET_REQUESTED', 'req-relay-1', NULL, 'ACT-GUEST/CUSTOMER_WEB', 'VERIFICATION_OTP', NULL, 'SUCCESS', 'ACCEPTED', clock_timestamp() + interval '30 days'),
@@ -174,7 +174,7 @@ describe('T037 — AUD-03 Mandatory Rollback, Audit Relay & Identity F4 Fault Re
     await expect(failingWorker.runOnce()).rejects.toThrow('AUDIT_SINK_DOWN');
 
     // Both rows preserved on rollback when forwardBatch throws
-    const midCount = await env.pool.query(`SELECT id FROM audit_outbox_events`);
+    const midCount = await env.pool.query(`SELECT id FROM password_recovery_audit_outbox_events`);
     expect(midCount.rowCount).toBe(2);
 
     const forwarded: Array<{ eventType: string; requestId: string }> = [];
@@ -190,7 +190,7 @@ describe('T037 — AUD-03 Mandatory Rollback, Audit Relay & Identity F4 Fault Re
     expect(forwarded).toEqual([{ eventType: 'PASSWORD_RESET_REQUESTED', requestId: 'req-relay-1' }]);
 
     const remaining = await env.pool.query<{ id: string; delivery_status: string }>(
-      `SELECT id, delivery_status FROM audit_outbox_events`
+      `SELECT id, delivery_status FROM password_recovery_audit_outbox_events`
     );
     expect(remaining.rows).toEqual([{ id: idPending, delivery_status: 'FORWARDED' }]);
 

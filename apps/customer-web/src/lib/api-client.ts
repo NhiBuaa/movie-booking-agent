@@ -19,7 +19,7 @@ import type {
   SeatMapDto,
 } from '@platform/contracts';
 
-class ApiClientError extends Error {
+export class ApiClientError extends Error {
   code: string;
   status: number;
   details?: unknown;

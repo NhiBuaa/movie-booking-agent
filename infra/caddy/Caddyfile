@@ -18,22 +18,32 @@
 		respond 404
 	}
 
-	# Strip incoming client-supplied X-Caddy-Verified-Client-IP before reverse_proxy sets {client_ip}
-	# (In Caddy reverse_proxy, header_up deletions apply after sets.)
-	request_header -X-Caddy-Verified-Client-IP
+	handle /api/v1/notifications/webhooks/resend {
+		@notPost not method POST
+		respond @notPost 405
+		reverse_proxy notification-service:4020
+	}
 
-	reverse_proxy {$CADDY_UPSTREAM:edge-signer:3010} {
-		header_up -X-Verified-Client-IP
-		header_up -X-Edge-Proxy-Timestamp
-		header_up -X-Edge-Proxy-Signature
-		header_up -X-Edge-Client-Ip-Ts
-		header_up -X-Edge-Client-Ip-Sig
-		header_up -X-Original-Client-IP
-		header_up -X-Forwarded-For
-		header_up -X-Real-IP
-		header_up -Forwarded
-		header_up -CF-Connecting-IP
-		header_up -True-Client-IP
-		header_up X-Caddy-Verified-Client-IP {client_ip}
+	handle {
+		@verification path /api/auth/verification/*
+		route {
+			request_header -X-Caddy-Verified-Client-IP
+			request_header -X-Verification-Ingress-Key
+			request_header @verification X-Verification-Ingress-Key {env.VERIFICATION_INGRESS_KEY}
+			reverse_proxy {$CADDY_UPSTREAM:edge-signer:3010} {
+				header_up -X-Verified-Client-IP
+				header_up -X-Edge-Proxy-Timestamp
+				header_up -X-Edge-Proxy-Signature
+				header_up -X-Edge-Client-Ip-Ts
+				header_up -X-Edge-Client-Ip-Sig
+				header_up -X-Original-Client-IP
+				header_up -X-Forwarded-For
+				header_up -X-Real-IP
+				header_up -Forwarded
+				header_up -CF-Connecting-IP
+				header_up -True-Client-IP
+				header_up X-Caddy-Verified-Client-IP {client_ip}
+			}
+		}
 	}
 }

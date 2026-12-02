@@ -1,0 +1,1 @@
+ALTER TABLE "email_delivery_attempts" ADD COLUMN "resend_correlation_enabled" boolean DEFAULT false NOT NULL;

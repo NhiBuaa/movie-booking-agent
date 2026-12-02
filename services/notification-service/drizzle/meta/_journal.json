@@ -1,0 +1,34 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1796040958934,
+      "tag": "0000_crazy_jazinda",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796049483024,
+      "tag": "0001_notification_hardening",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796053721660,
+      "tag": "0002_webhook_receipts_and_alert_leases",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796114911173,
+      "tag": "0003_resend_webhook_correlation",
+      "breakpoints": true
+    }
+  ]
+}

@@ -2,13 +2,14 @@
 import crypto from 'node:crypto';
 import https from 'node:https';
 import type { AddressInfo } from 'node:net';
-import { UNIFIED_REGISTRATION_SUCCESS_MESSAGE } from '@platform/contracts';
-import { describe, expect, it } from 'vitest';
+import { UNIFIED_REGISTRATION_SUCCESS_MESSAGE, UNIFIED_VERIFICATION_RESEND_MESSAGE } from '@platform/contracts';
+import { describe, expect, it, vi } from 'vitest';
 import { generateMtlsBundleInMemory } from '@platform/contracts/server/local-mtls-pki';
 import { createAuthFacadeHandler } from '../src/server/identity-client.ts';
 import { resolveIdentityTransportFetch } from '../src/server/identity-mtls-fetch.ts';
 import { verifyRecoveryBffEdgeProof } from '../src/server/recovery-bff-guard.ts';
 import { createRegisterBffHandler } from '../src/server/register-bff.ts';
+import { handleVerificationRequestBff } from '../src/server/verification-bff.ts';
 
 const EDGE_SECRET = 'test_edge_proxy_hmac_secret_at_least_32_chars_ok';
 const BASE_ENV: Record<string, string> = {
@@ -39,6 +40,58 @@ function signEdgeHeaders(params: {
 }
 
 describe('T038 — Edge Ingress HMAC Client IP Trust & Method/Path Binding (PR-25-R04)', () => {
+  it('forwards the signed client IP for verification and retains the Caddy ingress check', async () => {
+    vi.stubEnv('EDGE_SIGNER_REQUIRED', 'true');
+    vi.stubEnv('EDGE_PROXY_HMAC_SECRET', EDGE_SECRET);
+    const verificationKey = 'dedicated-a02-internal-key-at-least-32';
+    vi.stubEnv('INTERNAL_SERVICE_KEY', verificationKey);
+    vi.stubEnv('WEB_BFF_INTERNAL_SERVICE_KEY', BASE_ENV.WEB_BFF_INTERNAL_SERVICE_KEY);
+    try {
+      const pathname = '/api/auth/verification/request';
+      const signed = signEdgeHeaders({
+        canonicalIp: '203.0.113.88',
+        tsSec: Math.floor(Date.now() / 1000),
+        pathname,
+      });
+      const ingressKey = 'synthetic-verification-ingress-key-01';
+      const forwarded: Array<{ ip: string | null; key: string | null }> = [];
+      const deps = {
+        identityServiceUrl: 'http://127.0.0.1:4001',
+        trustProxy: true,
+        ingressKey,
+        fetchImpl: (async (_url, init) => {
+          const upstream = new Headers(init?.headers);
+          forwarded.push({ ip: upstream.get('x-original-client-ip'), key: upstream.get('x-internal-service-key') });
+          return Response.json({
+            accepted: true,
+            message: UNIFIED_VERIFICATION_RESEND_MESSAGE,
+            cooldownSeconds: 60,
+          });
+        }) satisfies typeof fetch,
+      };
+      const send = (headers: Record<string, string>) =>
+        handleVerificationRequestBff(new Request('http://localhost:3000' + pathname, {
+          method: 'POST',
+          headers: {
+            Origin: 'http://localhost:3000',
+            'Content-Type': 'application/json',
+            ...headers,
+          },
+          body: JSON.stringify({ email: 'customer@example.test' }),
+        }), deps);
+
+      expect((await send({ ...signed, 'x-verification-ingress-key': ingressKey })).status).toBe(200);
+      expect((await send({ ...signed, 'x-real-ip': '192.0.2.9' })).status).toBe(403);
+      expect((await send({
+        'x-verification-ingress-key': ingressKey,
+        'x-real-ip': '192.0.2.9',
+      })).status).toBe(503);
+      expect(forwarded).toEqual([{ ip: '203.0.113.88', key: verificationKey }]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('accepts validly signed IPv4/IPv6 headers bound to method & pathname and ignores spoofed headers', () => {
     const nowSec = 1_764_500_000;
     const pathname = '/api/auth/forgot-password/request';

@@ -133,7 +133,7 @@ CREATE INDEX IF NOT EXISTS "two_factor_challenges_user_pending_idx"
   ON "two_factor_challenges" USING btree ("user_id")
   WHERE "status" = 'PENDING';
 --> statement-breakpoint
-CREATE TABLE IF NOT EXISTS "claim_check_payloads" (
+CREATE TABLE IF NOT EXISTS "password_recovery_claim_check_payloads" (
   "id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   "user_id" uuid NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
   "reference_id" uuid NOT NULL,
@@ -159,7 +159,7 @@ CREATE TABLE IF NOT EXISTS "claim_check_payloads" (
 );
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "claim_check_payloads_cleanup_idx"
-  ON "claim_check_payloads" USING btree ("expires_at")
+  ON "password_recovery_claim_check_payloads" USING btree ("expires_at")
   WHERE "purpose" = 'PASSWORD_RESET';
 --> statement-breakpoint
 CREATE TABLE IF NOT EXISTS "password_recovery_reset_grants" (
@@ -339,7 +339,7 @@ CREATE INDEX IF NOT EXISTS "outbox_revocation_seq_idx"
 CREATE INDEX IF NOT EXISTS "outbox_topic_created_idx"
   ON "outbox_events" USING btree ("topic", "created_at");
 --> statement-breakpoint
-CREATE TABLE IF NOT EXISTS "audit_outbox_events" (
+CREATE TABLE IF NOT EXISTS "password_recovery_audit_outbox_events" (
   "id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   "event_type" varchar(64) NOT NULL,
   "request_id" varchar(64) NOT NULL,
@@ -375,4 +375,4 @@ CREATE TABLE IF NOT EXISTS "audit_outbox_events" (
 );
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "audit_outbox_events_delivery_expires_idx"
-  ON "audit_outbox_events" USING btree ("delivery_status", "expires_at");
+  ON "password_recovery_audit_outbox_events" USING btree ("delivery_status", "expires_at");

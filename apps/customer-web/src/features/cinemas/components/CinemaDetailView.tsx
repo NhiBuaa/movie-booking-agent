@@ -4,16 +4,20 @@ import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { ArrowLeft, ArrowRight, MapPin, Phone, Car, Utensils, Accessibility, Film } from 'lucide-react';
-import type { CinemaDetail } from '../model/types.ts';
+import type { CinemaScheduleDay, CinemaVenue } from '../model/types.ts';
 import { observeCinemaReveal } from '../motion/cinema-reveal';
 import styles from '../styles/cinema-detail.module.css';
 
 interface CinemaDetailViewProps {
-  cinema: CinemaDetail;
+  cinema: CinemaVenue;
+  schedule: CinemaScheduleDay[];
 }
 
-export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) => {
-  const [activeDateId, setActiveDateId] = useState(cinema.availableDates[0]?.id || 'd1');
+const currency = new Intl.NumberFormat('vi-VN');
+
+export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema, schedule }) => {
+  const [activeDate, setActiveDate] = useState(schedule[0]?.date);
+  const activeDay = schedule.find((day) => day.date === activeDate) ?? schedule[0];
   const detailRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -51,24 +55,26 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
         </div>
 
         {/* 03. Editorial Billboard */}
-        <section className={styles.editorialBillboard} aria-label="Hình ảnh cụm rạp" data-cinema-reveal>
-          <Image
-            src={cinema.billboardImageUrl}
-            alt={cinema.name}
-            fill
-            priority
-            className={styles.billboardImage}
-            sizes="(max-width: 1440px) 100vw, 1440px"
-          />
-          <div className={styles.billboardScrim} />
-          <div className={styles.billboardTag}>{cinema.billboardTag}</div>
-        </section>
+        {cinema.billboardImageUrl && (
+          <section className={styles.editorialBillboard} aria-label="Hình ảnh cụm rạp" data-cinema-reveal>
+            <Image
+              src={cinema.billboardImageUrl}
+              alt={cinema.name}
+              fill
+              priority
+              className={styles.billboardImage}
+              sizes="(max-width: 1440px) 100vw, 1440px"
+            />
+            <div className={styles.billboardScrim} />
+            {cinema.billboardTag && <div className={styles.billboardTag}>{cinema.billboardTag}</div>}
+          </section>
+        )}
 
         {/* 04. Venue Info & Amenities */}
         <section className={styles.venueInfoCard} aria-label="Thông tin và tiện ích rạp" data-cinema-reveal>
           <div className={styles.venueTopRow}>
             <h1 className={styles.venueName}>{cinema.name}</h1>
-            <span className={styles.statusBadge}>{cinema.statusText}</span>
+            {cinema.statusText && <span className={styles.statusBadge}>{cinema.statusText}</span>}
           </div>
 
           <div className={styles.addressRow}>
@@ -76,32 +82,40 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
             <span>{cinema.address}</span>
           </div>
 
-          <div className={styles.actionsSubRow}>
-            <a
-              href={cinema.mapQuery}
-              target="_blank"
-              rel="noopener noreferrer"
-              className={styles.mapLink}
-            >
-              Xem bản đồ & Chỉ đường
-            </a>
-            <span style={{ color: '#8f8f8f' }}>·</span>
-            <span className={styles.hotlineText}>
-              <Phone size={14} style={{ display: 'inline', marginRight: 4, verticalAlign: 'middle' }} aria-hidden="true" />
-              Hotline: {cinema.hotline}
-            </span>
-          </div>
+          {(cinema.mapQuery || cinema.hotline) && (
+            <div className={styles.actionsSubRow}>
+              {cinema.mapQuery && (
+                <a
+                  href={cinema.mapQuery}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={styles.mapLink}
+                >
+                  Xem bản đồ & Chỉ đường
+                </a>
+              )}
+              {cinema.hotline && (
+                <span className={styles.hotlineText}>
+                  <Phone size={14} style={{ display: 'inline', marginRight: 4, verticalAlign: 'middle' }} aria-hidden="true" />
+                  Hotline: {cinema.hotline}
+                </span>
+              )}
+            </div>
+          )}
 
-          <div className={styles.amenitiesDivider} />
-
-          <div className={styles.amenitiesGrid}>
-            {cinema.amenities.map((item) => (
-              <div key={item.id} className={styles.amenityItem}>
-                {renderAmenityIcon(item.iconName)}
-                <span>{item.label}</span>
+          {cinema.amenities && cinema.amenities.length > 0 && (
+            <>
+              <div className={styles.amenitiesDivider} />
+              <div className={styles.amenitiesGrid}>
+                {cinema.amenities.map((item) => (
+                  <div key={item.id} className={styles.amenityItem}>
+                    {renderAmenityIcon(item.iconName)}
+                    <span>{item.label}</span>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
+            </>
+          )}
         </section>
 
         {/* 05. Showtimes calendar */}
@@ -109,14 +123,15 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
           <h2 className={styles.calendarTitle}>Lịch chiếu phim</h2>
 
           <div className={styles.datePillsRow}>
-            {cinema.availableDates.map((d) => (
+            {schedule.map((day) => (
               <button
-                key={d.id}
+                key={day.date}
                 type="button"
-                className={`${styles.datePill} ${activeDateId === d.id ? styles.datePillActive : ''}`}
-                onClick={() => setActiveDateId(d.id)}
+                aria-pressed={activeDay?.date === day.date}
+                className={`${styles.datePill} ${activeDay?.date === day.date ? styles.datePillActive : ''}`}
+                onClick={() => setActiveDate(day.date)}
               >
-                {d.label}
+                {day.label}
               </button>
             ))}
           </div>
@@ -124,7 +139,8 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
 
         {/* 06. Movies and Showtimes list */}
         <section className={styles.movieCardsList} aria-label="Danh sách phim và suất chiếu">
-          {cinema.movies.map((movie) => (
+          {!activeDay && <p>Rạp chưa có lịch chiếu công bố.</p>}
+          {activeDay?.movies.map((movie) => (
             <article key={movie.id} className={styles.movieShowtimeCard}>
               <div className={styles.moviePosterCol} data-cinema-reveal>
                 <Image
@@ -143,7 +159,6 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
                 </p>
                 <p className={styles.movieInfoText}>{movie.genres.join(', ')}</p>
                 <p className={styles.movieInfoText}>Đạo diễn: {movie.director}</p>
-                <p className={styles.movieInfoText}>{movie.language}</p>
                 <Link href={`/movies/${movie.slug}`} className={styles.detailLink}>
                   <span>Xem chi tiết phim</span>
                   <ArrowRight size={13} aria-hidden="true" />
@@ -153,28 +168,28 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
               <div className={styles.verticalDivider} />
 
               <div className={styles.showtimesCol}>
-                {movie.formats.map((group) => (
-                  <div key={group.id} className={styles.formatGroup}>
-                    <div className={styles.formatHeader}>
-                      {group.formatTitle} · {group.hallName} · {group.priceFromFormatted}
-                    </div>
+                {movie.groups.map(({ label, slots }) => (
+                  <div key={label} className={styles.formatGroup}>
+                    <div className={styles.formatHeader}>{label}</div>
 
                     <div className={styles.slotsRow}>
-                      {group.slots.map((slot) => (
-                        <Link
-                          key={slot.id}
-                          href={`/booking/${movie.slug}/seats?showtimeId=${slot.id}&cinemaId=${cinema.id}&time=${slot.time}`}
-                          className={`${styles.slotCard} ${slot.isHot ? styles.slotCardHot : ''}`}
-                          title={`Đặt vé suất ${slot.time}`}
-                        >
-                          <div className={styles.slotTimePrice}>
-                            {slot.time} · {slot.priceFormatted}
-                          </div>
-                          <div className={`${styles.slotSeats} ${slot.isHot ? styles.slotSeatsHot : ''}`}>
-                            Còn {slot.availableSeats} ghế trống
-                          </div>
-                        </Link>
-                      ))}
+                      {slots.map((slot) => {
+                        const label = `${slot.time} · ${currency.format(slot.pricing.standardPrice)} đ`;
+                        return slot.status === 'sold_out' ? (
+                          <span key={slot.showtimeId} className={styles.slotCard}>
+                            {label} · Hết chỗ
+                          </span>
+                        ) : (
+                          <Link
+                            key={slot.showtimeId}
+                            href={`/showtimes/${encodeURIComponent(slot.showtimeId)}/seats`}
+                            className={styles.slotCard}
+                            title={`Đặt vé suất ${slot.time}`}
+                          >
+                            <span className={styles.slotTimePrice}>{label}</span>
+                          </Link>
+                        );
+                      })}
                     </div>
                   </div>
                 ))}

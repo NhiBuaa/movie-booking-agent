@@ -11,7 +11,7 @@ import { runIdentityMigrations } from '../src/db/migrate.ts';
 
 const DRIZZLE_DIR = fileURLToPath(new URL('../drizzle', import.meta.url));
 
-async function createStagedMigrationsDir(upToIdx: 0 | 1 | 2 | 3 | 4): Promise<string> {
+async function createStagedMigrationsDir(upToIdx: 0 | 1 | 2 | 3 | 6 | 7): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), `ident-mig-${upToIdx}-`));
   const journalRaw = await fs.readFile(path.join(DRIZZLE_DIR, 'meta', '_journal.json'), 'utf8');
   const journal = JSON.parse(journalRaw) as {
@@ -51,7 +51,7 @@ async function dropDatabaseGracefully(adminPool: pg.Pool, dbName: string): Promi
   await adminPool.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
 }
 
-describe('T008 — Forward migration 006/007 (0000..0003) -> 0004 & PostgreSQL invariants', () => {
+describe('T008 — Forward migration to 0007 & PostgreSQL invariants', () => {
   let container: StartedPostgreSqlContainer;
   let adminPool: pg.Pool;
 
@@ -85,10 +85,10 @@ describe('T008 — Forward migration 006/007 (0000..0003) -> 0004 & PostgreSQL i
   }
 
   it.each([0, 1, 2, 3] as const)(
-    'migrates cleanly forward from baseline 000%i snapshot to 0004 preserving 006/007 rows',
+    'migrates cleanly forward from baseline 000%i snapshot to 0007 preserving A-01/A-03 rows',
     async (startIdx) => {
       const stagedStartDir = await createStagedMigrationsDir(startIdx);
-      const stagedFullDir = await createStagedMigrationsDir(4);
+      const stagedFullDir = await createStagedMigrationsDir(7);
 
       try {
         await withEphemeralDb(`test_mig_from_${startIdx}`, async (dbUrl, pool) => {
@@ -125,7 +125,7 @@ describe('T008 — Forward migration 006/007 (0000..0003) -> 0004 & PostgreSQL i
             );
           }
 
-          // Step forward to 0004
+          // Step forward to 0007.
           await runIdentityMigrations(dbUrl, stagedFullDir);
 
           const userRow = await pool.query(
@@ -188,6 +188,68 @@ describe('T008 — Forward migration 006/007 (0000..0003) -> 0004 & PostgreSQL i
     },
     60_000
   );
+
+  it('preserves deployed A-02 data and the notification publication when adding recovery', async () => {
+    const mainMigrations = await createStagedMigrationsDir(6);
+    try {
+      await withEphemeralDb('test_mig_a02_to_a05', async (dbUrl, pool) => {
+        await runIdentityMigrations(dbUrl, mainMigrations);
+        const id = crypto.randomUUID();
+        const challenge = crypto.randomUUID();
+        const claim = crypto.randomUUID();
+
+        await pool.query("INSERT INTO users (id, name, email) VALUES ($1, 'Existing', 'a02@example.com')", [id]);
+        await pool.query(
+          `INSERT INTO email_verification_challenges (id, user_id, email_snapshot, email_version, otp_hmac, expires_at)
+           VALUES ($1, $2, 'a02@example.com', 1, 'fixture-hmac', now() + interval '15 minutes')`,
+          [challenge, id]
+        );
+        await pool.query(
+          `INSERT INTO claim_check_payloads (claim_id, challenge_id, user_id, encrypted_payload, consume_count, expires_at)
+           VALUES ($1, $2, $3, 'fixture-cipher', 1, now() + interval '15 minutes')`,
+          [claim, challenge, id]
+        );
+
+        await runIdentityMigrations(dbUrl);
+        await runIdentityMigrations(dbUrl);
+        const preserved = await pool.query(
+          `SELECT c.purpose, c.consume_count, c.encrypted_payload, v.status
+           FROM claim_check_payloads c JOIN email_verification_challenges v ON v.id = c.challenge_id
+           WHERE c.claim_id = $1`,
+          [claim]
+        );
+        expect(preserved.rows).toEqual([
+          { purpose: 'EMAIL_VERIFICATION', consume_count: 1, encrypted_payload: 'fixture-cipher', status: 'PENDING' },
+        ]);
+        const recovery = await pool.query('SELECT id FROM password_recovery_claim_check_payloads');
+        expect(recovery.rows).toEqual([]);
+        const publication = await pool.query(
+          `SELECT p.pubinsert, p.pubupdate, p.pubdelete, p.pubtruncate, t.rowfilter
+           FROM pg_publication p JOIN pg_publication_tables t USING (pubname)
+           WHERE p.pubname = 'identity_outbox_pub' AND t.tablename = 'outbox_events'`
+        );
+        expect(publication.rows).toEqual([
+          { pubinsert: true, pubupdate: false, pubdelete: false, pubtruncate: false, rowfilter: expect.stringContaining("'notification'") },
+        ]);
+      });
+    } finally {
+      await fs.rm(mainMigrations, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a pre-merge recovery database before changing its schema', async () => {
+    await withEphemeralDb('test_mig_prerelease_recovery', async (dbUrl, pool) => {
+      await pool.query('CREATE TABLE password_recovery_intake_requests (id uuid PRIMARY KEY)');
+      await pool.query('CREATE TABLE claim_check_payloads (reference_id uuid PRIMARY KEY)');
+      const reference = crypto.randomUUID();
+      await pool.query('INSERT INTO claim_check_payloads VALUES ($1)', [reference]);
+      await expect(runIdentityMigrations(dbUrl)).rejects.toThrow(/pre-merge password recovery schema/);
+      expect((await pool.query('SELECT reference_id FROM claim_check_payloads')).rows).toEqual([
+        { reference_id: reference },
+      ]);
+      expect((await pool.query("SELECT to_regclass('users') AS users")).rows).toEqual([{ users: null }]);
+    });
+  });
 
   it('enforces constraints, E1 -> E2 -> E1 email_version trigger, OTP issuance, MFA preservation, and confirm session deletion in real PostgreSQL txs', async () => {
     await withEphemeralDb('test_mig_invariants', async (dbUrl, pool) => {
@@ -254,7 +316,7 @@ describe('T008 — Forward migration 006/007 (0000..0003) -> 0004 & PostgreSQL i
           [verifId, `pwd-reset:${userId}`, hmacHex, userId]
         );
         await client.query(
-          `INSERT INTO claim_check_payloads (id, user_id, reference_id, purpose, status, encrypted_payload, key_version, expires_at)
+          `INSERT INTO password_recovery_claim_check_payloads (id, user_id, reference_id, purpose, status, encrypted_payload, key_version, expires_at)
            VALUES ($1, $2, $3, 'PASSWORD_RESET', 'ACTIVE', 'v1:iv:tag:ct', 'cc-v1', clock_timestamp() + interval '15 minutes')`,
           [claimId, userId, verifId]
         );
@@ -272,7 +334,7 @@ describe('T008 — Forward migration 006/007 (0000..0003) -> 0004 & PostgreSQL i
           [verifId]
         );
         await client.query(
-          `UPDATE claim_check_payloads SET status = 'REVOKED', encrypted_payload = NULL, revoked_at = clock_timestamp() WHERE id = $1`,
+          `UPDATE password_recovery_claim_check_payloads SET status = 'REVOKED', encrypted_payload = NULL, revoked_at = clock_timestamp() WHERE id = $1`,
           [claimId]
         );
         await client.query(

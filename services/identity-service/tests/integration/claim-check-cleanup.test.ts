@@ -42,7 +42,7 @@ describe('T030 — ClaimCheckCleanupWorker (+60m retention ceiling, 410 vs 404 C
   }, 30_000);
 
   beforeEach(async () => {
-    await env.pool.query(`TRUNCATE TABLE claim_check_payloads, verifications, users RESTART IDENTITY CASCADE`);
+    await env.pool.query(`TRUNCATE TABLE password_recovery_claim_check_payloads, verifications, users RESTART IDENTITY CASCADE`);
   });
 
   it('wipes expired PASSWORD_RESET ciphertexts while isolating A-02/A-04 and purges metadata after +60m', async () => {
@@ -62,7 +62,7 @@ describe('T030 — ClaimCheckCleanupWorker (+60m retention ceiling, 410 vs 404 C
       [verifId, `pwd-reset:${userId}`, 'a'.repeat(64), userId]
     );
     await env.pool.query(
-      `INSERT INTO claim_check_payloads (id, user_id, reference_id, purpose, status, encrypted_payload, key_version, expires_at)
+      `INSERT INTO password_recovery_claim_check_payloads (id, user_id, reference_id, purpose, status, encrypted_payload, key_version, expires_at)
        VALUES
          ($1::uuid, $4::uuid, $5::uuid, 'PASSWORD_RESET', 'ACTIVE', 'ciphertext_recent', 'cc-v1', clock_timestamp() - interval '2 minutes'),
          ($2::uuid, $4::uuid, $5::uuid, 'PASSWORD_RESET', 'EXPIRED', NULL, 'cc-v1', clock_timestamp() - interval '61 minutes'),
@@ -96,7 +96,7 @@ describe('T030 — ClaimCheckCleanupWorker (+60m retention ceiling, 410 vs 404 C
 
     // A-04 Claim Check untouched!
     const a04Row = await env.pool.query<{ status: string; encrypted_payload: string | null }>(
-      `SELECT status, encrypted_payload FROM claim_check_payloads WHERE id = $1::uuid`,
+      `SELECT status, encrypted_payload FROM password_recovery_claim_check_payloads WHERE id = $1::uuid`,
       [a04Claim]
     );
     expect(a04Row.rows[0]).toEqual({ status: 'ACTIVE', encrypted_payload: 'a04_untouched_cipher' });

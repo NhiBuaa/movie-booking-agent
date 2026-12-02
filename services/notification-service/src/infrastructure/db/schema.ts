@@ -4,7 +4,7 @@ import {
   check,
   index,
   integer,
-  pgTable,
+  pgSchema,
   text,
   timestamp,
   uniqueIndex,
@@ -12,7 +12,9 @@ import {
   varchar,
 } from 'drizzle-orm/pg-core';
 
-export const emailDispatchIntents = pgTable(
+const passwordRecovery = pgSchema('password_recovery');
+
+export const emailDispatchIntents = passwordRecovery.table(
   'email_dispatch_intents',
   {
     id: uuid('id').defaultRandom().primaryKey(),
@@ -66,7 +68,7 @@ export const emailDispatchIntents = pgTable(
   ]
 );
 
-export const emailDeliveryAttempts = pgTable(
+export const emailDeliveryAttempts = passwordRecovery.table(
   'email_delivery_attempts',
   {
     id: uuid('id').defaultRandom().primaryKey(),
@@ -93,7 +95,7 @@ export const emailDeliveryAttempts = pgTable(
   ]
 );
 
-export const emailWebhookEvents = pgTable('email_webhook_events', {
+export const emailWebhookEvents = passwordRecovery.table('email_webhook_events', {
   svixId: varchar('svix_id', { length: 128 }).primaryKey(),
   intentId: uuid('intent_id').references(() => emailDispatchIntents.id, { onDelete: 'set null' }),
   attemptId: uuid('attempt_id').references(() => emailDeliveryAttempts.id, { onDelete: 'set null' }),
@@ -105,7 +107,7 @@ export const emailWebhookEvents = pgTable('email_webhook_events', {
     .default(sql`clock_timestamp()`),
 });
 
-export const unmatchedWebhookAudit = pgTable('unmatched_webhook_audit', {
+export const unmatchedWebhookAudit = passwordRecovery.table('unmatched_webhook_audit', {
   id: uuid('id').defaultRandom().primaryKey(),
   svixId: varchar('svix_id', { length: 128 }).notNull().unique(),
   providerMessageId: varchar('provider_message_id', { length: 128 }).notNull(),

@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { AuthErrorCode, SessionMode, AccountStatus, type AuthSnapshot } from '@platform/contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthClientError, authClient } from '../src/lib/auth-client.ts';
+import { AuthMotionScope } from '../src/features/auth/components/AuthMotionScope.tsx';
 import { LoginView } from '../src/features/auth/components/LoginView.tsx';
 import { mapLoginErrorToVietnamese, resolveSafePostLoginPath } from '../src/features/auth/model/login-utils.ts';
 
@@ -107,7 +108,6 @@ describe('T016 LoginView behavior and validation', () => {
     expect(submitBtn).not.toHaveAttribute('data-sakuga-button');
     expect(screen.getByRole('link', { name: /Quên mật khẩu\?/i })).not.toHaveAttribute('data-sakuga-button');
     expect(screen.getByRole('link', { name: /Quên mật khẩu\?/i })).not.toHaveAttribute('data-sakuga-primary-button');
-    expect(document.querySelector('[data-sakuga-fx-canvas]')).not.toBeNull();
     fireEvent.click(submitBtn);
 
     await waitFor(() => {
@@ -162,7 +162,6 @@ describe('T016 LoginView behavior and validation', () => {
     expect(submitBtn).not.toHaveAttribute('data-sakuga-button');
     expect(screen.getByRole('link', { name: /Quên mật khẩu\?/i })).not.toHaveAttribute('data-sakuga-button');
     expect(screen.getByRole('link', { name: /Quên mật khẩu\?/i })).not.toHaveAttribute('data-sakuga-primary-button');
-    expect(document.querySelector('[data-sakuga-fx-canvas]')).not.toBeNull();
     fireEvent.click(submitBtn);
 
     // Loading state disabled immediately
@@ -209,7 +208,7 @@ describe('T016 LoginView behavior and validation', () => {
   it('applies Sakuga attributes across secondary buttons, inputs, and primary CTA while keeping exit links plain and toggling rememberMe safely in JSDOM', async () => {
     const signInSpy = vi.spyOn(authClient, 'signInIdentifier').mockResolvedValueOnce(sampleSnapshot);
 
-    render(<LoginView />);
+    render(<AuthMotionScope><LoginView /></AuthMotionScope>);
 
     const googleBtn = screen.getByRole('button', { name: /Tiếp tục với Google/i });
     const appleBtn = screen.getByRole('button', { name: /Tiếp tục với Apple/i });
@@ -237,7 +236,7 @@ describe('T016 LoginView behavior and validation', () => {
     expect(forgotLink).not.toHaveAttribute('data-sakuga-primary-button');
     expect(exploreLink).not.toHaveAttribute('data-sakuga-button');
     expect(exploreLink).not.toHaveAttribute('data-sakuga-primary-button');
-    expect(document.querySelector('[data-sakuga-fx-canvas]')).not.toBeNull();
+    expect(document.querySelector('[data-sakuga-auth-canvas]')).not.toBeNull();
 
     const rememberCheckbox = screen.getByRole('checkbox', {
       name: /Ghi nhớ đăng nhập trên thiết bị này/i,

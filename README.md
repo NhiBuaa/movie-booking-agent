@@ -31,9 +31,9 @@ Cinoragent brings film discovery, cinema listings, showtimes, and the booking fl
 
 ## Key Features
 
-- **Implemented:** Responsive Customer Web with film discovery and cinema details backed by sample data. Customer Web and Identity Service support account registration (`A-01`), sign-in with email or a Vietnamese phone number (`A-03`), session management, and 3-step Email OTP password recovery (`A-05` / `008` Wave 1, backed by Notification Claim Check, Ferrari Dark Cinema OTP email template, and Edge Signer in Docker Compose dev).
+- **Implemented:** Responsive Customer Web with film discovery and cinema details backed by sample data. Customer Web and Identity Service support account registration (`A-01`), email verification (`A-02`), sign-in with email or a Vietnamese phone number (`A-03`), session management, and 3-step Email OTP password recovery (`A-05` / `008` Wave 1, backed by Notification Claim Check, Ferrari Dark Cinema OTP email template, and Edge Signer in Docker Compose dev).
 - **Simulated:** Buaa AI uses client-side rules and fixtures (Agent Python package holds `008` Pydantic schemas). Seat holds, orders, payments, and QR tickets use in-memory adapters on the Web (Cinema Core holds the `008` session-revocation projection and guard, but still lacks the 3 `R5` booking handlers).
-- **Planned:** An LLM-backed Agent Service runtime, live Cinema Core booking transactions, email verification (`A-02`), Customer Mobile (`008` Wave 2), and Organizer Web and Mobile.
+- **Planned:** An LLM-backed Agent Service runtime, live Cinema Core booking transactions, Customer Mobile (`008` Wave 2), and Organizer Web and Mobile.
 
 ## Quick Start
 
@@ -50,7 +50,7 @@ Open `http://localhost:3000` to explore the public pages. Sign-in and registrati
 
 ### Docker Compose with Identity
 
-With Docker and Compose v2, start Customer Web, Identity Service, PostgreSQL, and Redis with sample test accounts.
+With Docker and Compose v2, start Customer Web, Identity and Notification with PostgreSQL, Redis, Debezium and Kafka. The seed profile creates sample test accounts.
 
 ```bash
 docker compose -f docker-compose.dev.yml --profile seed up --build
@@ -63,10 +63,11 @@ Open `http://localhost:3000`. The development stack publishes database and Redis
 | Area | Status | Scope |
 | --- | --- | --- |
 | Customer Web and Identity | Implemented | Public UI, account registration (`007`), sign-in (`A-03`), sessions, and 3-step OTP password recovery (`008` Wave 1) with Sakuga `Input`, `Button – Primary/Secondary`, `Tabs`, and `Checkbox` (`ADR-0037`). Public listings use sample data. |
-| Notification (`008` Email OTP) | Implemented (Wave 1 / dev) | Claim Check + MAC worker, Ferrari Dark Cinema HTML OTP email ([`otp-email-template.ts`](services/notification-service/src/infrastructure/otp-email-template.ts)), Svix `email.failed` reconciliation, `dev-mailbox` (`:8025`) & verified dev `RESEND_API_KEY` live smoke test; Kafka/Debezium & public `prd` webhook domain still open. |
+| Notification (`008` Email OTP) | Implemented (Wave 1 / dev) | Claim Check + MAC worker, Ferrari Dark Cinema HTML OTP email ([`otp-email-template.ts`](services/notification-service/src/infrastructure/otp-email-template.ts)), Svix `email.failed` reconciliation, `dev-mailbox` (`:8025`). Production delivery for A-05 remains gated. |
 | Booking, payments, and QR tickets | Simulated | In-memory booking adapters and payment confirmation for the local flow (Cinema Core holds `008` revocation projection/guard; lacks 3 `R5` write handlers). |
 | Buaa AI | Simulated | Rule-based conversation demo in Customer Web (Agent Python package holds `008` Pydantic schemas). |
-| Email verification and other apps | Planned | Email verification (`A-02`), live Cinema Core `R5` and Agent runtimes, Customer Mobile (`008` Wave 2), Organizer Web, and Organizer Mobile. |
+| Email verification (A-02) | Phase 1 implemented | Customer Web and the Identity-to-Notification delivery pipeline. See the [setup and acceptance guide](docs/05-specs/009-email-verification/quickstart.md). |
+| Live transactions and other apps | Planned | live Cinema Core `R5` and Agent runtimes, Customer Mobile (`008` Wave 2), Organizer Web, and Organizer Mobile. |
 
 **In the code today.** Identity writes the customer account, role assignment, and `CUSTOMER_REGISTERED` outbox event in one PostgreSQL transaction. Protected booking routes verify the customer’s session and ownership on the server. [Registration implementation](services/identity-service/src/routes/register-customer.ts) · [BFF specification](docs/05-specs/002-web-bff-routes/spec.md)
 

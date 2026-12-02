@@ -58,7 +58,7 @@ describe('T036 — PWD-001..007 Policy, NFD/NFC, Argon2id Dual Verifier, Fail-Se
 
   beforeEach(async () => {
     await env.pool.query(
-      `TRUNCATE TABLE audit_outbox_events, outbox_events, password_recovery_verify_intakes, password_recovery_intake_requests, password_recovery_reset_grants, claim_check_payloads, sessions, two_factor_challenges, two_factors, accounts, verifications, users RESTART IDENTITY CASCADE`
+      `TRUNCATE TABLE password_recovery_audit_outbox_events, outbox_events, password_recovery_verify_intakes, password_recovery_intake_requests, password_recovery_reset_grants, password_recovery_claim_check_payloads, sessions, two_factor_challenges, two_factors, accounts, verifications, users RESTART IDENTITY CASCADE`
     );
     await env.redis.flushdb();
   });

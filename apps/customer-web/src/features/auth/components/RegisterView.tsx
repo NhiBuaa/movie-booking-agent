@@ -14,6 +14,7 @@ import {
   type RegistrationFieldKey,
   validateRegistrationFormClient,
 } from '../model/register-utils.ts';
+import { useVerificationEmailHandoff } from '../model/verification-email-handoff.tsx';
 import { AuthStageFrame, useInAuthTabsShell } from './AuthTabsShell.tsx';
 import { PasswordGuideIndicator } from './PasswordGuideIndicator.tsx';
 import { RegistrationSuccessView } from './RegistrationSuccessView.tsx';
@@ -21,6 +22,7 @@ import styles from '../styles/auth.module.css';
 
 export const RegisterView: React.FC = () => {
   const inShell = useInAuthTabsShell();
+  const verificationEmailHandoff = useVerificationEmailHandoff();
   const errorAlertId = useId();
   const statusId = useId();
   const checkboxBoxRef = useRef<HTMLSpanElement | null>(null);
@@ -43,6 +45,19 @@ export const RegisterView: React.FC = () => {
   const [fieldErrors, setFieldErrors] = useState<RegistrationFieldErrors>({});
   const [ssoNotice, setSsoNotice] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [submittedEmail, setSubmittedEmail] = useState<string>('');
+  const [resendCooldown, setResendCooldown] = useState<number>(0);
+  const [isResendingVerification, setIsResendingVerification] = useState<boolean>(false);
+  const [resendStatusMessage, setResendStatusMessage] = useState<string | null>(null);
+  const [resendErrorMessage, setResendErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setResendCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resendCooldown]);
 
   useEffect(() => {
     const canvas = checkboxCanvasRef.current;
@@ -120,6 +135,10 @@ export const RegisterView: React.FC = () => {
       });
       setPassword('');
       setConfirmPassword('');
+      setSubmittedEmail(email.trim().toLowerCase());
+      setResendStatusMessage(null);
+      setResendErrorMessage(null);
+      setResendCooldown(0);
       setSuccessMessage(response.message);
     } catch (error) {
       const mapped = mapRegistrationErrorToUi(error);
@@ -130,12 +149,44 @@ export const RegisterView: React.FC = () => {
     }
   };
 
+  const handleResendVerification = async () => {
+    if (!submittedEmail || isResendingVerification || resendCooldown > 0) return;
+    setIsResendingVerification(true);
+    setResendStatusMessage(null);
+    setResendErrorMessage(null);
+    try {
+      const res = await authClient.requestVerificationEmail({ email: submittedEmail });
+      if (!res.ok) {
+        setResendErrorMessage(res.message);
+        if (res.retryAfterSeconds) {
+          setResendCooldown(res.retryAfterSeconds);
+        }
+        return;
+      }
+      setResendStatusMessage(res.data.message);
+      setResendCooldown(res.data.cooldownSeconds);
+    } finally {
+      setIsResendingVerification(false);
+    }
+  };
+
   const hasConfirmTyped = confirmPassword.length > 0;
   const passwordsMatch =
     hasConfirmTyped && confirmPassword.normalize('NFC') === password.normalize('NFC');
 
   const content = successMessage !== null ? (
-    <RegistrationSuccessView message={successMessage} resendCapability="unavailable" />
+    <RegistrationSuccessView
+      message={successMessage}
+      resendCapability={resendCooldown > 0 ? 'cooldown' : 'available'}
+      cooldownSeconds={resendCooldown}
+      isResending={isResendingVerification}
+      resendStatusMessage={resendStatusMessage}
+      resendErrorMessage={resendErrorMessage}
+      onResendClick={handleResendVerification}
+      onVerifyNavigate={() => {
+        if (verificationEmailHandoff) verificationEmailHandoff.current = submittedEmail;
+      }}
+    />
   ) : (
     <>
       <h1 className={styles.srOnly}>Đăng ký tài khoản CineMember</h1>
@@ -298,6 +349,7 @@ export const RegisterView: React.FC = () => {
           <div className={styles.inputWrapper}>
             <input
               id="reg-password"
+              data-sakuga-mask
               name="password"
               type={showPassword ? 'text' : 'password'}
               autoComplete="new-password"
@@ -353,6 +405,7 @@ export const RegisterView: React.FC = () => {
           <div className={styles.inputWrapper}>
             <input
               id="reg-confirm-password"
+              data-sakuga-mask
               name="confirmPassword"
               type={showConfirmPassword ? 'text' : 'password'}
               autoComplete="new-password"
@@ -488,7 +541,7 @@ export const RegisterView: React.FC = () => {
         <button
           type="submit"
           className={styles.submitBtn}
-          data-sakuga-primary-button=""
+          data-sakuga-confirm=""
           disabled={isLoading}
           aria-describedby={isLoading ? statusId : undefined}
         >

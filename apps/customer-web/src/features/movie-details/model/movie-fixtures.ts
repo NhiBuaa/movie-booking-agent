@@ -566,7 +566,7 @@ export const OTHER_MOVIES_FIXTURE: Record<string, MovieDetailData> = {
     trailerUrl: 'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ',
     trailerDuration: '01:50',
     galleryCount: 16,
-    schedule: CHUYEN_TAU_CUOI_HE_FIXTURE.schedule,
+    schedule: [],
     reviews: CHUYEN_TAU_CUOI_HE_FIXTURE.reviews,
     relatedMovies: CHUYEN_TAU_CUOI_HE_FIXTURE.relatedMovies,
   },

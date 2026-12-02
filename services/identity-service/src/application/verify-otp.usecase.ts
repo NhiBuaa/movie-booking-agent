@@ -243,7 +243,7 @@ export class VerifyOtpUseCase {
       const verif = vRes.rows[0];
 
       await txA2.query(
-        `SELECT id FROM claim_check_payloads WHERE reference_id = $1::uuid AND purpose = 'PASSWORD_RESET' FOR UPDATE`,
+        `SELECT id FROM password_recovery_claim_check_payloads WHERE reference_id = $1::uuid AND purpose = 'PASSWORD_RESET' FOR UPDATE`,
         [verificationId]
       );
       await txA2.query(
@@ -303,12 +303,12 @@ export class VerifyOtpUseCase {
               [verificationId, revokeReason]
             );
             await txA2.query(
-              `UPDATE claim_check_payloads SET status = 'REVOKED', encrypted_payload = NULL, revoked_at = clock_timestamp() WHERE reference_id = $1::uuid AND purpose = 'PASSWORD_RESET' AND status = 'ACTIVE'`,
+              `UPDATE password_recovery_claim_check_payloads SET status = 'REVOKED', encrypted_payload = NULL, revoked_at = clock_timestamp() WHERE reference_id = $1::uuid AND purpose = 'PASSWORD_RESET' AND status = 'ACTIVE'`,
               [verificationId]
             );
           } else if (verif.expired) {
             await txA2.query(
-              `UPDATE claim_check_payloads SET status = 'EXPIRED', encrypted_payload = NULL, revoked_at = COALESCE(revoked_at, clock_timestamp()) WHERE reference_id = $1::uuid AND purpose = 'PASSWORD_RESET' AND status = 'ACTIVE'`,
+              `UPDATE password_recovery_claim_check_payloads SET status = 'EXPIRED', encrypted_payload = NULL, revoked_at = COALESCE(revoked_at, clock_timestamp()) WHERE reference_id = $1::uuid AND purpose = 'PASSWORD_RESET' AND status = 'ACTIVE'`,
               [verificationId]
             );
           }
@@ -405,7 +405,7 @@ export class VerifyOtpUseCase {
       const verif = vRes.rows[0];
 
       await txB.query(
-        `SELECT id FROM claim_check_payloads WHERE reference_id = $1::uuid AND purpose = 'PASSWORD_RESET' FOR UPDATE`,
+        `SELECT id FROM password_recovery_claim_check_payloads WHERE reference_id = $1::uuid AND purpose = 'PASSWORD_RESET' FOR UPDATE`,
         [verificationId]
       );
       await txB.query(
@@ -475,7 +475,7 @@ export class VerifyOtpUseCase {
             [verificationId, OTP_MAX_FAILED_ATTEMPTS]
           );
           await txB.query(
-            `UPDATE claim_check_payloads
+            `UPDATE password_recovery_claim_check_payloads
              SET status = 'REVOKED', encrypted_payload = NULL, revoked_at = clock_timestamp()
              WHERE reference_id = $1::uuid AND purpose = 'PASSWORD_RESET'`,
             [verificationId]
@@ -508,7 +508,7 @@ export class VerifyOtpUseCase {
             await this.hooks.onBeforeAuditDenialInsert({ requestId: params.requestId, verificationId });
           }
           await txB.query(
-            `INSERT INTO audit_outbox_events (
+            `INSERT INTO password_recovery_audit_outbox_events (
                id, event_type, request_id, actor_user_id, actor_scope, target_type, target_id, outcome, reason_code, expires_at
              )
              VALUES (
@@ -548,7 +548,7 @@ export class VerifyOtpUseCase {
         [verificationId]
       );
       await txB.query(
-        `UPDATE claim_check_payloads
+        `UPDATE password_recovery_claim_check_payloads
          SET status = 'REVOKED', encrypted_payload = NULL, revoked_at = clock_timestamp()
          WHERE reference_id = $1::uuid AND purpose = 'PASSWORD_RESET'`,
         [verificationId]
@@ -586,7 +586,7 @@ export class VerifyOtpUseCase {
           await this.hooks.onBeforeAuditSuccessInsert({ requestId: params.requestId, verificationId });
         }
         await txB.query(
-          `INSERT INTO audit_outbox_events (
+          `INSERT INTO password_recovery_audit_outbox_events (
              id, event_type, request_id, actor_user_id, actor_scope, target_type, target_id, outcome, reason_code, expires_at
            )
            VALUES (
@@ -649,7 +649,7 @@ export class VerifyOtpUseCase {
 /**
  * R2 PostgreSQL-authoritative reconciliation for unresolved PROCESSING_OTP / QUARANTINED markers:
  * - Preserves active PROCESSING_OTP whose owner is still working before the safe deadline.
- * - Acquires locks in exact order: (1) users -> (2) verifications -> (3) claim_check_payloads
+ * - Acquires locks in exact order: (1) users -> (2) verifications -> (3) password_recovery_claim_check_payloads
  *   -> (4) password_recovery_reset_grants -> (5) password_recovery_verify_intakes FOR UPDATE.
  * - Re-reads marker status, request owner, and verification cycle state AFTER locking before any mutation.
  */
@@ -704,7 +704,7 @@ export async function reconcileVerifyIntakes(pool: pg.Pool, batchSize = 100): Pr
         );
         verif = vRes.rows[0];
         await client.query(
-          `SELECT id FROM claim_check_payloads WHERE reference_id = $1::uuid AND purpose = 'PASSWORD_RESET' FOR UPDATE`,
+          `SELECT id FROM password_recovery_claim_check_payloads WHERE reference_id = $1::uuid AND purpose = 'PASSWORD_RESET' FOR UPDATE`,
           [row.verification_id]
         );
         await client.query(
@@ -767,7 +767,7 @@ export async function reconcileVerifyIntakes(pool: pg.Pool, batchSize = 100): Pr
 
       if (!verif || verif.expired) {
         await client.query(
-          `UPDATE claim_check_payloads
+          `UPDATE password_recovery_claim_check_payloads
            SET status = 'EXPIRED', encrypted_payload = NULL, revoked_at = COALESCE(revoked_at, clock_timestamp())
            WHERE reference_id = $1::uuid AND purpose = 'PASSWORD_RESET' AND status = 'ACTIVE'`,
           [marker.verification_id]
@@ -788,7 +788,7 @@ export async function reconcileVerifyIntakes(pool: pg.Pool, batchSize = 100): Pr
             [marker.verification_id]
           );
           await client.query(
-            `UPDATE claim_check_payloads
+            `UPDATE password_recovery_claim_check_payloads
              SET status = 'REVOKED', encrypted_payload = NULL, revoked_at = clock_timestamp()
              WHERE reference_id = $1::uuid AND purpose = 'PASSWORD_RESET' AND status = 'ACTIVE'`,
             [marker.verification_id]

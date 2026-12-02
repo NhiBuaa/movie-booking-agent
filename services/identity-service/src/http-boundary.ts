@@ -83,6 +83,10 @@ export type AllowedRouteId =
   | 'sign_in_identifier'
   | 'sign_in_email'
   | 'register_v1'
+  | 'email_verification_request'
+  | 'email_verification_send_auth'
+  | 'email_verification_verify'
+  | 'internal_claim_check_consume'
   | 'get_session'
   | 'session_touch'
   | 'logout_current'
@@ -102,6 +106,10 @@ const ROUTE_ALLOWLIST: ReadonlyArray<{ method: string; path: string; id: Allowed
   { method: 'POST', path: '/api/auth/sign-in/identifier', id: 'sign_in_identifier' },
   { method: 'POST', path: '/api/auth/sign-in/email', id: 'sign_in_email' },
   { method: 'POST', path: '/api/v1/identity/register', id: 'register_v1' },
+  { method: 'POST', path: '/api/v1/identity/email-verification/request', id: 'email_verification_request' },
+  { method: 'POST', path: '/api/v1/identity/email-verification/send-authenticated', id: 'email_verification_send_auth' },
+  { method: 'POST', path: '/api/v1/identity/email-verification/verify', id: 'email_verification_verify' },
+  { method: 'POST', path: '/api/internal/claim-check/consume', id: 'internal_claim_check_consume' },
   { method: 'GET', path: '/api/auth/get-session', id: 'get_session' },
   { method: 'POST', path: '/api/auth/session/touch', id: 'session_touch' },
   { method: 'POST', path: '/api/auth/logout-current', id: 'logout_current' },
@@ -216,6 +224,9 @@ export function checkOriginAndCsrf(
     ) {
       return { allowed: false, reason: 'UNSUPPORTED_MEDIA_TYPE' };
     }
+    if (routeId === 'internal_claim_check_consume' && req.headers['x-claim-check-key'] === undefined) {
+      return { allowed: false, reason: 'CSRF_ORIGIN_REQUIRED' };
+    }
     return { allowed: true };
   }
 
@@ -254,7 +265,10 @@ export function checkOriginAndCsrf(
   }
 
   if (
-    routeId === 'register_v1' &&
+    (routeId === 'register_v1' ||
+      routeId === 'email_verification_request' ||
+      routeId === 'email_verification_send_auth' ||
+      routeId === 'email_verification_verify') &&
     req.headers['x-internal-service-key'] !== undefined &&
     hasSafeJsonContentType(req)
   ) {
@@ -324,17 +338,32 @@ export async function readBoundedBody(req: IncomingMessage, maxBytes: number): P
 }
 
 export function extractClientIp(req: IncomingMessage, config: IdentityConfig): string {
-  if (config.trustProxy) {
+  const peerIp = normalizeCanonicalIpLiteral(req.socket.remoteAddress ?? '') ?? 'unknown';
+  if (config.trustProxy && isPeerInTrustedCidr(req.socket.remoteAddress)) {
+    const xRealIp = req.headers['x-real-ip'];
+    if (typeof xRealIp === 'string') {
+      const candidate = normalizeCanonicalIpLiteral(xRealIp);
+      if (candidate) {
+        return candidate;
+      }
+    }
     const xff = req.headers['x-forwarded-for'];
     if (typeof xff === 'string' && xff.trim().length > 0) {
-      const first = xff.split(',')[0]?.trim();
-      if (first) {
-        return normalizeCanonicalIpLiteral(first) ?? first;
+      const parts = xff
+        .split(',')
+        .map((p) => normalizeCanonicalIpLiteral(p.trim()))
+        .filter((ip): ip is string => ip !== null);
+      for (let i = parts.length - 1; i >= 0; i--) {
+        if (!isPeerInTrustedCidr(parts[i])) {
+          return parts[i]!;
+        }
+      }
+      if (parts.length > 0) {
+        return parts[parts.length - 1]!;
       }
     }
   }
-  const rawRemote = req.socket.remoteAddress ?? 'unknown';
-  return normalizeCanonicalIpLiteral(rawRemote) ?? rawRemote;
+  return peerIp;
 }
 
 export function isAuthorizedMtlsPeer(
@@ -393,6 +422,30 @@ function constantTimeSecretEqual(candidate: string, expected: string): boolean {
   return candidate.length === expected.length && crypto.timingSafeEqual(digestA, digestB);
 }
 
+export function hasValidInternalBffCredential(request: Request, config: IdentityConfig): boolean {
+  const expected = config.internalServiceKey;
+  if (!expected) return false;
+  const presented = request.headers.get('x-internal-service-key')?.trim() ?? '';
+  if (!presented) return false;
+  // Never accept the Claim Check credential as a BFF credential.
+  if (config.claimCheckServiceKey && constantTimeSecretEqual(presented, config.claimCheckServiceKey)) {
+    return false;
+  }
+  return constantTimeSecretEqual(presented, expected);
+}
+
+export function hasValidClaimCheckCredential(request: Request, config: IdentityConfig): boolean {
+  const expected = config.claimCheckServiceKey;
+  if (!expected) return false;
+  const presented = request.headers.get('x-claim-check-key')?.trim() ?? '';
+  if (!presented) return false;
+  // Strictly isolated from BFF internal key (`#3`).
+  if (config.internalServiceKey && constantTimeSecretEqual(presented, config.internalServiceKey)) {
+    return false;
+  }
+  return constantTimeSecretEqual(presented, expected);
+}
+
 export type RegistrationIpResolution =
   | { ok: true; clientIp: string }
   | { ok: false; status: 400 | 401; code: 'UNAUTHORIZED_INTERNAL_CALL' | 'MALFORMED_FORWARDED_IP'; message: string };
@@ -433,10 +486,11 @@ export function resolveForwardedClientIp(
       recoveryConfig?.internalServiceKeys['mobile-gateway'],
     ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
 
+    const presentedKey = typeof rawInternalKey === 'string' ? rawInternalKey.trim() : '';
     const keyMatches =
-      typeof rawInternalKey === 'string' &&
-      rawInternalKey.trim().length > 0 &&
-      acceptedKeys.some((expected) => constantTimeSecretEqual(rawInternalKey.trim(), expected));
+      presentedKey.length > 0 &&
+      (!config.claimCheckServiceKey || !constantTimeSecretEqual(presentedKey, config.claimCheckServiceKey)) &&
+      acceptedKeys.some((expected) => constantTimeSecretEqual(presentedKey, expected));
 
     if (!keyMatches) {
       return {

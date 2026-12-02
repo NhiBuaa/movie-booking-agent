@@ -59,5 +59,5 @@ COPY --chown=node:node services/identity-service/test-data ./services/identity-s
 WORKDIR /app/services/identity-service
 EXPOSE 4010
 HEALTHCHECK --interval=10s --timeout=3s --start-period=15s --retries=5 \
-  CMD node -e "fetch('http://127.0.0.1:' + (process.env.IDENTITY_PORT || '4010') + '/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+  CMD ["node", "src/healthcheck.ts"]
 CMD ["node", "src/runtime.ts"]

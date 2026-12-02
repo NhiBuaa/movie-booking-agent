@@ -11,7 +11,7 @@ test('login secondary buttons and password eye toggle stay positioned and play S
   const googleBtn = card.getByRole('button', { name: 'Tiếp tục với Google' });
   const eyeBtn = card.getByRole('button', { name: 'Hiển thị mật khẩu' });
   const passwordInput = page.locator('#login-password');
-  const wedges = card.locator('[data-sakuga-wedges]');
+  const wedges = card.locator('[data-sakuga-auth-wedges]');
   const wedgePath = wedges.locator('path');
 
   const passwordBox = await passwordInput.boundingBox();
@@ -116,6 +116,7 @@ test('auth tab switcher stays mounted across /auth/login and /auth/register whil
   if (isMobile) await registerTab.tap();
   else await registerTab.click();
 
+  await expect(nav).toHaveAttribute('data-sakuga-playing', '');
   await expect(page).toHaveURL(/\/auth\/register$/);
   await expect(registerTab).toHaveAttribute('aria-current', 'page');
   expect(
@@ -143,6 +144,7 @@ test('auth tab switcher stays mounted across /auth/login and /auth/register whil
   if (isMobile) await loginTab.tap();
   else await loginTab.click();
 
+  await expect(nav).toHaveAttribute('data-sakuga-playing', '');
   await expect(page).toHaveURL(/\/auth\/login$/);
   await expect(loginTab).toHaveAttribute('aria-current', 'page');
   expect(
@@ -172,7 +174,7 @@ test('login page binds Sakuga Input & Primary CTA, keeps exit links plain, zero 
   await page.goto('/auth/login');
 
   const card = page.locator('#main-content');
-  const fxCanvas = card.locator('[data-sakuga-fx-canvas]');
+  const fxCanvas = card.locator('[data-sakuga-auth-canvas]');
   const identifierInput = card.locator('#login-identifier');
   const passwordInput = card.locator('#login-password');
   const submitBtn = card.getByRole('button', { name: 'Đăng Nhập Vào Cinoragent' });
@@ -189,15 +191,16 @@ test('login page binds Sakuga Input & Primary CTA, keeps exit links plain, zero 
   await expect(card.getByTestId('subnav-back-btn')).not.toHaveAttribute('data-sakuga-button');
 
   await identifierInput.focus();
-  await expect(fxCanvas).toHaveAttribute('data-playing', '');
-  await identifierInput.type('user@cinora.vn');
-  await expect(fxCanvas).toHaveAttribute('data-playing', '');
-  await expect(fxCanvas).not.toHaveAttribute('data-playing', { timeout: 2500 });
+  await expect(fxCanvas).toHaveAttribute('data-sakuga-action', 'input-focus');
+  await identifierInput.press('u');
+  await expect(fxCanvas).toHaveAttribute('data-sakuga-action', 'input-type');
+  await identifierInput.fill('user@cinora.vn');
+  await expect(fxCanvas).toBeHidden({ timeout: 2500 });
 
   await passwordInput.fill('ExamplePassword123!');
   if (isMobile) await submitBtn.tap();
   else await submitBtn.click();
-  await expect(fxCanvas).not.toHaveAttribute('data-playing', { timeout: 3000 });
+  await expect(fxCanvas).toBeHidden({ timeout: 3000 });
 
   const overflow = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,

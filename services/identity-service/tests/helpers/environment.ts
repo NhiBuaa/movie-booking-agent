@@ -66,7 +66,7 @@ export async function startIsolatedIdentityEnvironment(
     async resetDb() {
       assertSafeTestDatabaseUrl(databaseUrl);
       await envObj.pool.query(
-        'TRUNCATE TABLE "sessions", "accounts", "user_role_assignments", "verifications", "users" RESTART IDENTITY CASCADE'
+        'TRUNCATE TABLE "audit_outbox_events", "outbox_events", "claim_check_payloads", "email_verification_challenges", "email_verification_request_receipts", "sessions", "accounts", "user_role_assignments", "verifications", "users" RESTART IDENTITY CASCADE'
       );
       await redis.flushdb();
     },

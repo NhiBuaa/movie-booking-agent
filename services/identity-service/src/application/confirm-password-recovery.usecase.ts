@@ -241,7 +241,7 @@ export class ConfirmPasswordRecoveryUseCase {
     try {
       await client.query('BEGIN');
 
-      // Canonical lock order (1)..(6): users -> verifications -> claim_check_payloads -> reset_grants -> accounts -> two_factor_challenges
+      // Canonical lock order (1)..(6): users -> verifications -> password_recovery_claim_check_payloads -> reset_grants -> accounts -> two_factor_challenges
       const userRes = await client.query<{
         id: string;
         email: string;
@@ -260,7 +260,7 @@ export class ConfirmPasswordRecoveryUseCase {
         [candidateGrant.otp_verification_id]
       );
       await client.query(
-        `SELECT id FROM claim_check_payloads WHERE reference_id = $1::uuid AND purpose = 'PASSWORD_RESET' FOR UPDATE`,
+        `SELECT id FROM password_recovery_claim_check_payloads WHERE reference_id = $1::uuid AND purpose = 'PASSWORD_RESET' FOR UPDATE`,
         [candidateGrant.otp_verification_id]
       );
 
@@ -422,7 +422,7 @@ export class ConfirmPasswordRecoveryUseCase {
       }
 
       await client.query(
-        `INSERT INTO audit_outbox_events (
+        `INSERT INTO password_recovery_audit_outbox_events (
            id, event_type, request_id, actor_user_id, actor_scope, target_type, target_id, outcome, reason_code, expires_at
          )
          VALUES (

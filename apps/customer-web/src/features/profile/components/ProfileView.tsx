@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
@@ -19,6 +19,7 @@ import {
   User,
 } from 'lucide-react';
 import { AccountStatus, SessionMode } from '@platform/contracts';
+import { authClient } from '../../../lib/auth-client.ts';
 import { useSessionSnapshot } from '../../auth/model/session-context.ts';
 import {
   CINEMA_OPTIONS,
@@ -47,6 +48,11 @@ export const ProfileView: React.FC = () => {
   const [cinePrefs, setCinePrefs] = useState<CinePreferencesState>(DEFAULT_CINE_PREFERENCES);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const [isSendingVerification, setIsSendingVerification] = useState(false);
+  const [verificationCooldown, setVerificationCooldown] = useState(0);
+  const [verificationBannerNotice, setVerificationBannerNotice] = useState<string | null>(null);
+  const [verificationBannerError, setVerificationBannerError] = useState<string | null>(null);
+  const verificationRequestRef = useRef<AbortController | null>(null);
 
   // Isolate local preference state whenever the authenticated user changes or signs out
   const currentUserId = snapshot?.user.id ?? null;
@@ -54,6 +60,63 @@ export const ProfileView: React.FC = () => {
     setCinePrefs(DEFAULT_CINE_PREFERENCES);
     setToastMessage(null);
   }, [currentUserId]);
+
+  const verificationIdentity = status === 'authenticated' && snapshot
+    ? JSON.stringify([snapshot.user.id, snapshot.user.email, snapshot.session.id])
+    : null;
+  // Bind the request scope before the newly rendered account becomes interactive.
+  useLayoutEffect(() => {
+    setIsSendingVerification(false);
+    setVerificationCooldown(0);
+    setVerificationBannerNotice(null);
+    setVerificationBannerError(null);
+    const scope = new AbortController();
+    verificationRequestRef.current = scope;
+    return () => scope.abort();
+  }, [verificationIdentity]);
+
+  useEffect(() => {
+    if (verificationCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setVerificationCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [verificationCooldown]);
+
+  const handleSendProfileVerification = async () => {
+    const signal = verificationRequestRef.current?.signal;
+    if (!verificationIdentity || !snapshot || !signal || signal.aborted ||
+        isSendingVerification || verificationCooldown > 0) return;
+    setIsSendingVerification(true);
+    setVerificationBannerNotice(null);
+    setVerificationBannerError(null);
+    try {
+      const res = await authClient.sendAuthenticatedVerification({ email: snapshot.user.email }, signal);
+      if (signal.aborted) return;
+      if (!res.ok) {
+        setVerificationBannerError(res.message);
+        if (res.code === 'AUTH_REQUIRED' || res.code === 'USER_MISMATCH') {
+          await refresh();
+          return;
+        }
+        if (res.retryAfterSeconds) {
+          setVerificationCooldown(res.retryAfterSeconds);
+        }
+        return;
+      }
+      if (res.data.alreadyVerified) {
+        await refresh();
+        if (!signal.aborted) showToast(res.data.message);
+        return;
+      }
+      setVerificationBannerNotice(res.data.message);
+      if (res.data.cooldownSeconds > 0) {
+        setVerificationCooldown(res.data.cooldownSeconds);
+      }
+    } finally {
+      if (!signal.aborted) setIsSendingVerification(false);
+    }
+  };
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -223,8 +286,11 @@ export const ProfileView: React.FC = () => {
 
         {status === 'authenticated' && !pendingLogout && snapshot && (
           <>
-            {!snapshot.user.emailVerified && (
-              <div className={`${styles.statusBanner} ${styles.statusBannerWarning}`} role="status">
+            {!snapshot.user.emailVerified && snapshot.user.accountStatus === AccountStatus.ACTIVE && (
+              <div
+                className={`${styles.statusBanner} ${styles.statusBannerWarning}`}
+                data-testid="profile-email-unverified-banner"
+              >
                 <strong>
                   <AlertTriangle
                     size={15}
@@ -235,9 +301,42 @@ export const ProfileView: React.FC = () => {
                 </strong>
                 <span>
                   Bạn vẫn có thể xem tài khoản và quản lý vé đã có, nhưng hệ thống yêu cầu xác minh
-                  email trước khi giữ ghế hoặc tạo đơn thanh toán mới. Chức năng gửi lại email xác minh
-                  hiện chưa hỗ trợ trong bản thử nghiệm A-03.
+                  email bằng mã OTP 6 chữ số trước khi giữ ghế hoặc tạo đơn thanh toán mới (BR-02).
                 </span>
+                {verificationBannerError && (
+                  <span role="alert" style={{ color: '#ffb4ad', fontWeight: 600 }}>
+                    {verificationBannerError}
+                  </span>
+                )}
+                {verificationBannerNotice && (
+                  <span role="status" style={{ color: '#e5e5e5', fontWeight: 500 }}>
+                    {verificationBannerNotice}
+                  </span>
+                )}
+                <div className={styles.bannerActionsRow}>
+                  <button
+                    type="button"
+                    className={styles.bannerPrimaryBtn}
+                    onClick={handleSendProfileVerification}
+                    disabled={isSendingVerification || verificationCooldown > 0}
+                    data-testid="profile-send-verification-btn"
+                    data-sakuga-confirm
+                  >
+                    {isSendingVerification
+                      ? 'Đang gửi mã...'
+                      : verificationCooldown > 0
+                        ? `Gửi lại sau ${verificationCooldown}s`
+                        : 'Gửi mã xác minh'}
+                  </button>
+                  <Link
+                    href="/auth/verify-email?returnTo=/profile"
+                    className={styles.secondaryActionBtn}
+                    data-testid="profile-verify-email-link"
+                    data-sakuga-auth-button
+                  >
+                    Nhập mã OTP xác minh
+                  </Link>
+                </div>
               </div>
             )}
 

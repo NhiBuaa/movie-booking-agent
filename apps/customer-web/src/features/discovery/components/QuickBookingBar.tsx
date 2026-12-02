@@ -3,10 +3,14 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { Zap, ChevronDown, Check, ArrowRight } from 'lucide-react';
-import { QUICK_BOOKING_OPTIONS } from '../model/discovery-fixtures';
+import type { getQuickBookingShowtimes } from '../../../server/catalog-adapter.ts';
 import styles from '../styles/quick-booking.module.css';
 
-export const QuickBookingBar: React.FC = () => {
+interface QuickBookingBarProps {
+  showtimes: ReturnType<typeof getQuickBookingShowtimes>;
+}
+
+export const QuickBookingBar: React.FC<QuickBookingBarProps> = ({ showtimes }) => {
   const router = useRouter();
 
   const [selectedCinema, setSelectedCinema] = useState<string>('');
@@ -29,15 +33,21 @@ export const QuickBookingBar: React.FC = () => {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const isMovieEnabled = Boolean(selectedCinema);
-  const isDateEnabled = Boolean(selectedCinema && selectedMovie);
-  const isShowtimeEnabled = Boolean(selectedCinema && selectedMovie && selectedDate);
-  const isReadyToBook = Boolean(selectedCinema && selectedMovie && selectedDate && selectedShowtime);
+  const cinemaOptions = new Map(showtimes.map((slot) => [slot.cinemaId, slot.cinemaName]));
+  const atSelectedCinema = showtimes.filter((slot) => slot.cinemaId === selectedCinema);
+  const movieOptions = new Map(atSelectedCinema.map((slot) => [slot.movieId, slot.movieName]));
+  const forSelectedMovie = atSelectedCinema.filter((slot) => slot.movieId === selectedMovie);
+  const dateOptions = new Map(forSelectedMovie.map((slot) => [slot.date, slot.dateLabel]));
+  const showtimeOptions = forSelectedMovie.filter((slot) => slot.date === selectedDate);
+  const chosenShowtime = showtimeOptions.find((slot) => slot.id === selectedShowtime);
+  const isMovieEnabled = movieOptions.size > 0;
+  const isDateEnabled = dateOptions.size > 0;
+  const isShowtimeEnabled = showtimeOptions.length > 0;
+  const isReadyToBook = Boolean(chosenShowtime);
 
   const handleBookNow = () => {
-    if (isReadyToBook) {
-      router.push(`/showtimes/st-3/seats?cinema=${encodeURIComponent(selectedCinema)}&movie=${encodeURIComponent(selectedMovie)}`);
-    }
+    if (!chosenShowtime) return;
+    router.push(`/showtimes/${encodeURIComponent(chosenShowtime.id)}/seats`);
   };
 
   return (
@@ -54,12 +64,13 @@ export const QuickBookingBar: React.FC = () => {
             <button
               type="button"
               data-sakuga-button
+              disabled={cinemaOptions.size === 0}
               className={`${styles.selectTrigger} ${openDropdown === 'cinema' ? styles.selectTriggerOpen : ''}`}
               onClick={() => setOpenDropdown(openDropdown === 'cinema' ? null : 'cinema')}
               aria-expanded={openDropdown === 'cinema'}
             >
               <span className={`${styles.triggerText} ${!selectedCinema ? styles.triggerPlaceholder : ''}`}>
-                {selectedCinema || 'Chọn Rạp'}
+                {cinemaOptions.get(selectedCinema) ?? 'Chọn Rạp'}
               </span>
               <ChevronDown
                 size={14}
@@ -69,21 +80,26 @@ export const QuickBookingBar: React.FC = () => {
             </button>
 
             {openDropdown === 'cinema' && (
-              <div className={styles.popover} role="listbox">
+              <div className={styles.popover} role="group" aria-label="Chọn rạp chiếu">
                 <div className={styles.popoverHeading}>CHỌN RẠP CHIẾU</div>
                 <div className={styles.popoverDivider} />
-                {QUICK_BOOKING_OPTIONS.cinemas.map((c) => (
+                {Array.from(cinemaOptions, ([id, name]) => (
                   <button
-                    key={c.id}
+                    key={id}
                     type="button"
-                    className={`${styles.optionItem} ${selectedCinema === c.name ? styles.optionSelected : ''}`}
+                    className={`${styles.optionItem} ${selectedCinema === id ? styles.optionSelected : ''}`}
                     onClick={() => {
-                      setSelectedCinema(c.name);
+                      if (selectedCinema !== id) {
+                        setSelectedCinema(id);
+                        setSelectedMovie('');
+                        setSelectedDate('');
+                        setSelectedShowtime('');
+                      }
                       setOpenDropdown('movie'); // auto open next
                     }}
                   >
-                    <span>{c.name}</span>
-                    {selectedCinema === c.name && (
+                    <span>{name}</span>
+                    {selectedCinema === id && (
                       <Check size={14} color="#da291c" strokeWidth={2.5} className={styles.checkIcon} aria-hidden="true" />
                     )}
                   </button>
@@ -103,7 +119,7 @@ export const QuickBookingBar: React.FC = () => {
               aria-expanded={openDropdown === 'movie'}
             >
               <span className={`${styles.triggerText} ${!selectedMovie ? styles.triggerPlaceholder : ''}`}>
-                {selectedMovie || 'Chọn Phim'}
+                {movieOptions.get(selectedMovie) ?? 'Chọn Phim'}
               </span>
               <ChevronDown
                 size={14}
@@ -114,21 +130,25 @@ export const QuickBookingBar: React.FC = () => {
             </button>
 
             {openDropdown === 'movie' && isMovieEnabled && (
-              <div className={styles.popover} role="listbox">
+              <div className={styles.popover} role="group" aria-label="Phim đang chiếu">
                 <div className={styles.popoverHeading}>PHIM ĐANG CHIẾU</div>
                 <div className={styles.popoverDivider} />
-                {QUICK_BOOKING_OPTIONS.movies.map((m) => (
+                {Array.from(movieOptions, ([id, name]) => (
                   <button
-                    key={m.id}
+                    key={id}
                     type="button"
-                    className={`${styles.optionItem} ${selectedMovie === m.name ? styles.optionSelected : ''}`}
+                    className={`${styles.optionItem} ${selectedMovie === id ? styles.optionSelected : ''}`}
                     onClick={() => {
-                      setSelectedMovie(m.name);
+                      if (selectedMovie !== id) {
+                        setSelectedMovie(id);
+                        setSelectedDate('');
+                        setSelectedShowtime('');
+                      }
                       setOpenDropdown('date'); // auto open next
                     }}
                   >
-                    <span>{m.name}</span>
-                    {selectedMovie === m.name && (
+                    <span>{name}</span>
+                    {selectedMovie === id && (
                       <Check size={14} color="#da291c" strokeWidth={2.5} className={styles.checkIcon} aria-hidden="true" />
                     )}
                   </button>
@@ -148,7 +168,7 @@ export const QuickBookingBar: React.FC = () => {
               aria-expanded={openDropdown === 'date'}
             >
               <span className={`${styles.triggerText} ${!selectedDate ? styles.triggerPlaceholder : ''}`}>
-                {selectedDate || 'Chọn Ngày'}
+                {dateOptions.get(selectedDate) ?? 'Chọn Ngày'}
               </span>
               <ChevronDown
                 size={14}
@@ -159,21 +179,24 @@ export const QuickBookingBar: React.FC = () => {
             </button>
 
             {openDropdown === 'date' && isDateEnabled && (
-              <div className={styles.popover} role="listbox">
+              <div className={styles.popover} role="group" aria-label="Ngày chiếu">
                 <div className={styles.popoverHeading}>NGÀY CHIẾU</div>
                 <div className={styles.popoverDivider} />
-                {QUICK_BOOKING_OPTIONS.dates.map((d) => (
+                {Array.from(dateOptions, ([id, label]) => (
                   <button
-                    key={d.id}
+                    key={id}
                     type="button"
-                    className={`${styles.optionItem} ${selectedDate === d.label ? styles.optionSelected : ''}`}
+                    className={`${styles.optionItem} ${selectedDate === id ? styles.optionSelected : ''}`}
                     onClick={() => {
-                      setSelectedDate(d.label);
+                      if (selectedDate !== id) {
+                        setSelectedDate(id);
+                        setSelectedShowtime('');
+                      }
                       setOpenDropdown('showtime'); // auto open next
                     }}
                   >
-                    <span>{d.label}</span>
-                    {selectedDate === d.label && (
+                    <span>{label}</span>
+                    {selectedDate === id && (
                       <Check size={14} color="#da291c" strokeWidth={2.5} className={styles.checkIcon} aria-hidden="true" />
                     )}
                   </button>
@@ -193,7 +216,7 @@ export const QuickBookingBar: React.FC = () => {
               aria-expanded={openDropdown === 'showtime'}
             >
               <span className={`${styles.triggerText} ${!selectedShowtime ? styles.triggerPlaceholder : ''}`}>
-                {selectedShowtime || 'Chọn Suất'}
+                {chosenShowtime?.label ?? 'Chọn Suất'}
               </span>
               <ChevronDown
                 size={14}
@@ -204,21 +227,21 @@ export const QuickBookingBar: React.FC = () => {
             </button>
 
             {openDropdown === 'showtime' && isShowtimeEnabled && (
-              <div className={styles.popover} role="listbox">
+              <div className={styles.popover} role="group" aria-label="Suất chiếu">
                 <div className={styles.popoverHeading}>SUẤT CHIẾU</div>
                 <div className={styles.popoverDivider} />
-                {QUICK_BOOKING_OPTIONS.showtimes.map((s) => (
+                {showtimeOptions.map((s) => (
                   <button
                     key={s.id}
                     type="button"
-                    className={`${styles.optionItem} ${selectedShowtime === s.label ? styles.optionSelected : ''}`}
+                    className={`${styles.optionItem} ${selectedShowtime === s.id ? styles.optionSelected : ''}`}
                     onClick={() => {
-                      setSelectedShowtime(s.label);
+                      setSelectedShowtime(s.id);
                       setOpenDropdown(null);
                     }}
                   >
                     <span>{s.label}</span>
-                    {selectedShowtime === s.label && (
+                    {selectedShowtime === s.id && (
                       <Check size={14} color="#da291c" strokeWidth={2.5} className={styles.checkIcon} aria-hidden="true" />
                     )}
                   </button>

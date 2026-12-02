@@ -18,6 +18,7 @@ COPY --chown=node:node services/edge-signer/package.json ./services/edge-signer/
 COPY --chown=node:node services/identity-service/package.json ./services/identity-service/package.json
 COPY --chown=node:node services/notification-service/package.json ./services/notification-service/package.json
 RUN npm ci --ignore-scripts
+COPY --chown=node:node services/identity-service/tests/helpers/tls-certificate.ts ./services/identity-service/tests/helpers/tls-certificate.ts
 
 FROM deps AS dev
 ENV NODE_ENV=development

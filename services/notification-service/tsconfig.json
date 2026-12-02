@@ -16,10 +16,9 @@
     "skipLibCheck": true,
     "paths": {
       "@platform/contracts": ["../../packages/contracts/src/index.ts"],
-      "@platform/contracts/*": ["../../packages/contracts/src/*"],
-      "@platform/test-harness": ["../../packages/test-harness/src/index.ts"]
+      "@platform/contracts/*": ["../../packages/contracts/src/*"]
     }
   },
-  "include": ["src/**/*.ts", "tests/**/*.ts", "vitest.config.ts"],
-  "exclude": ["node_modules"]
+  "include": ["src/**/*.ts", "tests/**/*.ts", "vitest.config.ts", "drizzle.config.ts"],
+  "exclude": ["node_modules", "drizzle"]
 }

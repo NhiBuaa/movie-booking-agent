@@ -11,12 +11,17 @@ export interface IdentityConfig {
   redisUrl: string;
   betterAuthSecret: string;
   rateLimitHmacSecret: string;
+  otpHmacSecret: string;
+  claimCheckEncryptionKey: string;
+  strictVerificationLimiter: boolean;
   trustedWebOrigins: string[];
   trustedNativeSchemes: string[];
   trustProxy: boolean;
   internalServiceKey?: string;
   requireMtls: boolean;
   tls?: IdentityTlsConfig;
+  claimCheckServiceKey?: string;
+  auditCollectorUrl?: string;
   isTestMode: boolean;
   bodyLimitBytes: number;
   argon2MaxConcurrency: number;
@@ -134,9 +139,7 @@ export function loadIdentityConfig(env: NodeJS.ProcessEnv = process.env): Identi
 
   const rawRequireMtls = env.IDENTITY_REQUIRE_MTLS?.trim();
   const requireMtls =
-    rawRequireMtls !== undefined
-      ? rawRequireMtls === 'true' || rawRequireMtls === '1'
-      : nodeEnv === 'production';
+    nodeEnv === 'production' || rawRequireMtls === 'true' || rawRequireMtls === '1';
 
   const tls = loadTlsBundleFromEnv(env, ['IDENTITY_TLS']);
   if (requireMtls && !tls) {
@@ -149,13 +152,60 @@ export function loadIdentityConfig(env: NodeJS.ProcessEnv = process.env): Identi
   const redisUrl = requireUrl(env.IDENTITY_REDIS_URL, 'IDENTITY_REDIS_URL', ['redis:', 'rediss:']);
   const betterAuthSecret = requireSecret(env.BETTER_AUTH_SECRET, 'BETTER_AUTH_SECRET');
   const rateLimitHmacSecret = requireSecret(env.IDENTITY_RATE_LIMIT_HMAC_SECRET, 'IDENTITY_RATE_LIMIT_HMAC_SECRET');
+  const rawOtpHmacSecret = env.OTP_HMAC_SECRET?.trim();
+  const otpHmacSecret =
+    rawOtpHmacSecret && rawOtpHmacSecret.length > 0
+      ? requireSecret(rawOtpHmacSecret, 'OTP_HMAC_SECRET')
+      : nodeEnv === 'production'
+        ? requireSecret(undefined, 'OTP_HMAC_SECRET')
+        : `${betterAuthSecret}:dev-otp-hmac-key`;
+  const rawClaimCheckKey = env.CLAIM_CHECK_ENCRYPTION_KEY?.trim();
+  const claimCheckEncryptionKey =
+    rawClaimCheckKey && rawClaimCheckKey.length > 0
+      ? requireSecret(rawClaimCheckKey, 'CLAIM_CHECK_ENCRYPTION_KEY')
+      : nodeEnv === 'production'
+        ? requireSecret(undefined, 'CLAIM_CHECK_ENCRYPTION_KEY')
+        : `${betterAuthSecret}:dev-claim-check-aes`;
+  const strictVerificationLimiter =
+    env.EMAIL_VERIFICATION_STRICT_LIMITER !== undefined
+      ? env.EMAIL_VERIFICATION_STRICT_LIMITER === 'true'
+      : true;
   const trustedWebOrigins = parseExactOrigins(env.IDENTITY_TRUSTED_WEB_ORIGINS, 'IDENTITY_TRUSTED_WEB_ORIGINS');
   const trustedNativeSchemes = parseNativeSchemes(env.IDENTITY_TRUSTED_NATIVE_SCHEMES);
+
   const rawInternalKey = env.IDENTITY_INTERNAL_SERVICE_KEY ?? env.INTERNAL_SERVICE_KEY;
   const internalServiceKey =
     rawInternalKey !== undefined && rawInternalKey.trim().length > 0
       ? requireSecret(rawInternalKey, 'INTERNAL_SERVICE_KEY')
       : undefined;
+
+  // Separate dedicated Claim Check credential (`#3`) — NEVER falls back to INTERNAL_SERVICE_KEY.
+  const rawClaimCheckServiceKey = env.CLAIM_CHECK_SERVICE_KEY;
+  const claimCheckServiceKey =
+    rawClaimCheckServiceKey !== undefined && rawClaimCheckServiceKey.trim().length > 0
+      ? requireSecret(rawClaimCheckServiceKey, 'CLAIM_CHECK_SERVICE_KEY')
+      : nodeEnv === 'production'
+        ? requireSecret(undefined, 'CLAIM_CHECK_SERVICE_KEY')
+        : undefined;
+
+  if (internalServiceKey && claimCheckServiceKey && internalServiceKey === claimCheckServiceKey) {
+    throw new Error('CLAIM_CHECK_SERVICE_KEY must be distinct from INTERNAL_SERVICE_KEY.');
+  }
+
+  const auditCollectorUrl =
+    env.IDENTITY_AUDIT_COLLECTOR_URL && env.IDENTITY_AUDIT_COLLECTOR_URL.trim().length > 0
+      ? requireUrl(
+          env.IDENTITY_AUDIT_COLLECTOR_URL,
+          'IDENTITY_AUDIT_COLLECTOR_URL',
+          nodeEnv === 'production' ? ['https:'] : ['http:', 'https:']
+        )
+      : undefined;
+  if (auditCollectorUrl) {
+    const parsedAuditUrl = new URL(auditCollectorUrl);
+    if (parsedAuditUrl.protocol === 'http:' && !isLoopbackHostname(parsedAuditUrl.hostname)) {
+      throw new Error('IDENTITY_AUDIT_COLLECTOR_URL may use http:// only on loopback hosts.');
+    }
+  }
 
   const bindHost = parseBindHost(env.IDENTITY_BIND_HOST);
   const port = Number.parseInt(env.IDENTITY_PORT ?? (parsedBase.port || '4010'), 10);
@@ -178,12 +228,17 @@ export function loadIdentityConfig(env: NodeJS.ProcessEnv = process.env): Identi
     redisUrl,
     betterAuthSecret,
     rateLimitHmacSecret,
+    otpHmacSecret,
+    claimCheckEncryptionKey,
+    strictVerificationLimiter,
     trustedWebOrigins,
     trustedNativeSchemes,
     trustProxy: env.IDENTITY_TRUST_PROXY === 'true',
     internalServiceKey,
     requireMtls,
     tls,
+    claimCheckServiceKey,
+    auditCollectorUrl,
     isTestMode,
     bodyLimitBytes: FIXED_BODY_LIMIT_BYTES,
     argon2MaxConcurrency: FIXED_ARGON2_MAX_CONCURRENCY,

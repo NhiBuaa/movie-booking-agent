@@ -196,7 +196,7 @@ function extractDirectNonEdgeClientIp(request: Request): string | null {
 }
 
 /**
- * Resolves the authoritative client IP and internal service key for A-01 / A-03 BFF routes.
+ * Resolves the authoritative client IP and internal service key for Customer Web auth routes.
  * - Whenever EDGE_SIGNER_REQUIRED is active (always in NODE_ENV=production) OR any signed Edge header
  *   is present, strictly enforces full HMAC Edge proof verification and fails closed 503 on error.
  * - Never falls back to spoofable X-Forwarded-For / X-Real-IP when Edge verification fails or is required.
@@ -218,7 +218,7 @@ export function resolveAuthBffClientForwarding(
     };
   }
   const edgeSignerRequired =
-    rawRequired !== undefined ? rawRequired === 'true' || rawRequired === '1' : nodeEnv === 'production';
+    nodeEnv === 'production' || rawRequired === 'true' || rawRequired === '1';
 
   const effectiveKey = (
     options.internalServiceKey ??

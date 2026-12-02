@@ -37,6 +37,10 @@ export interface IdentityServerHandlers {
   signInIdentifier?: IdentityRouteHandler;
   signInEmail?: IdentityRouteHandler;
   registerV1?: IdentityRouteHandler;
+  emailVerificationRequest?: IdentityRouteHandler;
+  emailVerificationSendAuth?: IdentityRouteHandler;
+  emailVerificationVerify?: IdentityRouteHandler;
+  internalClaimCheckConsume?: IdentityRouteHandler;
   getSession?: IdentityRouteHandler;
   sessionTouch?: IdentityRouteHandler;
   logoutCurrent?: IdentityRouteHandler;
@@ -144,13 +148,16 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
       return;
     }
 
-    const isRecoveryOrInternalRoute =
-      routeId.startsWith('pwd_recovery_') || routeId.startsWith('internal_');
+    const allowedMtlsPrincipals = routeId === 'internal_claim_check_consume'
+      ? ['notification-service']
+      : routeId.startsWith('pwd_recovery_') || routeId.startsWith('internal_')
+        ? undefined
+        : ['web-bff', 'mobile-gateway'];
 
     if (
       config.requireMtls &&
-      !isRecoveryOrInternalRoute &&
-      !isAuthorizedMtlsPeer(req, ['web-bff', 'mobile-gateway'])
+      allowedMtlsPrincipals &&
+      !isAuthorizedMtlsPeer(req, allowedMtlsPrincipals)
     ) {
       logger.record({
         component: 'http-boundary',
@@ -244,6 +251,10 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
       sign_in_identifier: handlers.signInIdentifier,
       sign_in_email: handlers.signInEmail,
       register_v1: handlers.registerV1,
+      email_verification_request: handlers.emailVerificationRequest,
+      email_verification_send_auth: handlers.emailVerificationSendAuth,
+      email_verification_verify: handlers.emailVerificationVerify,
+      internal_claim_check_consume: handlers.internalClaimCheckConsume,
       get_session: handlers.getSession,
       session_touch: handlers.sessionTouch,
       logout_current: handlers.logoutCurrent,
@@ -279,7 +290,10 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
       routeId === 'sign_in_email' ||
       routeId === 'get_session' ||
       routeId === 'session_touch' ||
-      routeId === 'logout_current'
+      routeId === 'logout_current' ||
+      routeId === 'email_verification_request' ||
+      routeId === 'email_verification_send_auth' ||
+      routeId === 'email_verification_verify'
     ) {
       const ipResolution = resolveForwardedClientIp(req, config, process.env, recoveryConfig);
       if (!ipResolution.ok) {

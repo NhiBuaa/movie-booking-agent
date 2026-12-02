@@ -69,12 +69,12 @@ describe('Finding 7 — Verify Intake runtime wiring after restart, active vs ab
   beforeEach(async () => {
     await env.pool.query(
       `TRUNCATE TABLE
-         audit_outbox_events,
+         password_recovery_audit_outbox_events,
          outbox_events,
          password_recovery_verify_intakes,
          password_recovery_intake_requests,
          password_recovery_reset_grants,
-         claim_check_payloads,
+         password_recovery_claim_check_payloads,
          sessions,
          accounts,
          user_role_assignments,
@@ -112,7 +112,7 @@ describe('Finding 7 — Verify Intake runtime wiring after restart, active vs ab
       [verifId, uid, email, hmacHex]
     );
     await env.pool.query(
-      `INSERT INTO claim_check_payloads (
+      `INSERT INTO password_recovery_claim_check_payloads (
          id, user_id, reference_id, purpose, status, encrypted_payload, key_version, expires_at
        ) VALUES (
          $1::uuid, $2::uuid, $3::uuid, 'PASSWORD_RESET', 'ACTIVE', 'enc_cipher_blob', 'cc-v1', clock_timestamp() + interval '10 minutes'
@@ -192,7 +192,7 @@ describe('Finding 7 — Verify Intake runtime wiring after restart, active vs ab
       );
       expect(quarV.rows[0]).toEqual({ status: 'REVOKED', revocation_reason: 'ATTEMPT_TRACKING_UNCERTAIN' });
       const quarClaim = await env.pool.query<{ status: string; encrypted_payload: string | null }>(
-        `SELECT status, encrypted_payload FROM claim_check_payloads WHERE id = $1::uuid`,
+        `SELECT status, encrypted_payload FROM password_recovery_claim_check_payloads WHERE id = $1::uuid`,
         [quarCycle.claimId]
       );
       expect(quarClaim.rows[0]).toEqual({ status: 'REVOKED', encrypted_payload: null });

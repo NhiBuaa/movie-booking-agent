@@ -1,8 +1,12 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { mkdtempSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createTestIdentityCertificate } from '../../../../services/identity-service/tests/helpers/tls-certificate.ts';
+import { resolveIdentityTransportFetch } from '../../src/server/identity-mtls-fetch.ts';
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -15,6 +19,7 @@ export interface RealE2EStack {
   webBaseUrl: string;
   identityBaseUrl: string;
   controlUrl: string;
+  requestIdentity(pathname: string, init: Omit<RequestInit, 'body'> & { body?: string }): Promise<Response>;
   advanceClockMs(ms: number): Promise<string>;
   getClockNow(): Promise<string>;
   setLogoutFault(failLogoutDelete: boolean): Promise<void>;
@@ -29,6 +34,11 @@ export interface RealE2EStack {
     idle_expires_at: string;
     absolute_expires_at: string;
   } | null>;
+  getLatestVerificationOtp(email: string): Promise<{
+    otp: string | null;
+    status: string | null;
+    claimId: string | null;
+  }>;
   close(): Promise<void>;
 }
 
@@ -77,6 +87,17 @@ export async function startRealAuthE2EStack(): Promise<RealE2EStack> {
     REPO_ROOT,
     'services/identity-service/tests/helpers/e2e-identity-runner.ts'
   );
+  const tlsDir = mkdtempSync(path.join(tmpdir(), 'cinora-e2e-tls-'));
+  const certFile = path.join(tlsDir, 'identity.pem');
+  const keyFile = path.join(tlsDir, 'identity-key.pem');
+  const certificate = createTestIdentityCertificate();
+  writeFileSync(certFile, certificate.cert, { mode: 0o600 });
+  writeFileSync(keyFile, certificate.key, { mode: 0o600 });
+  const removeFixture = () => {
+    rmSync(keyFile, { force: true });
+    rmSync(certFile, { force: true });
+    rmdirSync(tlsDir);
+  };
 
   const identityProc: ChildProcess = spawn(process.execPath, [tsxCli, runnerScript], {
     cwd: REPO_ROOT,
@@ -84,6 +105,13 @@ export async function startRealAuthE2EStack(): Promise<RealE2EStack> {
       ...process.env,
       E2E_WEB_ORIGIN: webBaseUrl,
       INTERNAL_SERVICE_KEY: e2eInternalKey,
+      IDENTITY_TLS_CERT_PEM: '',
+      IDENTITY_TLS_KEY_PEM: '',
+      IDENTITY_TLS_CERT_FILE: certFile,
+      IDENTITY_TLS_KEY_FILE: keyFile,
+      IDENTITY_TLS_CA_PEM: '',
+      IDENTITY_TLS_CA_FILE: certFile,
+      IDENTITY_REQUIRE_MTLS: 'false',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -115,7 +143,11 @@ export async function startRealAuthE2EStack(): Promise<RealE2EStack> {
         reject(new Error(`Identity E2E runner exited early (${code}):\n${stderrBuf}`));
       });
     }
-  );
+  ).catch((error: unknown) => {
+    identityProc.kill('SIGTERM');
+    removeFixture();
+    throw error;
+  });
 
   const nextProc: ChildProcess = spawn(
     process.execPath,
@@ -126,8 +158,17 @@ export async function startRealAuthE2EStack(): Promise<RealE2EStack> {
         ...process.env,
         NODE_ENV: 'production',
         IDENTITY_SERVICE_URL: readyInfo.identityBaseUrl,
+        IDENTITY_MTLS_REQUIRED: 'true',
+        IDENTITY_MTLS_CERT_PEM: '',
+        IDENTITY_MTLS_KEY_PEM: '',
+        IDENTITY_MTLS_CA_PEM: '',
+        IDENTITY_MTLS_CERT_FILE: certFile,
+        IDENTITY_MTLS_KEY_FILE: keyFile,
+        IDENTITY_MTLS_CA_FILE: certFile,
         WEB_ALLOWED_ORIGINS: webBaseUrl,
         IDENTITY_TRUSTED_WEB_ORIGINS: webBaseUrl,
+        // This isolated fixture calls Edge Signer directly, without Caddy.
+        TRUST_PROXY: 'false',
         EDGE_SIGNER_REQUIRED: 'true',
         EDGE_PROXY_HMAC_SECRET: e2eEdgeSecret,
         WEB_BFF_INTERNAL_SERVICE_KEY: e2eInternalKey,
@@ -144,6 +185,7 @@ export async function startRealAuthE2EStack(): Promise<RealE2EStack> {
   } catch (err) {
     nextProc.kill('SIGKILL');
     await fetch(`${readyInfo.controlUrl}/shutdown`, { method: 'POST' }).catch(() => undefined);
+    removeFixture();
     throw err;
   }
 
@@ -167,6 +209,7 @@ export async function startRealAuthE2EStack(): Promise<RealE2EStack> {
     edgeProc.kill('SIGKILL');
     nextProc.kill('SIGKILL');
     await fetch(`${readyInfo.controlUrl}/shutdown`, { method: 'POST' }).catch(() => undefined);
+    removeFixture();
     throw err;
   }
 
@@ -182,10 +225,18 @@ export async function startRealAuthE2EStack(): Promise<RealE2EStack> {
     return (await res.json()) as T;
   }
 
+  const fetchIdentity = resolveIdentityTransportFetch({
+    identityBaseUrl: readyInfo.identityBaseUrl,
+    tls: { ...certificate, ca: certificate.cert },
+  });
+
   return {
     webBaseUrl,
     identityBaseUrl: readyInfo.identityBaseUrl,
     controlUrl: readyInfo.controlUrl,
+    requestIdentity(pathname, init) {
+      return fetchIdentity(`${readyInfo.identityBaseUrl}${pathname}`, init);
+    },
     async advanceClockMs(ms: number) {
       const r = await postControl<{ nowIso: string }>('/clock/advance', { ms });
       return r.nowIso;
@@ -223,6 +274,12 @@ export async function startRealAuthE2EStack(): Promise<RealE2EStack> {
       }>('/db/get-latest-session', { email });
       return r.session;
     },
+    async getLatestVerificationOtp(email: string) {
+      return postControl<{ otp: string | null; status: string | null; claimId: string | null }>(
+        '/db/latest-verification-otp',
+        { email }
+      );
+    },
     async close() {
       const stopProc = (proc: ChildProcess) =>
         new Promise<void>((resolve) => {
@@ -242,6 +299,7 @@ export async function startRealAuthE2EStack(): Promise<RealE2EStack> {
         });
       await Promise.all([stopProc(edgeProc), stopProc(nextProc)]);
       await fetch(`${readyInfo.controlUrl}/shutdown`, { method: 'POST' }).catch(() => undefined);
+      removeFixture();
     },
   };
 }

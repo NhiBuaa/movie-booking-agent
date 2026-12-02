@@ -114,6 +114,7 @@ export class WebhookReconciliationUseCase {
   async reconcile(params: {
     svixId: string;
     rawPayload: unknown;
+    auditUnmatched?: boolean;
   }): Promise<{
     duplicate: boolean;
     matched: boolean;
@@ -162,12 +163,14 @@ export class WebhookReconciliationUseCase {
       const intent = intentRes.rows[0];
 
       if (!intent) {
-        await client.query(
-          `INSERT INTO unmatched_webhook_audit (id, svix_id, provider_message_id, event_type)
-           VALUES ($1::uuid, $2::varchar, $3::varchar, $4::varchar)
-           ON CONFLICT (svix_id) DO NOTHING`,
-          [crypto.randomUUID(), params.svixId, providerMessageId, ev.type]
-        );
+        if (params.auditUnmatched !== false) {
+          await client.query(
+            `INSERT INTO unmatched_webhook_audit (id, svix_id, provider_message_id, event_type)
+             VALUES ($1::uuid, $2::varchar, $3::varchar, $4::varchar)
+             ON CONFLICT (svix_id) DO NOTHING`,
+            [crypto.randomUUID(), params.svixId, providerMessageId, ev.type]
+          );
+        }
         return { duplicate: false, matched: false, intentId: null, linkedAttemptId: null };
       }
 

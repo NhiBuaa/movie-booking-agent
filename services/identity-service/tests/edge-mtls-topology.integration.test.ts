@@ -30,6 +30,7 @@ describe('VG-02 / PR-25-R02 / PR-25-R03 / PR-25-R06 — Real Topology: Edge Sign
   const EDGE_SECRET = 'topology_edge_proxy_hmac_secret_32_characters_ok';
   const WEB_BFF_KEY = 'topology_web_bff_service_key_32_characters_ok';
   const NOTIF_KEY = 'topology_notification_service_key_32_chars_ok';
+  const VERIFICATION_CLAIM_KEY = 'topology_verification_claim_service_key_32_chars_ok';
   const WEB_ORIGIN = 'https://cinora.vn';
   const pki = generateMtlsBundleInMemory();
 
@@ -62,6 +63,9 @@ describe('VG-02 / PR-25-R02 / PR-25-R03 / PR-25-R06 — Real Topology: Edge Sign
       IDENTITY_REDIS_URL: isolatedEnv.redisUrl,
       BETTER_AUTH_SECRET: 'topology_better_auth_secret_32_characters_ok',
       IDENTITY_RATE_LIMIT_HMAC_SECRET: 'topology_rate_limit_hmac_secret_32_chars_ok',
+      OTP_HMAC_SECRET: 'topology_verification_otp_secret_32_chars_ok',
+      CLAIM_CHECK_ENCRYPTION_KEY: 'topology_verification_claim_cipher_secret_32_chars_ok',
+      CLAIM_CHECK_SERVICE_KEY: VERIFICATION_CLAIM_KEY,
       IDENTITY_TRUSTED_WEB_ORIGINS: WEB_ORIGIN,
       IDENTITY_TRUSTED_NATIVE_SCHEMES: 'cinora-customer://',
       PASSWORD_RECOVERY_OTP_HMAC_KEYS: 'otp-k1:topology_otp_hmac_secret_v1_32_characters_ok',
@@ -262,11 +266,13 @@ describe('VG-02 / PR-25-R02 / PR-25-R03 / PR-25-R06 — Real Topology: Edge Sign
     await isolatedEnv.pool.query(
       `TRUNCATE TABLE
          audit_outbox_events,
+         email_verification_request_receipts,
+         password_recovery_audit_outbox_events,
          outbox_events,
          password_recovery_verify_intakes,
          password_recovery_intake_requests,
          password_recovery_reset_grants,
-         claim_check_payloads,
+         password_recovery_claim_check_payloads,
          two_factor_challenges,
          two_factor_backup_codes,
          two_factors,
@@ -398,7 +404,7 @@ describe('VG-02 / PR-25-R02 / PR-25-R03 / PR-25-R06 — Real Topology: Edge Sign
 
     // Notification fetches decrypted Claim Check over real HTTPS+mTLS (CN=notification-service)
     const claimRow = await isolatedEnv.pool.query<{ id: string }>(
-      `SELECT id FROM claim_check_payloads WHERE user_id = $1::uuid AND status = 'ACTIVE'`,
+      `SELECT id FROM password_recovery_claim_check_payloads WHERE user_id = $1::uuid AND status = 'ACTIVE'`,
       [uid]
     );
     const notifMtlsFetch = createHttpsMtlsFetch({
@@ -415,6 +421,63 @@ describe('VG-02 / PR-25-R02 / PR-25-R03 / PR-25-R06 — Real Topology: Edge Sign
     );
     expect(claimRes.status).toBe(200);
     expect(((await claimRes.json()) as { otpCode: string }).otpCode).toBe('098765');
+
+    const verificationEmail = 'topo.verify@example.com';
+    const registration = await fetch(`${edgeProxy.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: {
+        origin: WEB_ORIGIN,
+        'sec-fetch-site': 'same-origin',
+        'content-type': 'application/json',
+        'x-caddy-verified-client-ip': '203.0.113.50',
+      },
+      body: JSON.stringify({
+        fullName: 'Topology Verification',
+        email: verificationEmail,
+        password: oldPass,
+      }),
+    });
+    expect(registration.status).toBe(200);
+    const verificationClaim = await isolatedEnv.pool.query<{ claim_id: string }>(
+      `SELECT c.claim_id FROM claim_check_payloads c JOIN users u ON u.id = c.user_id WHERE u.email = $1`,
+      [verificationEmail]
+    );
+    const verificationClaimId = verificationClaim.rows[0]!.claim_id;
+    const consumeVerificationClaim = (
+      fetchImpl: typeof notifMtlsFetch,
+      claimId: string,
+      serviceKey = VERIFICATION_CLAIM_KEY
+    ) =>
+      fetchImpl(`${identityRuntime.baseUrl}/api/internal/claim-check/consume`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-claim-check-key': serviceKey,
+          'x-service-id': 'notification-service',
+        },
+        body: JSON.stringify({ claimId, attemptNumber: 1 }),
+      });
+    const wrongPurposeForVerification = await consumeVerificationClaim(notifMtlsFetch, claimRow.rows[0]!.id);
+    expect(wrongPurposeForVerification.status).toBe(404);
+    expect(await wrongPurposeForVerification.json()).toEqual({ deliver: false, reasonCode: 'CLAIM_NOT_FOUND' });
+    const wrongPurposeForRecovery = await notifMtlsFetch(
+      `${identityRuntime.baseUrl}/api/v1/internal/claim-check/${verificationClaimId}`,
+      { headers: { 'x-internal-service-key': NOTIF_KEY } }
+    );
+    expect(wrongPurposeForRecovery.status).toBe(404);
+    expect(await wrongPurposeForRecovery.json()).toMatchObject({ success: false, code: 'CLAIM_PURGED_OR_UNKNOWN' });
+
+    const wrongPurposeKey = await consumeVerificationClaim(notifMtlsFetch, verificationClaimId, NOTIF_KEY);
+    expect(wrongPurposeKey.status).toBe(403);
+    const wrongPrincipal = await consumeVerificationClaim(createHttpsMtlsFetch({
+      cert: pki['web-bff'].certPem,
+      key: pki['web-bff'].keyPem,
+      ca: pki.ca.certPem,
+    }), verificationClaimId);
+    expect(wrongPrincipal.status).toBe(401);
+    const verificationClaimRes = await consumeVerificationClaim(notifMtlsFetch, verificationClaimId);
+    expect(verificationClaimRes.status).toBe(200);
+    expect(await verificationClaimRes.json()).toMatchObject({ deliver: true, toEmail: verificationEmail });
 
     // 3. Recovery Step 2: /verify-otp
     const verifyRes = await fetch(`${edgeProxy.baseUrl}/api/auth/forgot-password/verify-otp`, {

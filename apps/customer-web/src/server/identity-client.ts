@@ -66,6 +66,12 @@ export function resolveIdentityBaseUrl(explicit?: string): string | null {
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return null;
     }
+    if (process.env.NODE_ENV === 'production' && (
+      parsed.protocol !== 'https:' ||
+      parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash
+    )) {
+      return null;
+    }
     return parsed.origin;
   } catch {
     return null;
@@ -334,6 +340,7 @@ export function createAuthFacadeHandler(options: AuthFacadeOptions = {}) {
         body: forwardBody,
         signal: controller.signal,
         cache: 'no-store',
+        redirect: 'manual',
       });
     } catch {
       const code =

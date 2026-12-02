@@ -14,6 +14,7 @@
     "test:identity": "npm test --workspace=@platform/identity-service",
     "test:identity:unit": "npm run test:unit --workspace=@platform/identity-service",
     "test:notification": "npm test --workspace=@platform/notification-service",
+    "test:notification:unit": "npm run test:unit --workspace=@platform/notification-service",
     "test:cinema-core": "npm test --workspace=@platform/cinema-core",
     "test:edge-signer": "npm test --workspace=@platform/edge-signer",
     "test:all": "npm run test:contracts && npm run test",

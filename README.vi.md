@@ -31,9 +31,9 @@ Cinoragent tập trung khám phá phim, tra cứu rạp, tìm suất chiếu và
 
 ## Tính năng chính
 
-- **Đã triển khai:** Customer Web thích ứng với kích thước màn hình, có khám phá phim và chi tiết rạp từ dữ liệu mẫu. Customer Web và Identity Service hỗ trợ đăng ký tài khoản (`A-01`), đăng nhập bằng email hoặc số điện thoại Việt Nam (`A-03`), quản lý phiên và khôi phục mật khẩu 3 bước qua Email OTP (`A-05` / `008` Wave 1, kèm Notification Claim Check, mẫu email OTP nhận diện Ferrari Dark Cinema và reverse proxy Edge Signer trong Docker Compose `dev`).
+- **Đã triển khai:** Customer Web thích ứng với kích thước màn hình, có khám phá phim và chi tiết rạp từ dữ liệu mẫu. Customer Web và Identity Service hỗ trợ đăng ký tài khoản (`A-01`), xác minh email (`A-02`), đăng nhập bằng email hoặc số điện thoại Việt Nam (`A-03`), quản lý phiên và khôi phục mật khẩu 3 bước qua Email OTP (`A-05` / `008` Wave 1, kèm Notification Claim Check, mẫu email OTP nhận diện Ferrari Dark Cinema và reverse proxy Edge Signer trong Docker Compose `dev`).
 - **Mô phỏng:** Buaa AI dùng quy tắc phía trình duyệt và dữ liệu mẫu (gói Python Agent Service hiện có Pydantic schema `008`). Giữ ghế, đơn hàng, thanh toán và vé QR dùng bộ điều hợp lưu trong bộ nhớ của Web (Cinema Core mới có projection/guard thu hồi phiên `008`, còn thiếu 3 handler đặt vé thật `R5`).
-- **Dự kiến:** Runtime Agent Service dùng mô hình ngôn ngữ, giao dịch đặt vé thật qua Cinema Core, xác minh email (`A-02`), Customer Mobile (`008` Wave 2), Organizer Web và Organizer Mobile.
+- **Dự kiến:** Runtime Agent Service dùng mô hình ngôn ngữ, giao dịch đặt vé thật qua Cinema Core, Customer Mobile (`008` Wave 2), Organizer Web và Organizer Mobile.
 
 ## Chạy thử nhanh
 
@@ -50,7 +50,7 @@ Mở `http://localhost:3000` để xem các trang công khai. Đăng nhập và 
 
 ### Docker Compose kèm Identity
 
-Dùng Docker và Compose v2 để chạy Customer Web, Identity Service, PostgreSQL và Redis với tài khoản thử mẫu.
+Dùng Docker và Compose v2 để chạy Customer Web, Identity và Notification cùng PostgreSQL, Redis, Debezium và Kafka. Profile `seed` tạo tài khoản thử mẫu.
 
 ```bash
 docker compose -f docker-compose.dev.yml --profile seed up --build
@@ -63,10 +63,11 @@ Mở `http://localhost:3000`. Bộ dịch vụ phát triển mở các cổng c�
 | Phạm vi | Trạng thái | Chi tiết |
 | --- | --- | --- |
 | Customer Web và Identity | Đã triển khai | Giao diện công khai, đăng ký (`007`), đăng nhập (`A-03`), quản lý phiên và khôi phục mật khẩu 3 bước Email OTP (`008` Wave 1) kèm hiệu ứng Sakuga `Input`, `Button – Primary/Secondary`, `Tabs` và `Checkbox` (`ADR-0037`). Danh mục công khai dùng dữ liệu mẫu. |
-| Notification (`008` Email OTP) | Đã triển khai (Wave 1 / dev) | Worker Claim Check + MAC, mẫu email HTML/text OTP Ferrari Dark Cinema ([`otp-email-template.ts`](services/notification-service/src/infrastructure/otp-email-template.ts)), đối soát Svix `email.failed`, `dev-mailbox` (`:8025`) và đã smoke test gửi live qua `RESEND_API_KEY` ở `dev`; luồng Kafka/Debezium & webhook domain `prd` vẫn còn mở. |
+| Notification (`008` Email OTP) | Đã triển khai (Wave 1 / dev) | Worker Claim Check + MAC, mẫu email HTML/text OTP Ferrari Dark Cinema ([`otp-email-template.ts`](services/notification-service/src/infrastructure/otp-email-template.ts)), đối soát Svix `email.failed`, `dev-mailbox` (`:8025`). Chuyển phát A-05 trong production vẫn chờ cổng nghiệm thu. |
 | Đặt vé, thanh toán và vé QR | Mô phỏng | Bộ điều hợp đặt vé trong bộ nhớ và xác nhận thanh toán cho luồng chạy local (Cinema Core đã có projection/guard thu hồi phiên `008`, còn thiếu 3 handler ghi `R5`). |
 | Buaa AI | Mô phỏng | Bản thử hội thoại theo quy tắc trên Customer Web (gói Python Agent Service hiện có Pydantic schema `008`). |
-| Xác minh email và các ứng dụng khác | Dự kiến | Xác minh email (`A-02`), runtime đầy đủ cho Cinema Core (`R5`) và Agent, Customer Mobile (`008` Wave 2), Organizer Web và Organizer Mobile. |
+| Xác minh email (A-02) | Đã triển khai Giai đoạn 1 | Customer Web và chuỗi gửi email qua Identity và Notification. Xem [hướng dẫn chạy và nghiệm thu](docs/05-specs/009-email-verification/quickstart.md). |
+| Giao dịch thật và các ứng dụng khác | Dự kiến | runtime đầy đủ cho Cinema Core (`R5`) và Agent, Customer Mobile (`008` Wave 2), Organizer Web và Organizer Mobile. |
 
 **Ví dụ trong mã hiện tại.** Identity ghi tài khoản khách hàng, quyền được gán và sự kiện `CUSTOMER_REGISTERED` vào outbox trong cùng một giao dịch PostgreSQL. Các route đặt vé được bảo vệ xác minh phiên và quyền sở hữu của khách hàng phía máy chủ. [Mã đăng ký](services/identity-service/src/routes/register-customer.ts) · [Đặc tả BFF](docs/05-specs/002-web-bff-routes/spec.md)
 

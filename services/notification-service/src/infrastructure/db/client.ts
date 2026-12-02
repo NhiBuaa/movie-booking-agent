@@ -8,8 +8,14 @@ export function createNotificationDb(databaseUrl: string, maxConnections = 10): 
   pool: pg.Pool;
   db: NotificationDb;
 } {
+  const connectionUrl = new URL(databaseUrl);
+  const existingOptions = connectionUrl.searchParams.get('options');
+  connectionUrl.searchParams.set(
+    'options',
+    [existingOptions, '-c search_path=password_recovery'].filter(Boolean).join(' ')
+  );
   const pool = new pg.Pool({
-    connectionString: databaseUrl,
+    connectionString: connectionUrl.toString(),
     max: maxConnections,
   });
 

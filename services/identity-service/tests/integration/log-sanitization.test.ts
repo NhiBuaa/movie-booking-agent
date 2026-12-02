@@ -44,7 +44,7 @@ describe('T038 — Identity Service Zero-Secret Structured Logging & Request/Con
 
   beforeEach(async () => {
     await env.pool.query(
-      `TRUNCATE TABLE audit_outbox_events, outbox_events, password_recovery_verify_intakes, password_recovery_intake_requests, password_recovery_reset_grants, claim_check_payloads, accounts, verifications, users RESTART IDENTITY CASCADE`
+      `TRUNCATE TABLE password_recovery_audit_outbox_events, outbox_events, password_recovery_verify_intakes, password_recovery_intake_requests, password_recovery_reset_grants, password_recovery_claim_check_payloads, accounts, verifications, users RESTART IDENTITY CASCADE`
     );
     await env.redis.flushdb();
   });

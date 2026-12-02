@@ -85,7 +85,7 @@ describe('T037 — Booking vs Revocation Races, SID Revocation, Reseed 410 Gate 
 
   beforeEach(async () => {
     await stack.identityPg.pool.query(
-      `TRUNCATE TABLE audit_outbox_events, outbox_events, sessions, accounts, users RESTART IDENTITY CASCADE`
+      `TRUNCATE TABLE password_recovery_audit_outbox_events, outbox_events, sessions, accounts, users RESTART IDENTITY CASCADE`
     );
     await stack.identityPg.pool.query(
       `UPDATE identity_revocation_watermarks SET last_seq = 0, earliest_retained_seq = 1 WHERE scope = 'SESSION_REVOCATION'`

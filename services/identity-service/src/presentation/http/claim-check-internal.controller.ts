@@ -42,7 +42,7 @@ export function createClaimCheckInternalHandler(params: {
     }
 
     const preRow = await params.pool.query<{ user_id: string }>(
-      `SELECT user_id FROM claim_check_payloads WHERE id = $1::uuid AND purpose = 'PASSWORD_RESET'`,
+      `SELECT user_id FROM password_recovery_claim_check_payloads WHERE id = $1::uuid AND purpose = 'PASSWORD_RESET'`,
       [claimId]
     );
     const ownerUserId = preRow.rows[0]?.user_id;
@@ -61,7 +61,7 @@ export function createClaimCheckInternalHandler(params: {
     try {
       await client.query('BEGIN');
 
-      // Lock order (1) users -> (2) verifications -> (3) claim_check_payloads
+      // Lock order (1) users -> (2) verifications -> (3) password_recovery_claim_check_payloads
       const userRes = await client.query<{
         id: string;
         email: string;
@@ -94,7 +94,7 @@ export function createClaimCheckInternalHandler(params: {
            c.expires_at <= clock_timestamp() AS expired,
            to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS issued_at_iso,
            to_char(c.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS expires_at_iso
-         FROM claim_check_payloads c
+         FROM password_recovery_claim_check_payloads c
          WHERE c.id = $1::uuid AND c.purpose = 'PASSWORD_RESET'
          FOR UPDATE`,
         [claimId]
@@ -152,7 +152,7 @@ export function createClaimCheckInternalHandler(params: {
         const errorCode = isExpired ? 'CLAIM_EXPIRED' : 'CLAIM_INVALIDATED';
         if (claim.status === 'ACTIVE') {
           await client.query(
-            `UPDATE claim_check_payloads
+            `UPDATE password_recovery_claim_check_payloads
              SET status = 'EXPIRED', encrypted_payload = NULL, revoked_at = COALESCE(revoked_at, clock_timestamp())
              WHERE id = $1::uuid`,
             [claim.id]

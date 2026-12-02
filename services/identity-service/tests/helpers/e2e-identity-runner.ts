@@ -1,11 +1,18 @@
 import http from 'node:http';
+import type https from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { createIdentityAuthService } from '../../src/auth.ts';
 import { loadIdentityConfig } from '../../src/config.ts';
 import { createRedisLoginLimiter } from '../../src/login-limiter.ts';
+import { createRegisterRateLimiter } from '../../src/register-limiter.ts';
+import { createEmailVerificationHandlers, createPublicVerificationIssuer } from '../../src/routes/email-verification.ts';
 import { createLogoutCurrentHandler } from '../../src/routes/logout-current.ts';
+import { createRegisterCustomerHandler } from '../../src/routes/register-customer.ts';
 import { createSessionTouchHandler } from '../../src/routes/session-touch.ts';
 import { createIdentityHttpServer } from '../../src/server.ts';
+import { decryptClaimCheckPayload } from '../../src/verification-crypto.ts';
+import { createVerificationLimiter } from '../../src/verification-limiter.ts';
+import { startPublicVerificationRequestWorker } from '../../src/verification-request-intake.ts';
 import { createTestClock } from './clock.ts';
 import { startIsolatedIdentityEnvironment } from './environment.ts';
 import { seedIdentityFixtures } from './seed.ts';
@@ -21,6 +28,9 @@ async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, u
 }
 
 const webOrigin = process.env.E2E_WEB_ORIGIN ?? 'http://127.0.0.1:3100';
+if (!process.env.IDENTITY_TLS_CERT_FILE || !process.env.IDENTITY_TLS_KEY_FILE) {
+  throw new Error('Identity E2E requires both IDENTITY_TLS_CERT_FILE and IDENTITY_TLS_KEY_FILE.');
+}
 
 const env = await startIsolatedIdentityEnvironment({ migrate: true });
 await seedIdentityFixtures(env.databaseUrl);
@@ -71,20 +81,26 @@ await new Promise<void>((resolve) => portProbe.listen(0, '127.0.0.1', resolve));
 const identityPort = (portProbe.address() as AddressInfo).port;
 await new Promise<void>((resolve) => portProbe.close(() => resolve()));
 
-const identityBaseUrl = `http://127.0.0.1:${identityPort}`;
 const config = loadIdentityConfig({
   ...process.env,
   NODE_ENV: 'test',
   IDENTITY_TEST_MODE: 'true',
+  IDENTITY_TLS_CA_FILE: process.env.IDENTITY_TLS_CA_FILE ?? process.env.IDENTITY_TLS_CERT_FILE,
   IDENTITY_DATABASE_URL: env.databaseUrl,
   IDENTITY_REDIS_URL: env.redisUrl,
-  IDENTITY_BASE_URL: identityBaseUrl,
+  IDENTITY_BASE_URL: `https://127.0.0.1:${identityPort}`,
   BETTER_AUTH_SECRET: 'e2e_test_better_auth_secret_min_32_characters_ok',
   IDENTITY_RATE_LIMIT_HMAC_SECRET: 'e2e_test_rate_limit_hmac_secret_32_characters',
+  INTERNAL_SERVICE_KEY:
+    process.env.INTERNAL_SERVICE_KEY ?? 'e2e_test_internal_service_key_min_32_ok',
+  CLAIM_CHECK_SERVICE_KEY:
+    process.env.CLAIM_CHECK_SERVICE_KEY ?? 'e2e_test_claim_check_service_key_min_32',
   IDENTITY_TRUSTED_WEB_ORIGINS: webOrigin,
   IDENTITY_TRUSTED_NATIVE_SCHEMES: 'cinora-customer://',
   IDENTITY_PORT: String(identityPort),
 });
+if (!config.tls) throw new Error('Identity E2E HTTPS fixture was not loaded.');
+const identityBaseUrl = config.baseUrl;
 
 const limiter = createRedisLoginLimiter({
   redis: env.redis,
@@ -103,16 +119,54 @@ const authService = createIdentityAuthService({
   },
 });
 
-let identityServer: http.Server | null = null;
+const registerLimiter = createRegisterRateLimiter({
+  redis: env.redis,
+  hmacSecret: config.rateLimitHmacSecret,
+});
+
+const verificationLimiter = createVerificationLimiter({
+  redis: env.redis,
+  hmacSecret: config.rateLimitHmacSecret,
+  strictRedis: true,
+});
+
+const registerV1 = createRegisterCustomerHandler({
+  config,
+  pool: controlledPool,
+  now: clock.now,
+  rateLimiter: registerLimiter,
+  verificationLimiter,
+  withHashConcurrencySlot: limiter.withHashConcurrencySlot,
+});
+
+const verificationHandlers = createEmailVerificationHandlers({
+  config,
+  pool: controlledPool,
+  rateLimiter: verificationLimiter,
+  now: clock.now,
+});
+
+let identityServer: http.Server | https.Server | null = null;
+let publicRequestWorker: ReturnType<typeof startPublicVerificationRequestWorker> | undefined;
 let identityRunning = false;
 
 async function startIdentityListener(): Promise<void> {
   if (identityRunning) return;
   identityServer = createIdentityHttpServer({
     config,
-    handlers: authService.handlers,
+    handlers: {
+      ...authService.handlers,
+      registerV1,
+      ...verificationHandlers,
+    },
   });
   await new Promise<void>((resolve) => identityServer!.listen(identityPort, '127.0.0.1', resolve));
+  publicRequestWorker = startPublicVerificationRequestWorker({
+    pool: controlledPool,
+    encryptionKey: config.claimCheckEncryptionKey,
+    now: clock.now,
+    issue: createPublicVerificationIssuer({ config, now: clock.now }),
+  });
   identityRunning = true;
 }
 
@@ -123,6 +177,8 @@ async function stopIdentityListener(): Promise<void> {
   identityRunning = false;
   srv.closeAllConnections?.();
   await new Promise<void>((resolve) => srv.close(() => resolve()));
+  await publicRequestWorker?.stop();
+  publicRequestWorker = undefined;
 }
 
 await startIdentityListener();
@@ -199,6 +255,35 @@ const controlServer = http.createServer(async (req, res) => {
       );
       const row = result.rows[0] ?? null;
       send(200, { session: row });
+      return;
+    }
+    if (req.url === '/db/latest-verification-otp' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+      const result = await env.pool.query<{
+        claim_id: string;
+        encrypted_payload: string;
+        status: string;
+      }>(
+        `SELECT ccp."claim_id", ccp."encrypted_payload", evc."status"
+           FROM "claim_check_payloads" ccp
+           JOIN "email_verification_challenges" evc ON evc."id" = ccp."challenge_id"
+           JOIN "users" u ON u."id" = ccp."user_id"
+          WHERE u."email" = $1 AND evc."status" = 'PENDING'
+          ORDER BY evc."issued_at" DESC
+          LIMIT 1`,
+        [email]
+      );
+      const row = result.rows[0];
+      if (!row) {
+        send(200, { otp: null, status: null, claimId: null });
+        return;
+      }
+      const decrypted = decryptClaimCheckPayload(
+        config.claimCheckEncryptionKey,
+        row.encrypted_payload
+      );
+      send(200, { otp: decrypted.otp, status: row.status, claimId: row.claim_id });
       return;
     }
     if (req.url === '/shutdown' && req.method === 'POST') {

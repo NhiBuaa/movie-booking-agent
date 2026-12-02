@@ -49,7 +49,7 @@ export class RequestPasswordRecoveryUseCase {
   }
 
   /**
-   * Pha A: Uniform account-blind durable intake on `password_recovery_intake_requests` + `audit_outbox_events`.
+   * Pha A: Uniform account-blind durable intake on `password_recovery_intake_requests` + `password_recovery_audit_outbox_events`.
    * Zero queries against `users` so existing vs unknown accounts share identical failure surface.
    */
   async execute(params: IntakeRecoveryParams): Promise<IntakeRecoveryResult> {
@@ -144,7 +144,7 @@ export class RequestPasswordRecoveryUseCase {
       );
 
       await client.query(
-        `INSERT INTO audit_outbox_events (
+        `INSERT INTO password_recovery_audit_outbox_events (
            id, event_type, request_id, actor_user_id, actor_scope, target_type, target_id, outcome, reason_code, expires_at
          )
          VALUES (

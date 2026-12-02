@@ -71,7 +71,7 @@ function isStillActiveAtTime(row: SessionPostconditionRow, nowMs: number): boole
  * Authoritative single-session revocation endpoint (006 + 008):
  * - Deletes the session matching the signed cookie token with `RETURNING id, user_id`.
  * - ONLY when `rowCount === 1`, atomically inside the SAME ACID tx bumps `last_seq`, writes
- *   `outbox_events (SESSION_SID_REVOKED)` and `audit_outbox_events (SESSION_LOGOUT_COMPLETED)`.
+ *   `outbox_events (SESSION_SID_REVOKED)` and `password_recovery_audit_outbox_events (SESSION_LOGOUT_COMPLETED)`.
  * - Returns `503 LOGOUT_UNCONFIRMED` without clearing client cookies if DB/watermark fails.
  */
 export function createLogoutCurrentHandler(deps: LogoutCurrentHandlerDeps) {
@@ -181,7 +181,7 @@ export function createLogoutCurrentHandler(deps: LogoutCurrentHandlerDeps) {
         );
 
         await dbExec.query(
-          `INSERT INTO audit_outbox_events (
+          `INSERT INTO password_recovery_audit_outbox_events (
              id, event_type, request_id, actor_user_id, actor_scope, target_type, target_id, outcome, reason_code, expires_at
            )
            VALUES (

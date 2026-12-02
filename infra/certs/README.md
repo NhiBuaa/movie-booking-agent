@@ -8,4 +8,4 @@ Thư mục này là điểm mount chỉ-đọc (`/run/secrets/identity-mtls:ro`)
   node scripts/tls/generate-local-mtls-certs.mjs infra/certs/prod
   ```
   Tạo bộ chứng chỉ CA + leaf mTLS ECDSA P-256 ngắn hạn cục bộ (`ca.crt`, `identity-service.{crt,key}`, `web-bff.{crt,key}`, `notification-service.{crt,key}`, `cinema-core.{crt,key}`).
-- **Triển khai production thật:** Cấp phát từ PKI / Secret Manager bên ngoài và đặt đường dẫn qua `IDENTITY_MTLS_CERTS_DIR` (mặc định `./infra/certs/prod`). Nếu thiếu chứng chỉ khi `IDENTITY_REQUIRE_MTLS=true`, `identity-service` và `customer-web` sẽ fail-closed lúc khởi động/gọi nội bộ.
+- **Triển khai production thật:** Cấp phát từ PKI / Secret Manager bên ngoài và đặt đường dẫn riêng tới chứng thư và khóa của từng dịch vụ theo [mẫu production](../../.env.prod.example). Nếu thiếu chứng chỉ khi `IDENTITY_REQUIRE_MTLS=true`, `identity-service` và `customer-web` sẽ fail-closed lúc khởi động/gọi nội bộ.

@@ -88,7 +88,7 @@ bên ngoài hoặc quyền sử dụng tài sản của họ.
   [đặc tả A-01](../../docs/05-specs/007-customer-registration/spec.md) và
   [đặc tả A-05 (`008-password-recovery`)](../../docs/05-specs/008-password-recovery/spec.md) phân biệt phần đã xác thực thật với phần còn mô phỏng:
   đăng nhập (`/auth/login`), đăng ký (`/auth/register`, `POST /api/auth/register`), phiên khách hàng Web và khôi phục mật khẩu 3 bước Email OTP (`/auth/forgot-password`, 4 route `/api/auth/forgot-password/*`, `session-cache-fence`) đã nối tới `services/identity-service` cùng `AuthContext` kiểm tra phía máy chủ và áp dụng đồng bộ Sakuga **Input** (`sakuga-input.ts`), **Button – Primary** (`sakuga-primary-button.ts`) cho CTA chính cùng **Button – Secondary** / **Tabs** / **Checkbox** theo [ADR-0037](../../docs/06-decisions/0037-sakuga-vfx-for-interface-motion.md),
-  trong khi gửi lại email xác minh (`A-02`), `loyalty_members` phía Core và adapter hold/đơn/thanh toán vẫn chưa kích hoạt runtime hoặc dùng bộ nhớ tiến trình.
+  [A-02 Giai đoạn 1](../../docs/05-specs/009-email-verification/spec.md) bổ sung gửi lại sau đăng ký, xác minh tại `/auth/verify-email` và từ Hồ sơ, rồi quay lại chọn ghế. Cổng xác minh tại API Web dùng phiên Identity. Đồng bộ `loyalty_members` phía Core còn mở. Các adapter hold/đơn/thanh toán dùng bộ nhớ tiến trình.
 - Màn hình, dữ liệu/ảnh mẫu và hợp đồng không chứng minh đối tác rạp, quyền nội dung,
   lời chứng thực của khách hàng, hiệu năng hay giao dịch thật. Init không tái kiểm chứng runtime.
 

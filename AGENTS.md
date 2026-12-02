@@ -54,6 +54,7 @@ use [GLOSSARY.md](GLOSSARY.md) for domain terms. Confirm current implementation 
 ## Working Agreements
 
 - Understand existing implementation before editing.
+- Before starting or switching a local Docker Compose stack for manual testing, follow the [single-stack procedure](docs/07-guides/local-auth-and-docker.md#chỉ-chạy-một-stack-khi-kiểm-thử-thủ-công).
 - Prefer the smallest independently verifiable change.
 - Avoid unrelated refactors.
 - Preserve unresolved questions instead of guessing.

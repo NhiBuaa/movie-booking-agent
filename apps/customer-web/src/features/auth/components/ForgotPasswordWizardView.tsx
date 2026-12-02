@@ -443,7 +443,7 @@ export const ForgotPasswordWizardView: React.FC<ForgotPasswordWizardViewProps> =
   const stepIndex = step === 'EMAIL' ? 1 : step === 'OTP' ? 2 : 3;
 
   return (
-    <div ref={sakugaScopeRef} className={`${styles.pageWrapper} ${sakugaStyles.scope}`}>
+    <div ref={sakugaScopeRef} data-sakuga-local-surface className={`${styles.pageWrapper} ${sakugaStyles.scope}`}>
       <SubNavHeader
         backHref="/auth/login"
         backLabel="Quay lại Đăng nhập"

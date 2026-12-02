@@ -256,6 +256,7 @@ export function createRegisterBffHandler(options: RegisterBffOptions = {}) {
         body: JSON.stringify(forwardPayload),
         signal: controller.signal,
         cache: 'no-store',
+        redirect: 'manual',
       });
     } catch {
       emitSafeBffErrorLog(logger, {

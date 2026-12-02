@@ -1,6 +1,9 @@
+import { X509Certificate } from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
 import type { OutgoingHttpHeaders } from 'node:http';
+import { isIP } from 'node:net';
+import { checkServerIdentity, type PeerCertificate } from 'node:tls';
 
 export interface TlsCertificateBundle {
   cert: string;
@@ -8,7 +11,12 @@ export interface TlsCertificateBundle {
   ca: string;
 }
 
-export interface ResolveIdentityMtlsFetchOptions {
+interface HttpsMtlsPolicy {
+  verifyServerSan?: boolean;
+  maxResponseBytes?: number;
+}
+
+export interface ResolveIdentityMtlsFetchOptions extends HttpsMtlsPolicy {
   identityBaseUrl: string;
   fetchImpl?: typeof fetch;
   tls?: TlsCertificateBundle;
@@ -94,7 +102,20 @@ export function isLoopbackHostnameOrUrl(rawUrl: string): boolean {
   }
 }
 
-export function createHttpsMtlsFetch(tls: TlsCertificateBundle): typeof fetch {
+function checkServerSan(hostname: string, peer: PeerCertificate): Error | undefined {
+  const mismatch = checkServerIdentity(hostname, peer);
+  if (mismatch) return mismatch;
+  const certificate = new X509Certificate(peer.raw);
+  const match = isIP(hostname)
+    ? certificate.checkIP(hostname)
+    : certificate.checkHost(hostname, { subject: 'never' });
+  if (!match) return new Error('Identity certificate has no matching subject alternative name.');
+}
+
+export function createHttpsMtlsFetch(
+  tls: TlsCertificateBundle,
+  policy: HttpsMtlsPolicy = {}
+): typeof fetch {
   return (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> => {
     const rawUrl =
       typeof input === 'string'
@@ -166,11 +187,22 @@ export function createHttpsMtlsFetch(tls: TlsCertificateBundle): typeof fetch {
           ca: tls.ca,
           rejectUnauthorized: true,
           minVersion: 'TLSv1.2',
+          checkServerIdentity: policy.verifyServerSan ? checkServerSan : checkServerIdentity,
         },
         (res) => {
           const chunks: Buffer[] = [];
-          res.on('data', (chunk: Buffer | string) => {
-            chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk);
+          let totalBytes = 0;
+          res.on('data', (chunk: Buffer) => {
+            if (settled) return;
+            totalBytes += chunk.length;
+            if (policy.maxResponseBytes !== undefined && totalBytes > policy.maxResponseBytes) {
+              settled = true;
+              init?.signal?.removeEventListener('abort', onAbort);
+              reject(new Error('Identity response exceeded its size limit.'));
+              res.destroy();
+              return;
+            }
+            chunks.push(chunk);
           });
           res.on('end', () => {
             if (settled) return;
@@ -190,10 +222,14 @@ export function createHttpsMtlsFetch(tls: TlsCertificateBundle): typeof fetch {
             }
             const status = res.statusCode ?? 502;
             const payload =
-              status === 204 || status === 304 || method === 'HEAD'
+              status === 204 || status === 205 || status === 304 || method === 'HEAD'
                 ? null
                 : Buffer.concat(chunks);
-            resolve(new Response(payload, { status, headers }));
+            try {
+              resolve(new Response(payload, { status, headers }));
+            } catch (error) {
+              reject(error);
+            }
           });
           res.on('error', (err) => {
             if (settled) return;
@@ -267,7 +303,7 @@ export function resolveIdentityMtlsFetch(options: ResolveIdentityMtlsFetchOption
   }
 
   if (tls && options.identityBaseUrl.startsWith('https://')) {
-    return createHttpsMtlsFetch(tls);
+    return createHttpsMtlsFetch(tls, options);
   }
 
   return fetch;

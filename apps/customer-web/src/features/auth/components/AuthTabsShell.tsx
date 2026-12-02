@@ -3,10 +3,6 @@
 import React, { useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { SakugaFxCanvas } from '../../../components/motion/SakugaFxCanvas.tsx';
-import { SakugaWedges } from '../../../components/motion/SakugaWedges.tsx';
-import sakugaStyles from '../../../components/motion/sakuga-button.module.css';
-import { startSakugaAuthSurface } from '../../../components/motion/sakuga-surface.ts';
 import { playSakugaTab } from '../../../components/motion/sakuga-tabs.ts';
 import { SubNavHeader } from './SubNavHeader.tsx';
 import { AuthStageLeft } from './AuthStageLeft.tsx';
@@ -82,17 +78,8 @@ export const AuthStageFrame: React.FC<AuthStageFrameProps> = ({
   breadcrumbCurrent = 'Xác thực & Tài khoản người dùng',
   children,
 }) => {
-  const scopeRef = useRef<HTMLDivElement>(null);
-  const fxCanvasRef = useRef<HTMLCanvasElement>(null);
-
-  useEffect(() => {
-    const scope = scopeRef.current;
-    const fxCanvas = fxCanvasRef.current;
-    if (scope && fxCanvas) return startSakugaAuthSurface(scope, fxCanvas);
-  }, []);
-
   return (
-    <div ref={scopeRef} className={`${styles.pageWrapper} ${sakugaStyles.scope}`}>
+    <div className={styles.pageWrapper}>
       <SubNavHeader
         backHref={backHref}
         backLabel={backLabel}
@@ -113,9 +100,6 @@ export const AuthStageFrame: React.FC<AuthStageFrameProps> = ({
 
         <AuthSecurityPledge />
       </div>
-
-      <SakugaWedges />
-      <SakugaFxCanvas ref={fxCanvasRef} />
     </div>
   );
 };

@@ -168,7 +168,7 @@ export class AuditOutboxRelayWorker {
         reason_code: string;
       }>(
         `SELECT id, event_type, request_id, occurred_at, actor_user_id, actor_scope, target_type, target_id, outcome, reason_code
-         FROM audit_outbox_events
+         FROM password_recovery_audit_outbox_events
          WHERE delivery_status = 'PENDING' AND expires_at > clock_timestamp()
          ORDER BY occurred_at ASC
          LIMIT 200
@@ -192,14 +192,14 @@ export class AuditOutboxRelayWorker {
         );
         const ids = pending.rows.map((r) => r.id);
         await client.query(
-          `UPDATE audit_outbox_events SET delivery_status = 'FORWARDED' WHERE id = ANY($1::uuid[])`,
+          `UPDATE password_recovery_audit_outbox_events SET delivery_status = 'FORWARDED' WHERE id = ANY($1::uuid[])`,
           [ids]
         );
         forwardedCount = ids.length;
       }
 
       const purged = await client.query(
-        `DELETE FROM audit_outbox_events WHERE expires_at <= clock_timestamp()`
+        `DELETE FROM password_recovery_audit_outbox_events WHERE expires_at <= clock_timestamp()`
       );
       purgedExpiredCount = purged.rowCount ?? 0;
 

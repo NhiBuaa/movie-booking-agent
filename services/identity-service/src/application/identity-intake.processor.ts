@@ -255,7 +255,7 @@ export class IdentityIntakeProcessor {
           [user.id, revokeReason]
         );
         await client.query(
-          `UPDATE claim_check_payloads
+          `UPDATE password_recovery_claim_check_payloads
            SET status = 'REVOKED', encrypted_payload = NULL, revoked_at = clock_timestamp()
            WHERE user_id = $1::uuid AND purpose = 'PASSWORD_RESET' AND status = 'ACTIVE'`,
           [user.id]
@@ -281,7 +281,7 @@ export class IdentityIntakeProcessor {
         [user.id]
       );
       await client.query(
-        `SELECT id FROM claim_check_payloads WHERE user_id = $1::uuid AND purpose = 'PASSWORD_RESET' AND status = 'ACTIVE' FOR UPDATE`,
+        `SELECT id FROM password_recovery_claim_check_payloads WHERE user_id = $1::uuid AND purpose = 'PASSWORD_RESET' AND status = 'ACTIVE' FOR UPDATE`,
         [user.id]
       );
       await client.query(
@@ -340,7 +340,7 @@ export class IdentityIntakeProcessor {
       );
 
       await client.query(
-        `UPDATE claim_check_payloads
+        `UPDATE password_recovery_claim_check_payloads
          SET status = 'REVOKED', encrypted_payload = NULL, revoked_at = clock_timestamp()
          WHERE user_id = $1::uuid AND purpose = 'PASSWORD_RESET' AND status = 'ACTIVE'`,
         [user.id]
@@ -408,7 +408,7 @@ export class IdentityIntakeProcessor {
       });
 
       await client.query(
-        `INSERT INTO claim_check_payloads (
+        `INSERT INTO password_recovery_claim_check_payloads (
            id, user_id, reference_id, purpose, status, encrypted_payload, key_version, expires_at
          )
          VALUES (
@@ -449,7 +449,7 @@ export class IdentityIntakeProcessor {
 
       const auditId = generateUUIDv7();
       await client.query(
-        `INSERT INTO audit_outbox_events (
+        `INSERT INTO password_recovery_audit_outbox_events (
            id, event_type, request_id, actor_user_id, actor_scope, target_type, target_id, outcome, reason_code, expires_at
          )
          VALUES (

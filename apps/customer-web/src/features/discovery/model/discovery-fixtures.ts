@@ -146,26 +146,3 @@ export const REVIEWS_FIXTURE: ReviewItem[] = [
     quote: '"Trợ lý Buaa AI tự động gợi ý cặp ghế VIP G7-G8 cực nhanh, giữ chỗ 10 phút rất an tâm!"',
   },
 ];
-
-export const QUICK_BOOKING_OPTIONS = {
-  cinemas: [
-    { id: 'cinema-1', name: 'Cinora Landmark 81' },
-    { id: 'cinema-2', name: 'Cinora Đồng Khởi' },
-    { id: 'cinema-3', name: 'Cinora Thảo Điền' },
-  ],
-  movies: [
-    { id: 'movie-1', name: 'Chuyến Tàu Cuối Hè' },
-    { id: 'movie-2', name: 'Một Ngày Ở Đà Lạt' },
-    { id: 'movie-3', name: 'Thành Phố Không Ngủ' },
-  ],
-  dates: [
-    { id: 'date-1', label: 'T7 · 07/11/2026' },
-    { id: 'date-2', label: 'CN · 08/11/2026' },
-    { id: 'date-3', label: 'T2 · 09/11/2026' },
-  ],
-  showtimes: [
-    { id: 'st-1', label: '10:30 · 2D Phụ đề' },
-    { id: 'st-2', label: '14:45 · 2D Phụ đề' },
-    { id: 'st-3', label: '18:30 · IMAX Laser' },
-  ],
-};

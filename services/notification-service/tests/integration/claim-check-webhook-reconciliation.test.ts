@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
 import pg from 'pg';
+import { createNotificationDb } from '../../src/infrastructure/db/client.ts';
 import { loadNotificationConfig, type NotificationEnvConfig } from '../../src/config/env.ts';
 import { runNotificationMigrations } from '../../src/infrastructure/db/migrate.ts';
 import {
@@ -38,7 +39,7 @@ describe('T030/T033/T034 — Notification Claim Check MAC rotation, stale lease 
       .start();
     const dbUrl = container.getConnectionUri();
     await runNotificationMigrations(dbUrl);
-    pool = new pg.Pool({ connectionString: dbUrl });
+    ({ pool } = createNotificationDb(dbUrl));
     config = loadNotificationConfig({
       NODE_ENV: 'test',
       NOTIFICATION_DATABASE_URL: dbUrl,

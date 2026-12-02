@@ -47,7 +47,7 @@ export class ClaimCheckCleanupWorker {
         const expiredRes = await client.query<{ id: string }>(
           `WITH target AS (
              SELECT c.id
-             FROM claim_check_payloads c
+             FROM password_recovery_claim_check_payloads c
              LEFT JOIN verifications v ON v.id = c.reference_id
              WHERE c.purpose = 'PASSWORD_RESET'
                AND c.status = 'ACTIVE'
@@ -56,7 +56,7 @@ export class ClaimCheckCleanupWorker {
              LIMIT $1
              FOR UPDATE OF c SKIP LOCKED
            )
-           UPDATE claim_check_payloads c
+           UPDATE password_recovery_claim_check_payloads c
            SET status = 'EXPIRED',
                encrypted_payload = NULL,
                revoked_at = COALESCE(c.revoked_at, clock_timestamp())
@@ -70,7 +70,7 @@ export class ClaimCheckCleanupWorker {
         const purgedRes = await client.query<{ id: string }>(
           `WITH target AS (
              SELECT id
-             FROM claim_check_payloads
+             FROM password_recovery_claim_check_payloads
              WHERE purpose = 'PASSWORD_RESET'
                AND status IN ('REVOKED', 'EXPIRED')
                AND encrypted_payload IS NULL
@@ -79,7 +79,7 @@ export class ClaimCheckCleanupWorker {
              LIMIT $2
              FOR UPDATE SKIP LOCKED
            )
-           DELETE FROM claim_check_payloads c
+           DELETE FROM password_recovery_claim_check_payloads c
            USING target
            WHERE c.id = target.id
            RETURNING c.id`,
@@ -89,7 +89,7 @@ export class ClaimCheckCleanupWorker {
         // 3. Measure cleanup backlog (> 5m overdue ciphertext or overdue metadata)
         const backlogRes = await client.query<{ cnt: string }>(
           `SELECT COUNT(*)::text AS cnt
-           FROM claim_check_payloads
+           FROM password_recovery_claim_check_payloads
            WHERE purpose = 'PASSWORD_RESET'
              AND (
                (status = 'ACTIVE' AND expires_at + interval '5 minutes' <= clock_timestamp())

@@ -4,16 +4,27 @@ import {
   ApiLogoutResponseSchema,
   ApiNullableAuthSnapshotResponseSchema,
   AuthErrorCode,
+  AuthenticatedSendVerificationResponseSchema,
   CustomerRegistrationErrorCode,
+  PublicVerificationRequestResponseSchema,
   RegisterClientErrorResponseSchema,
   RegisterResponseSchema,
   RegisterSystemErrorResponseSchema,
+  UNIFIED_VERIFICATION_SYSTEM_ERROR_MESSAGE,
+  VerificationErrorResponseSchema,
+  VerifyEmailOtpSuccessResponseSchema,
   type AuthSnapshot,
+  type AuthenticatedSendVerificationRequest,
+  type AuthenticatedSendVerificationResponse,
   type CustomerRegisterRequest,
   type LoginEmailRequest,
   type LoginIdentifierRequest,
   type LogoutCurrentResult,
+  type PublicVerificationRequestResponse,
   type RegisterResponse,
+  type VerificationErrorCode,
+  type VerifyEmailOtpRequest,
+  type VerifyEmailOtpSuccessResponse,
 } from '@platform/contracts';
 
 export class RegistrationClientError extends Error {
@@ -355,4 +366,117 @@ export const authClient = {
 
     return parsed.data;
   },
+
+  async requestVerificationEmail(
+    input: { email: string },
+    signal?: AbortSignal
+  ): Promise<VerificationClientResult<PublicVerificationRequestResponse>> {
+    return postVerificationJson(
+      '/api/auth/verification/request',
+      input,
+      PublicVerificationRequestResponseSchema,
+      { signal }
+    );
+  },
+
+  async sendAuthenticatedVerification(
+    input: AuthenticatedSendVerificationRequest,
+    signal?: AbortSignal
+  ): Promise<
+    VerificationClientResult<AuthenticatedSendVerificationResponse>
+  > {
+    return postVerificationJson(
+      '/api/auth/verification/send',
+      input,
+      AuthenticatedSendVerificationResponseSchema,
+      { signal }
+    );
+  },
+
+  async verifyEmailOtp(
+    input: VerifyEmailOtpRequest,
+    options: { signal?: AbortSignal; credentials?: RequestCredentials } = {}
+  ): Promise<VerificationClientResult<VerifyEmailOtpSuccessResponse>> {
+    return postVerificationJson(
+      '/api/auth/verification/verify',
+      input,
+      VerifyEmailOtpSuccessResponseSchema,
+      options
+    );
+  },
 };
+
+export type VerificationClientResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; code: VerificationErrorCode; message: string; retryAfterSeconds?: number };
+
+async function postVerificationJson<T>(
+  endpoint: string,
+  payload: unknown,
+  successSchema: { safeParse: (d: unknown) => { success: true; data: T } | { success: false } },
+  { signal, credentials = 'include' }: { signal?: AbortSignal; credentials?: RequestCredentials } = {}
+): Promise<VerificationClientResult<T>> {
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      credentials,
+      cache: 'no-store',
+      body: JSON.stringify(payload),
+      signal,
+    });
+  } catch {
+    return {
+      ok: false,
+      code: 'SERVICE_DEGRADED',
+      message:
+        'Không thể kết nối tới máy chủ để kiểm tra trạng thái xác minh. Vui lòng kiểm tra kết nối mạng và thử lại.',
+    };
+  }
+
+  let rawJson: unknown = null;
+  try {
+    rawJson = await res.json();
+  } catch {
+    return {
+      ok: false,
+      code: 'SERVICE_DEGRADED',
+      message: UNIFIED_VERIFICATION_SYSTEM_ERROR_MESSAGE,
+    };
+  }
+
+  if (!res.ok) {
+    const errParsed = VerificationErrorResponseSchema.safeParse(rawJson);
+    const headerRetry = res.headers.get('retry-after');
+    const parsedHeaderRetry = headerRetry ? Number.parseInt(headerRetry, 10) : undefined;
+    if (errParsed.success) {
+      return {
+        ok: false,
+        code: errParsed.data.error.code,
+        message: errParsed.data.error.message,
+        retryAfterSeconds:
+          errParsed.data.error.retryAfterSeconds ??
+          (Number.isFinite(parsedHeaderRetry) ? parsedHeaderRetry : undefined),
+      };
+    }
+    return {
+      ok: false,
+      code: 'SERVICE_DEGRADED',
+      message: UNIFIED_VERIFICATION_SYSTEM_ERROR_MESSAGE,
+    };
+  }
+
+  const parsed = successSchema.safeParse(rawJson);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      code: 'SERVICE_DEGRADED',
+      message: UNIFIED_VERIFICATION_SYSTEM_ERROR_MESSAGE,
+    };
+  }
+  return { ok: true, data: parsed.data };
+}

@@ -1,7 +1,6 @@
 # Hướng dẫn chạy cục bộ Identity, Customer Web và Docker
 
-Hướng dẫn thao tác chạy, migrate/seed dữ liệu thử và kiểm thử các luồng **đăng ký (`A-01` / `007`)**, **đăng nhập (`A-03`)** và **khôi phục mật khẩu (`A-05` / `008`)** trên checkout hiện hành.
-Lưu ý: stack `dev` ([`docker-compose.dev.yml`](../../docker-compose.dev.yml)) khởi chạy trọn luồng kiểm thử cục bộ cho `A-01`, `A-03` & `008` (PostgreSQL, Redis, `identity-migrate`, `identity-service`, `notification-migrate`, `notification-service`, `identity-dev-outbox-relay`, `dev-mailbox` giả lập Resend tại cổng `8025` hoặc gửi live khi cấu hình `RESEND_API_KEY`, `customer-web` và reverse proxy `edge-signer` tại cổng `3000`); stack `prd` ([`docker-compose.prod.yml`](../../docker-compose.prod.yml)) đã nối ingress `caddy` ([`infra/caddy/Caddyfile`](../../infra/caddy/Caddyfile)) -> `edge-signer` (target `prd`) -> `customer-web` -> `identity-service` (`A-01`/`A-03`/`008`), chưa nối Resend live hay Kafka/Debezium thật. Cinema Core (mới có bảng/guard thu hồi phiên, thiếu 3 handler đặt vé thật `R5`), Agent Service và Customer Mobile vẫn chưa có runtime; các route hold/đơn/thanh toán/vé ở `apps/customer-web` vẫn dùng adapter bộ nhớ tiến trình.
+Hướng dẫn chạy và kiểm thử **đăng ký (A-01)**, **xác minh email (A-02 Giai đoạn 1)**, **đăng nhập (A-03)** và **khôi phục mật khẩu (A-05 Wave 1)**. Các route giao dịch Web vẫn dùng adapter mô phỏng.
 
 ## 1. Điều kiện tiên quyết
 
@@ -16,14 +15,24 @@ Từ thư mục gốc repository:
 npm ci
 ```
 
+### Chỉ chạy một stack khi kiểm thử thủ công
+
+Trên cùng một Docker Engine, chỉ chạy tối đa **một stack Docker Compose của Movie Booking Agent** dành cho kiểm thử thủ công tại mỗi thời điểm. Quy tắc áp dụng cho cả `dev`, `prd` chạy cục bộ và mọi worktree, kể cả khi dùng tên Compose project khác nhau.
+
+1. Trước khi khởi động, dùng `docker compose ls` để kiểm tra stack của dự án đang chạy. Nếu stack đang phục vụ đúng bản cần kiểm thử, dùng lại stack đó.
+2. Khi cần đổi bản, phối hợp với phiên đang giữ stack để dừng đúng Compose project cũ và giữ nguyên các volume dữ liệu. Xác nhận stack cũ đã dừng hẳn rồi mới khởi động stack mới.
+3. Mỗi lượt kiểm thử có một phiên chịu trách nhiệm khởi động, chuyển và bàn giao stack. Khi bàn giao, ghi tên Compose project, worktree, bản đang chạy và URL kiểm thử.
+
 ## 2. Chạy stack phát triển (`docker-compose.dev.yml`)
 
-Stack `dev` khởi chạy đầy đủ các thành phần phục vụ kiểm thử cục bộ `A-01` (`007`), `A-03` và `008-password-recovery`: PostgreSQL 16 (chứa `identity_dev_test` và tự tạo `notification_dev`), Redis 7, `identity-migrate`, `identity-service` (cổng `4010`, mount `./services/identity-service/data` + `assets` và bật đủ route `/api/v1/identity/register`, `A-03` & `008` OTP/internal VPC), `notification-migrate`, `notification-service` (`ClaimCheckEmailWorker` nội bộ cổng `4020`), `identity-dev-outbox-relay` (chuyển sự kiện `SECURITY_EMAIL_DISPATCH_REQUESTED` từ outbox Identity sang Notification trên môi trường dev), `dev-mailbox` (hộp thư dev hứng Resend HTTP `/emails` tại cổng `8025`), `customer-web` (Next.js nội bộ hỗ trợ `/auth/register`, `/auth/login`, `/auth/forgot-password`) và `edge-signer` reverse proxy (lắng nghe cổng `3000`, ký HMAC IP thật trước khi chuyển vào `customer-web`).
+Stack `dev` dùng Caddy → Edge Signer → Customer Web → Identity. PostgreSQL và Redis phục vụ Identity. Notification dùng PostgreSQL riêng và nhận sự kiện xác minh email qua Debezium/Kafka. Relay nội bộ chuyển riêng sự kiện khôi phục mật khẩu trong `dev`. A-05 có hộp thư thử cục bộ. A-02 giữ Resend trong cấu hình dev và dùng đích HTTP loopback được tiêm riêng khi chạy CI. Xem [quickstart A-02](../05-specs/009-email-verification/quickstart.md).
+
+Nếu volume Identity dev đã chạy migration A-05 thử nghiệm của PR #25 trước khi ghép A-02, migration mới sẽ dừng trước khi ghi. Giữ volume cũ và dùng database dev riêng cho checkout hợp nhất. Database đã chạy migration A-02 trên `main` nâng cấp theo chuỗi bình thường.
 
 Tham số mặc định dành cho phát triển cục bộ đã có sẵn trong [docker-compose.dev.yml](../../docker-compose.dev.yml) và mẫu tuỳ chỉnh nằm tại [.env.dev.example](../../.env.dev.example) (tùy chọn copy sang `.env.dev`).
 
 > [!WARNING]
-> **Ràng buộc an toàn cho môi trường `dev`:** [`docker-compose.dev.yml`](../../docker-compose.dev.yml) mặc định bind cổng PostgreSQL (`5433`) với mật khẩu dev và Redis (`6380`, không đặt mật khẩu) trên mọi giao diện mạng (`0.0.0.0`) của máy host để tiện gỡ lỗi cục bộ. Chỉ chạy stack `dev` trên máy phát triển tin cậy/có firewall chặn truy cập LAN (hoặc tự giới hạn `127.0.0.1` / đổi mật khẩu trong `.env.dev` nếu chạy trên mạng dùng chung). Với nhu cầu cô lập port DB/Redis khỏi host, dùng [`docker-compose.prod.yml`](../../docker-compose.prod.yml).
+> **Cổng gỡ lỗi của môi trường `dev`:** [`docker-compose.dev.yml`](../../docker-compose.dev.yml) công bố PostgreSQL, Redis, Identity, Notification, Kafka và Debezium ở `127.0.0.1` của máy host. Các container vẫn kết nối bằng tên dịch vụ. Customer Web qua Caddy cũng mặc định ở `127.0.0.1`. `DEV_WEB_BIND_HOST` chỉ điều chỉnh địa chỉ lắng nghe của Web.
 
 ```powershell
 # Khởi chạy stack dev và tự động seed tài khoản thử vào DB identity_dev_test
@@ -35,11 +44,13 @@ docker compose -f docker-compose.dev.yml up -d --build
 
 Các dịch vụ mặc định:
 
-- **Customer Web qua Edge Signer Proxy**: `http://localhost:3000` (healthcheck `edge-signer` + Next.js `/api/movies`)
+- **Customer Web qua Caddy và Edge Signer**: `http://localhost:3000` (Next.js `/api/movies`)
 - **Dev Mailbox (đọc mã OTP 6 chữ số giả lập, chỉ mở trên loopback)**: `http://127.0.0.1:8025` (hoặc `http://localhost:8025`, bind `127.0.0.1:${DEV_MAILBOX_PORT:-8025}:4025`; UI HTML tự làm mới + API `GET /api/emails`)
 - **Identity Service**: `http://localhost:4010` (healthcheck `GET /health`)
-- **PostgreSQL (`identity_dev_test` + `notification_dev`)**: `localhost:5433` -> `5432` trong container
+- **PostgreSQL Identity (`identity_dev_test`)**: `localhost:5433` -> `5432` trong container
 - **Redis (Rate limiter)**: `localhost:6380` -> `6379` trong container
+- **Notification**: `http://localhost:4020` (`GET /health`), PostgreSQL riêng ở `localhost:5434`
+- **Kafka / Debezium Connect**: `localhost:9092` và `http://localhost:8083`
 
 ### Chuyển từ `dev-mailbox` sang gửi email thật qua Resend
 
@@ -74,11 +85,11 @@ Script [`seed-cli.ts`](../../services/identity-service/tests/helpers/seed-cli.ts
 
 ## 3. Chạy stack đánh giá kiểu production (`docker-compose.prod.yml`)
 
-Stack `prd` dùng build đa tầng tối giản ([`services/identity-service/Dockerfile`](../../services/identity-service/Dockerfile), [`services/edge-signer/Dockerfile`](../../services/edge-signer/Dockerfile) và [`apps/customer-web/Dockerfile`](../../apps/customer-web/Dockerfile) với target `prd`), tắt `IDENTITY_TEST_MODE`, phân tách mạng cô lập (`edge_public` cho Caddy -> `edge_ingress` nội bộ chỉ chứa `caddy` và `edge-signer` với peer allowlist hẹp `EDGE_SIGNER_ALLOWED_PEER_CIDRS=172.29.10.2/32` -> `bff_edge` -> `internal` chỉ chứa `customer-web`, `identity-service`, `postgres`, `redis`), bật **`IDENTITY_REQUIRE_MTLS=true` + HTTPS mTLS (`https://identity-service:4010`)**, và public duy nhất qua reverse proxy TLS Caddy (`80`/`443` theo [`infra/caddy/Caddyfile`](../../infra/caddy/Caddyfile)).
+Stack `prd` dùng build đa tầng tối giản ([`services/identity-service/Dockerfile`](../../services/identity-service/Dockerfile), [`services/edge-signer/Dockerfile`](../../services/edge-signer/Dockerfile) và [`apps/customer-web/Dockerfile`](../../apps/customer-web/Dockerfile) với target `prd`), tắt `IDENTITY_TEST_MODE`, phân tách mạng cô lập (`edge_public` cho Caddy -> `edge_ingress` nội bộ chỉ chứa `caddy` và `edge-signer` với peer allowlist hẹp `EDGE_SIGNER_ALLOWED_PEER_CIDRS=172.29.10.2/32` -> `bff_edge` -> `internal` chỉ chứa Web, Identity, PostgreSQL, Redis, Kafka và Notification), bật **`IDENTITY_REQUIRE_MTLS=true` + HTTPS mTLS (`https://identity.internal:4010`)**, và đưa Web và webhook Resend A-02 ra ngoài qua reverse proxy TLS Caddy (`80`/`443` theo [`infra/caddy/Caddyfile`](../../infra/caddy/Caddyfile)).
 
 1. Tạo `.env.prod` từ [`.env.prod.example`](../../.env.prod.example).
-2. Điền đầy đủ toàn bộ mật khẩu và secret ngẫu nhiên tối thiểu 32 ký tự (ví dụ `openssl rand -hex 32`); Compose sẽ fail-closed nếu thiếu biến bắt buộc.
-3. Tạo bộ chứng chỉ mTLS đánh giá cục bộ vào `infra/certs/prod/` (đã gitignore, không commit khóa bí mật):
+2. Điền các biến bắt buộc theo mẫu và [quickstart A-02](../05-specs/009-email-verification/quickstart.md#1-biến-môi-trường-cần-thiết).
+3. Với đánh giá cục bộ, tạo chứng thư mTLS và điền đường dẫn host tới chứng thư Identity, CA và hai cặp chứng thư/khóa của Web BFF, Notification trong `.env.prod`:
 
 ```powershell
 node scripts/tls/generate-local-mtls-certs.mjs infra/certs/prod

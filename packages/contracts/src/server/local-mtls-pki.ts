@@ -278,7 +278,7 @@ export function generateMtlsBundleInMemory(
     },
     'identity-service': makeLeaf({
       cn: 'identity-service',
-      dnsNames: ['identity-service', 'localhost', 'host.docker.internal'],
+      dnsNames: ['identity-service', 'identity.internal', 'localhost', 'host.docker.internal'],
       ips: ['127.0.0.1'],
       extKeyUsageOids: ['1.3.6.1.5.5.7.3.1'],
     }),

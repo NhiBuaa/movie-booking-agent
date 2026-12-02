@@ -66,12 +66,12 @@ describe('T027 — US1 Happy Path via node:http runtime, FR-012 preservation, H3
   beforeEach(async () => {
     await env.pool.query(
       `TRUNCATE TABLE
-         audit_outbox_events,
+         password_recovery_audit_outbox_events,
          outbox_events,
          password_recovery_verify_intakes,
          password_recovery_intake_requests,
          password_recovery_reset_grants,
-         claim_check_payloads,
+         password_recovery_claim_check_payloads,
          two_factor_challenges,
          two_factor_backup_codes,
          two_factors,
@@ -202,7 +202,7 @@ describe('T027 — US1 Happy Path via node:http runtime, FR-012 preservation, H3
 
     // Notification fetches decrypted Claim Check
     const claimRow = await env.pool.query<{ id: string }>(
-      `SELECT id FROM claim_check_payloads WHERE user_id = $1::uuid AND status = 'ACTIVE'`,
+      `SELECT id FROM password_recovery_claim_check_payloads WHERE user_id = $1::uuid AND status = 'ACTIVE'`,
       [userId]
     );
     const claimId = claimRow.rows[0]!.id;
@@ -339,7 +339,7 @@ describe('T027 — US1 Happy Path via node:http runtime, FR-012 preservation, H3
 
     // Audit outbox has all required AUD-03 events
     const audits = await env.pool.query<{ event_type: string }>(
-      `SELECT event_type FROM audit_outbox_events WHERE request_id IS NOT NULL ORDER BY occurred_at ASC`
+      `SELECT event_type FROM password_recovery_audit_outbox_events WHERE request_id IS NOT NULL ORDER BY occurred_at ASC`
     );
     const types = audits.rows.map((r) => r.event_type);
     expect(types).toContain('PASSWORD_RESET_REQUESTED');
@@ -382,7 +382,7 @@ describe('T027 — US1 Happy Path via node:http runtime, FR-012 preservation, H3
     expect(outboxRes.rows[0]!.revocation_seq).toBe('1');
 
     const auditRes = await env.pool.query<{ event_type: string }>(
-      `SELECT event_type FROM audit_outbox_events WHERE event_type = 'SESSION_LOGOUT_COMPLETED'`
+      `SELECT event_type FROM password_recovery_audit_outbox_events WHERE event_type = 'SESSION_LOGOUT_COMPLETED'`
     );
     expect(auditRes.rows).toHaveLength(1);
   });
