@@ -37,3 +37,10 @@
 ## Ghi chú
 
 Các ô trên do reviewer đánh dấu khi chất lượng yêu cầu đạt. [Tự rà của tác giả](requirements.md) ghi riêng.
+
+## Rà bổ sung B04-Q3
+
+- [ ] CHK019 Spec có nêu rõ dòng xung đột giữ ưu đãi tự động vẫn tính vào tổng dùng để xét ngưỡng mua, đồng thời dòng đó nằm ngoài cơ sở tính giảm và phân bổ voucher không? [Clarity, FR-03/05, AC-05/33]
+- [ ] CHK020 AC-33 có nêu đủ điều kiện chương trình và số giảm, số thực trả của từng dòng cho cả trường hợp được áp theo phần và bắt buộc áp cả hai dòng, để phân biệt hai kết quả 110.000đ và 120.000đ không? [Measurability, B04-Q3, AC-33, SC-02]
+- [ ] CHK021 Quy tắc chọn phương án ở FR-04 có giữ ưu tiên mã giảm dương hợp lệ theo B01-R2 khi phương án bỏ ưu đãi tự động và phương án chỉ áp mã lên phần còn lại cùng được phép không? [Consistency, B01-R2, FR-03/04, AC-33]
+- [ ] CHK022 Quy tắc lưu phân bổ và khôi phục voucher có nhất quán với B04-Q3, để dòng giữ ưu đãi tự động và nhận 0đ từ mã không bị tính là phần hưởng voucher khi hủy không? [Coverage, B04-Q2/Q3, FR-10/11, AC-18/33]
