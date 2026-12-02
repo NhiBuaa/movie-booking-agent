@@ -793,7 +793,9 @@ function makeUnverifiedProfile(snapshot: AuthSnapshot): CustomerProfileView {
     const held = await screen.findByRole('button', { name: /Ghế C4,/i });
     expect(held).toBeDisabled();
     expect(held).toHaveAttribute('aria-pressed', 'false');
-    expect(JSON.parse(window.sessionStorage.getItem(draft1)!)).toEqual({ seatIds: [] });
+    await waitFor(() => {
+      expect(JSON.parse(window.sessionStorage.getItem(draft1)!)).toEqual({ seatIds: [] });
+    });
   });
 
   it('validates both seat routes before passing query inputs to the view', async () => {
