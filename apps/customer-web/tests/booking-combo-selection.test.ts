@@ -235,4 +235,113 @@ describe('T010 — Customer Web Combo Selection, Out-of-Order Responses & Escape
     );
     assert.equal(formatVndString('120000'), '120.000 ₫');
   });
+
+  it('PR-37-R08: preserves customer selections and review reasons across AVAILABLE missing combo, EMPTY, and UNVERIFIED refreshes until explicit removal', () => {
+    let state = createInitialComboUiState({
+      showtimeId: 'show-a-day',
+      cinemaId: 'cinema-a',
+      comboAvailability: 'AVAILABLE',
+      offers: [OFFER_X, OFFER_Y],
+    });
+    state = applyComboQuantityChange(state, 'combo-x', 2);
+    state = applyComboQuantityChange(state, 'combo-y', 1);
+    state = applyQuoteResponseIfLatest(state, state.latestQuoteSeq, {
+      ok: true,
+      quote: makeQuote({
+        quoteId: 'quote-both',
+        selections: [
+          { comboId: 'combo-x', quantity: 2 },
+          { comboId: 'combo-y', quantity: 1 },
+        ],
+        totalPayableVnd: '350000',
+      }),
+    }).nextState;
+    assert.equal(canConfirmComboAction(state), true);
+
+    // 1) Refresh AVAILABLE missing combo-x -> selections MUST preserve both lines, flag combo-x reason, block confirm!
+    const afterMissingRefresh = applySnapshotRefresh(state, {
+      cinemaId: 'cinema-a',
+      comboAvailability: 'AVAILABLE',
+      offers: [OFFER_Y],
+    });
+    assert.deepEqual(afterMissingRefresh.selections, [
+      { comboId: 'combo-x', quantity: 2 },
+      { comboId: 'combo-y', quantity: 1 },
+    ]);
+    assert.equal(afterMissingRefresh.recoveryMode, 'QUOTE_STALE_REVIEW');
+    assert.equal(afterMissingRefresh.unresolvedSelectionReasons['combo-x']?.reasonCodes[0], 'CINEMA_UNAVAILABLE');
+    assert.equal(afterMissingRefresh.unresolvedSelectionReasons['combo-y'], undefined);
+    assert.equal(canConfirmComboAction(afterMissingRefresh), false);
+
+    // Even a quote response while unresolved line still exists cannot enable confirm
+    const blockedQuoteApply = applyQuoteResponseIfLatest(
+      afterMissingRefresh,
+      afterMissingRefresh.latestQuoteSeq,
+      {
+        ok: true,
+        quote: makeQuote({
+          quoteId: 'quote-stale-both',
+          selections: [
+            { comboId: 'combo-x', quantity: 2 },
+            { comboId: 'combo-y', quantity: 1 },
+          ],
+          totalPayableVnd: '350000',
+        }),
+      }
+    );
+    assert.equal(canConfirmComboAction(blockedQuoteApply.nextState), false);
+
+    // 2) Refresh EMPTY with existing selections -> STILL preserves customer selections & blocks confirm!
+    const afterEmptyRefresh = applySnapshotRefresh(afterMissingRefresh, {
+      cinemaId: 'cinema-a',
+      comboAvailability: 'EMPTY',
+      offers: [],
+    });
+    assert.deepEqual(afterEmptyRefresh.selections, [
+      { comboId: 'combo-x', quantity: 2 },
+      { comboId: 'combo-y', quantity: 1 },
+    ]);
+    assert.equal(afterEmptyRefresh.recoveryMode, 'QUOTE_STALE_REVIEW');
+    assert.equal(canConfirmComboAction(afterEmptyRefresh), false);
+
+    // 3) Refresh UNVERIFIED with existing selections -> STILL preserves selections & updates reason to COMBO_UNVERIFIED!
+    const afterUnverifiedRefresh = applySnapshotRefresh(afterEmptyRefresh, {
+      cinemaId: 'cinema-a',
+      comboAvailability: 'UNVERIFIED',
+      offers: [],
+    });
+    assert.deepEqual(afterUnverifiedRefresh.selections, [
+      { comboId: 'combo-x', quantity: 2 },
+      { comboId: 'combo-y', quantity: 1 },
+    ]);
+    assert.equal(afterUnverifiedRefresh.recoveryMode, 'UNVERIFIED_SOURCE');
+    assert.equal(
+      afterUnverifiedRefresh.unresolvedSelectionReasons['combo-x']?.reasonCodes[0],
+      'COMBO_UNVERIFIED'
+    );
+    assert.equal(canConfirmComboAction(afterUnverifiedRefresh), false);
+
+    // 4) Recover back to AVAILABLE [OFFER_Y], customer explicitly removes unavailable combo-x -> re-quotes combo-y cleanly!
+    const backAvail = applySnapshotRefresh(afterUnverifiedRefresh, {
+      cinemaId: 'cinema-a',
+      comboAvailability: 'AVAILABLE',
+      offers: [OFFER_Y],
+    });
+    const explicitlyDroppedX = applyComboQuantityChange(backAvail, 'combo-x', 0);
+    assert.deepEqual(explicitlyDroppedX.selections, [{ comboId: 'combo-y', quantity: 1 }]);
+    assert.deepEqual(explicitlyDroppedX.unresolvedSelectionReasons, {});
+    const freshYQuote = applyQuoteResponseIfLatest(
+      explicitlyDroppedX,
+      explicitlyDroppedX.latestQuoteSeq,
+      {
+        ok: true,
+        quote: makeQuote({
+          quoteId: 'quote-only-y',
+          selections: [{ comboId: 'combo-y', quantity: 1 }],
+          totalPayableVnd: '150000',
+        }),
+      }
+    );
+    assert.equal(canConfirmComboAction(freshYQuote.nextState), true);
+  });
 });

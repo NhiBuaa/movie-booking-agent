@@ -36,12 +36,25 @@ export type ComboRecoveryMode =
   | 'AMBIGUOUS_LOOKUP_REQUIRED'
   | 'HOLD_EXPIRED';
 
+export type AmbiguousOperationLookupResult =
+  | { readonly kind: 'PROCESSING'; readonly message?: string }
+  | { readonly kind: 'UNKNOWN'; readonly message?: string }
+  | { readonly kind: 'NOT_FOUND'; readonly message?: string }
+  | { readonly kind: 'COMMITTED'; readonly order: ComboPendingOrderView }
+  | { readonly kind: 'FAILED'; readonly error: ComboApiError };
+
+export type PendingOperationVerificationState =
+  | 'IN_FLIGHT'
+  | 'AMBIGUOUS'
+  | 'NOT_FOUND_RETRYABLE';
+
 export interface ComboUiState {
   readonly showtimeId: string;
   readonly cinemaId: string | null;
   readonly comboAvailability: ComboAvailabilityStatus;
   readonly offers: readonly ComboOffer[];
   readonly selections: readonly ComboSelectionItem[];
+  readonly unresolvedSelectionReasons: Readonly<Record<string, ComboLineChangeDetail>>;
   readonly latestQuoteSeq: number;
   readonly isQuoteLoading: boolean;
   readonly quote: ComboQuoteView | null;
@@ -55,6 +68,8 @@ export interface ComboUiState {
     readonly confirmationId: string;
     readonly quoteId: string;
     readonly quoteVersion: number;
+    readonly selectionDigestKey: string;
+    readonly lookupVerifiedState: PendingOperationVerificationState;
   } | null;
   readonly recoveryMode: ComboRecoveryMode;
   readonly errorBanner: {
@@ -75,14 +90,88 @@ export interface InitialComboControllerInput {
   readonly purchasedHandover?: ComboPurchasedHandoverView | null;
 }
 
+function buildSelectionDigestKey(selections: readonly ComboSelectionItem[]): string {
+  return sanitizeUiSelections(selections)
+    .map((s) => `${s.comboId}:${s.quantity}`)
+    .join('|');
+}
+
+function selectionsMatch(
+  a: readonly ComboSelectionItem[],
+  b: readonly ComboSelectionItem[]
+): boolean {
+  return buildSelectionDigestKey(a) === buildSelectionDigestKey(b);
+}
+
+function isMutationLockedByOperation(state: ComboUiState): boolean {
+  return state.isSubmittingCommand || state.recoveryMode === 'AMBIGUOUS_LOOKUP_REQUIRED';
+}
+
+function computeUnresolvedSelectionReasons(
+  selections: readonly ComboSelectionItem[],
+  comboAvailability: ComboAvailabilityStatus,
+  offers: readonly ComboOffer[],
+  previousReasons: Readonly<Record<string, ComboLineChangeDetail>>,
+  bannerChanges: readonly ComboLineChangeDetail[] = []
+): Record<string, ComboLineChangeDetail> {
+  const offerIds = new Set(offers.map((o) => o.comboId));
+  const bannerById = new Map(bannerChanges.map((c) => [c.comboId, c]));
+  const result: Record<string, ComboLineChangeDetail> = {};
+
+  for (const sel of selections) {
+    if (comboAvailability === 'UNVERIFIED') {
+      const prev = bannerById.get(sel.comboId) ?? previousReasons[sel.comboId];
+      result[sel.comboId] = {
+        comboId: sel.comboId,
+        reasonCodes: ['COMBO_UNVERIFIED'],
+        currentName: prev?.currentName ?? null,
+        currentUnitPriceVnd: null,
+        currentPickupWindow: prev?.currentPickupWindow ?? null,
+      };
+      continue;
+    }
+
+    if (comboAvailability === 'EMPTY' || !offerIds.has(sel.comboId)) {
+      const prev = bannerById.get(sel.comboId) ?? previousReasons[sel.comboId];
+      result[sel.comboId] = {
+        comboId: sel.comboId,
+        reasonCodes:
+          prev && prev.reasonCodes.length > 0 && !prev.reasonCodes.includes('COMBO_UNVERIFIED')
+            ? prev.reasonCodes
+            : ['CINEMA_UNAVAILABLE'],
+        currentName: prev?.currentName ?? null,
+        currentUnitPriceVnd: null,
+        currentPickupWindow: offers[0]?.pickupWindow ?? prev?.currentPickupWindow ?? null,
+      };
+    }
+  }
+
+  return result;
+}
+
 /** Creates initial immutable UI controller state from Core snapshot / order state. */
 export function createInitialComboUiState(input: InitialComboControllerInput): ComboUiState {
+  const sanitizedSelections = sanitizeUiSelections(input.initialSelections ?? []);
+  const unresolvedSelectionReasons = computeUnresolvedSelectionReasons(
+    sanitizedSelections,
+    input.comboAvailability,
+    input.offers,
+    {}
+  );
+  const recoveryMode: ComboRecoveryMode =
+    input.comboAvailability === 'UNVERIFIED'
+      ? 'UNVERIFIED_SOURCE'
+      : Object.keys(unresolvedSelectionReasons).length > 0
+        ? 'QUOTE_STALE_REVIEW'
+        : 'NONE';
+
   return {
     showtimeId: input.showtimeId,
     cinemaId: input.cinemaId,
     comboAvailability: input.comboAvailability,
     offers: [...input.offers],
-    selections: sanitizeUiSelections(input.initialSelections ?? []),
+    selections: sanitizedSelections,
+    unresolvedSelectionReasons,
     latestQuoteSeq: 0,
     isQuoteLoading: false,
     quote: null,
@@ -91,7 +180,7 @@ export function createInitialComboUiState(input: InitialComboControllerInput): C
     purchasedHandover: input.purchasedHandover ?? null,
     isSubmittingCommand: false,
     pendingOperation: null,
-    recoveryMode: input.comboAvailability === 'UNVERIFIED' ? 'UNVERIFIED_SOURCE' : 'NONE',
+    recoveryMode,
     errorBanner: null,
   };
 }
@@ -119,7 +208,10 @@ export function applyComboQuantityChange(
   comboId: string,
   nextQuantity: number
 ): ComboUiState {
-  if (state.recoveryMode === 'AMBIGUOUS_LOOKUP_REQUIRED') {
+  if (
+    isMutationLockedByOperation(state) ||
+    (state.pendingOperation !== null && state.pendingOperation.lookupVerifiedState !== 'NOT_FOUND_RETRYABLE')
+  ) {
     return state;
   }
   const filtered = state.selections.filter((s) => s.comboId !== comboId);
@@ -129,33 +221,70 @@ export function applyComboQuantityChange(
       ? sanitizeUiSelections([...filtered, { comboId, quantity: clampedQty }])
       : filtered;
 
+  const nextUnresolved = computeUnresolvedSelectionReasons(
+    nextSelections,
+    state.comboAvailability,
+    state.offers,
+    state.unresolvedSelectionReasons
+  );
+  const unresolvedList = Object.values(nextUnresolved);
+  const nextRecoveryMode: ComboRecoveryMode =
+    unresolvedList.length > 0
+      ? state.comboAvailability === 'UNVERIFIED'
+        ? 'UNVERIFIED_SOURCE'
+        : 'QUOTE_STALE_REVIEW'
+      : state.comboAvailability === 'UNVERIFIED'
+        ? 'UNVERIFIED_SOURCE'
+        : 'NONE';
+
   return {
     ...state,
     selections: nextSelections,
+    unresolvedSelectionReasons: nextUnresolved,
     latestQuoteSeq: state.latestQuoteSeq + 1,
     isQuoteLoading: true,
     isQuoteValidForCurrentSelection: false,
-    recoveryMode: state.comboAvailability === 'UNVERIFIED' ? 'UNVERIFIED_SOURCE' : 'NONE',
-    errorBanner: null,
+    pendingOperation:
+      state.pendingOperation && !selectionsMatch(nextSelections, state.selections)
+        ? null
+        : state.pendingOperation,
+    recoveryMode: nextRecoveryMode,
+    errorBanner:
+      unresolvedList.length > 0
+        ? {
+            code: state.comboAvailability === 'UNVERIFIED' ? 'BOOKING_TEMPORARILY_UNAVAILABLE' : 'COMBO_UNAVAILABLE',
+            message: 'Vẫn còn combo chưa khả dụng cần bạn kiểm tra hoặc bỏ trước khi xác nhận.',
+            lineChanges: unresolvedList,
+            focusAlertId: 'combo-review-alert',
+          }
+        : null,
   };
 }
 
 /** Drops every selected combo (`combos = []`) while requesting a fresh ticket-only Core quote. */
 export function applyDropAllCombos(state: ComboUiState): ComboUiState {
+  if (
+    isMutationLockedByOperation(state) ||
+    (state.pendingOperation !== null && state.pendingOperation.lookupVerifiedState !== 'NOT_FOUND_RETRYABLE')
+  ) {
+    return state;
+  }
   return {
     ...state,
     selections: [],
+    unresolvedSelectionReasons: {},
     latestQuoteSeq: state.latestQuoteSeq + 1,
     isQuoteLoading: true,
     isQuoteValidForCurrentSelection: false,
+    pendingOperation: null,
     recoveryMode: 'NONE',
     errorBanner: null,
   };
 }
 
 /**
- * Applies a Core quote response ONLY when its sequence number matches `state.latestQuoteSeq`.
- * Out-of-order delayed responses are cleanly discarded without re-enabling confirmation!
+ * Applies a Core quote response ONLY when its sequence number matches `state.latestQuoteSeq`
+ * AND the state is not locked by an in-flight/ambiguous operation recovery.
  */
 export function applyQuoteResponseIfLatest(
   state: ComboUiState,
@@ -164,11 +293,36 @@ export function applyQuoteResponseIfLatest(
     | { readonly ok: true; readonly quote: ComboQuoteView }
     | { readonly ok: false; readonly error: ComboApiError }
 ): { readonly nextState: ComboUiState; readonly ignoredOutOfOrder: boolean } {
-  if (responseSeq !== state.latestQuoteSeq) {
+  if (
+    isMutationLockedByOperation(state) ||
+    state.pendingOperation !== null ||
+    responseSeq !== state.latestQuoteSeq
+  ) {
     return { nextState: state, ignoredOutOfOrder: true };
   }
 
   if (result.ok) {
+    const hasUnresolved = Object.keys(state.unresolvedSelectionReasons).length > 0;
+    const matchesCurrent = selectionsMatch(state.selections, result.quote.comboSelections);
+    if (hasUnresolved || !matchesCurrent) {
+      return {
+        ignoredOutOfOrder: false,
+        nextState: {
+          ...state,
+          isQuoteLoading: false,
+          quote: null,
+          isQuoteValidForCurrentSelection: false,
+          recoveryMode: 'QUOTE_STALE_REVIEW',
+          errorBanner: {
+            code: 'COMBO_UNAVAILABLE',
+            message: 'Lựa chọn combo hiện tại chưa khớp danh sách hợp lệ; vui lòng xem lại hoặc bỏ combo không khả dụng.',
+            lineChanges: Object.values(state.unresolvedSelectionReasons),
+            focusAlertId: 'combo-review-alert',
+          },
+        },
+      };
+    }
+
     return {
       ignoredOutOfOrder: false,
       nextState: {
@@ -180,6 +334,14 @@ export function applyQuoteResponseIfLatest(
         errorBanner: null,
       },
     };
+  }
+
+  const lineChanges = result.error.comboDetail?.lineChanges ?? [];
+  const nextUnresolved = { ...state.unresolvedSelectionReasons };
+  for (const ch of lineChanges) {
+    if (state.selections.some((s) => s.comboId === ch.comboId)) {
+      nextUnresolved[ch.comboId] = ch;
+    }
   }
 
   const recoveryMode: ComboRecoveryMode =
@@ -195,6 +357,7 @@ export function applyQuoteResponseIfLatest(
     ignoredOutOfOrder: false,
     nextState: {
       ...state,
+      unresolvedSelectionReasons: nextUnresolved,
       isQuoteLoading: false,
       quote: null,
       isQuoteValidForCurrentSelection: false,
@@ -202,14 +365,17 @@ export function applyQuoteResponseIfLatest(
       errorBanner: {
         code: result.error.code,
         message: result.error.message,
-        lineChanges: result.error.comboDetail?.lineChanges ?? [],
+        lineChanges,
         focusAlertId: 'combo-review-alert',
       },
     },
   };
 }
 
-/** Applies refreshed Core snapshot safely without discarding user recovery choices unless fixed. */
+/**
+ * Applies refreshed Core snapshot while preserving customer selections and review reasons
+ * until the customer explicitly adjusts or drops unavailable lines, and without breaking ambiguous recovery locks.
+ */
 export function applySnapshotRefresh(
   state: ComboUiState,
   snapshot: {
@@ -218,24 +384,67 @@ export function applySnapshotRefresh(
     readonly offers: readonly ComboOffer[];
   }
 ): ComboUiState {
-  const offerIds = new Set(snapshot.offers.map((o) => o.comboId));
-  const reconciledSelections = state.selections.filter((s) => offerIds.has(s.comboId));
+  if (
+    isMutationLockedByOperation(state) ||
+    (state.pendingOperation !== null && state.pendingOperation.lookupVerifiedState !== 'NOT_FOUND_RETRYABLE')
+  ) {
+    return state;
+  }
+
+  const nextUnresolved = computeUnresolvedSelectionReasons(
+    state.selections,
+    snapshot.comboAvailability,
+    snapshot.offers,
+    state.unresolvedSelectionReasons,
+    state.errorBanner?.lineChanges ?? []
+  );
+  const unresolvedList = Object.values(nextUnresolved);
+  const preservedSelections = [...state.selections];
+
+  let nextRecoveryMode: ComboRecoveryMode = 'NONE';
+  let nextBanner: ComboUiState['errorBanner'] = null;
+
+  if (snapshot.comboAvailability === 'UNVERIFIED') {
+    nextRecoveryMode = 'UNVERIFIED_SOURCE';
+    if (preservedSelections.length > 0) {
+      nextBanner = {
+        code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
+        message:
+          'Nguồn combo chưa thể xác minh sau khi làm mới; lựa chọn cũ vẫn được giữ để bạn thử lại hoặc chủ động bỏ.',
+        lineChanges: unresolvedList,
+        focusAlertId: 'combo-review-alert',
+      };
+    }
+  } else if (unresolvedList.length > 0) {
+    nextRecoveryMode = 'QUOTE_STALE_REVIEW';
+    nextBanner = {
+      code: 'COMBO_UNAVAILABLE',
+      message:
+        snapshot.comboAvailability === 'EMPTY'
+          ? 'Suất chiếu không còn mở bán combo; các combo đã chọn được giữ lại để bạn xác nhận bỏ.'
+          : 'Một hoặc nhiều combo bạn đã chọn không còn trong danh sách khả dụng; vui lòng bỏ hoặc đổi trước khi xác nhận.',
+      lineChanges: unresolvedList,
+      focusAlertId: 'combo-review-alert',
+    };
+  }
 
   return {
     ...state,
     cinemaId: snapshot.cinemaId,
     comboAvailability: snapshot.comboAvailability,
     offers: [...snapshot.offers],
-    selections: reconciledSelections,
+    selections: preservedSelections,
+    unresolvedSelectionReasons: nextUnresolved,
     latestQuoteSeq: state.latestQuoteSeq + 1,
     isQuoteLoading: false,
+    quote: null,
     isQuoteValidForCurrentSelection: false,
-    recoveryMode: snapshot.comboAvailability === 'UNVERIFIED' ? 'UNVERIFIED_SOURCE' : 'NONE',
-    errorBanner: null,
+    recoveryMode: nextRecoveryMode,
+    errorBanner: nextBanner,
   };
 }
 
-/** Records start of a confirmation command so timeout/lost response preserves exact operationId + confirmationId. */
+/** Records start of a confirmation command; enforces full state-machine & ID-reuse invariants. */
 export function beginConfirmSubmission(
   state: ComboUiState,
   params: {
@@ -244,9 +453,34 @@ export function beginConfirmSubmission(
     readonly confirmationId: string;
   }
 ): ComboUiState {
-  if (!state.quote || !state.isQuoteValidForCurrentSelection || state.isQuoteLoading) {
-    throw new Error('Cannot submit confirmation while quote is stale or loading.');
+  if (!canConfirmComboAction(state)) {
+    throw new Error(
+      'Cannot submit confirmation: state machine requires resolved selections, active quote, and unlocked recoveryMode.'
+    );
   }
+  const quote = state.quote!;
+  const currentDigestKey = buildSelectionDigestKey(state.selections);
+
+  if (state.pendingOperation !== null) {
+    if (state.pendingOperation.lookupVerifiedState !== 'NOT_FOUND_RETRYABLE') {
+      throw new Error(
+        'Cannot start confirmation while prior pendingOperation outcome has not been resolved via lookup.'
+      );
+    }
+    if (
+      state.pendingOperation.operationType !== params.operationType ||
+      state.pendingOperation.operationId !== params.operationId ||
+      state.pendingOperation.confirmationId !== params.confirmationId ||
+      state.pendingOperation.quoteId !== quote.quoteId ||
+      state.pendingOperation.quoteVersion !== quote.quoteVersion ||
+      state.pendingOperation.selectionDigestKey !== currentDigestKey
+    ) {
+      throw new Error(
+        'Retry of unresolved intent must preserve the exact pending operationId, confirmationId, quoteId, and selections.'
+      );
+    }
+  }
+
   return {
     ...state,
     isSubmittingCommand: true,
@@ -254,8 +488,10 @@ export function beginConfirmSubmission(
       operationType: params.operationType,
       operationId: params.operationId,
       confirmationId: params.confirmationId,
-      quoteId: state.quote.quoteId,
-      quoteVersion: state.quote.quoteVersion,
+      quoteId: quote.quoteId,
+      quoteVersion: quote.quoteVersion,
+      selectionDigestKey: currentDigestKey,
+      lookupVerifiedState: 'IN_FLIGHT',
     },
     errorBanner: null,
   };
@@ -266,9 +502,16 @@ export function markConfirmResponseAmbiguous(
   state: ComboUiState,
   message = 'Mất phản hồi từ hệ thống khi xác nhận. Đang cần tra cứu kết quả trước khi thử lại.'
 ): ComboUiState {
+  if (!state.pendingOperation) {
+    throw new Error('Cannot mark confirm response ambiguous without an active pendingOperation binding.');
+  }
   return {
     ...state,
     isSubmittingCommand: false,
+    pendingOperation: {
+      ...state.pendingOperation,
+      lookupVerifiedState: 'AMBIGUOUS',
+    },
     recoveryMode: 'AMBIGUOUS_LOOKUP_REQUIRED',
     errorBanner: {
       code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
@@ -279,7 +522,58 @@ export function markConfirmResponseAmbiguous(
   };
 }
 
-/** Applies terminal success/failure result (from direct response OR recovery lookupOperation). */
+/** Applies Core operation-outcome lookup result strictly before allowing retry or re-editing. */
+export function applyAmbiguousOperationLookupResult(
+  state: ComboUiState,
+  lookup: AmbiguousOperationLookupResult
+): ComboUiState {
+  if (lookup.kind === 'COMMITTED') {
+    return applyConfirmOrPurchaseResult(state, { ok: true, order: lookup.order });
+  }
+  if (lookup.kind === 'FAILED') {
+    return applyConfirmOrPurchaseResult(state, { ok: false, error: lookup.error });
+  }
+  if (lookup.kind === 'PROCESSING' || lookup.kind === 'UNKNOWN') {
+    return {
+      ...state,
+      isSubmittingCommand: false,
+      recoveryMode: 'AMBIGUOUS_LOOKUP_REQUIRED',
+      pendingOperation: state.pendingOperation
+        ? { ...state.pendingOperation, lookupVerifiedState: 'AMBIGUOUS' }
+        : null,
+      errorBanner: {
+        code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
+        message:
+          lookup.message ??
+          (lookup.kind === 'PROCESSING'
+            ? 'Cinema Core vẫn đang xử lý lệnh xác nhận trước đó; vui lòng kiểm tra lại kết quả trước khi thao tác mới.'
+            : 'Chưa thể xác định kết quả lệnh trước đó từ Core; giữ nguyên khóa an toàn và tra cứu lại.'),
+        lineChanges: [],
+        focusAlertId: 'combo-review-alert',
+      },
+    };
+  }
+
+  // NOT_FOUND: Core confirmed it never persisted operationId -> unlock retry keeping exact bound IDs for same intent!
+  return {
+    ...state,
+    isSubmittingCommand: false,
+    recoveryMode: 'NONE',
+    pendingOperation: state.pendingOperation
+      ? { ...state.pendingOperation, lookupVerifiedState: 'NOT_FOUND_RETRYABLE' }
+      : null,
+    errorBanner: {
+      code: 'OPERATION_NOT_RECORDED',
+      message:
+        lookup.message ??
+        'Core chưa ghi nhận lệnh xác nhận trước đó. Bạn có thể gửi lại đúng xác nhận đã khóa mã hoặc bỏ để chọn lại.',
+      lineChanges: [],
+      focusAlertId: 'combo-review-alert',
+    },
+  };
+}
+
+/** Applies terminal success/failure result (from direct response OR terminal recovery lookup). */
 export function applyConfirmOrPurchaseResult(
   state: ComboUiState,
   result:
@@ -292,6 +586,7 @@ export function applyConfirmOrPurchaseResult(
       isSubmittingCommand: false,
       pendingOperation: null,
       pendingOrder: result.order,
+      unresolvedSelectionReasons: {},
       isQuoteValidForCurrentSelection: false,
       recoveryMode: 'NONE',
       errorBanner: null,
@@ -299,6 +594,14 @@ export function applyConfirmOrPurchaseResult(
   }
 
   const err = result.error;
+  const lineChanges = err.comboDetail?.lineChanges ?? [];
+  const nextUnresolved = { ...state.unresolvedSelectionReasons };
+  for (const ch of lineChanges) {
+    if (state.selections.some((s) => s.comboId === ch.comboId)) {
+      nextUnresolved[ch.comboId] = ch;
+    }
+  }
+
   const recoveryMode: ComboRecoveryMode =
     err.code === 'COMBO_REVIEW_REQUIRED'
       ? 'METHOD_B_PURCHASE_REVIEW'
@@ -314,29 +617,48 @@ export function applyConfirmOrPurchaseResult(
     ...state,
     isSubmittingCommand: false,
     pendingOperation: null,
+    unresolvedSelectionReasons: nextUnresolved,
     isQuoteValidForCurrentSelection: false,
     recoveryMode,
     errorBanner: {
       code: err.code,
       message: err.message,
-      lineChanges: err.comboDetail?.lineChanges ?? [],
+      lineChanges,
       focusAlertId: 'combo-review-alert',
     },
   };
 }
 
-/** Computes whether Confirm CTA is strictly allowed (blocks stale quotes, loading states, unverified sources, ambiguous locks). */
+/** Computes whether Confirm CTA is strictly allowed (blocks stale quotes, unresolved lines, loading states, recovery locks). */
 export function canConfirmComboAction(state: ComboUiState): boolean {
   if (state.isSubmittingCommand || state.isQuoteLoading) {
     return false;
   }
-  if (state.recoveryMode === 'AMBIGUOUS_LOOKUP_REQUIRED' || state.recoveryMode === 'HOLD_EXPIRED') {
+  if (state.recoveryMode !== 'NONE') {
     return false;
   }
-  if (state.selections.length > 0 && state.comboAvailability !== 'AVAILABLE') {
+  if (
+    state.pendingOperation !== null &&
+    state.pendingOperation.lookupVerifiedState !== 'NOT_FOUND_RETRYABLE'
+  ) {
     return false;
   }
-  return state.quote !== null && state.isQuoteValidForCurrentSelection;
+  if (Object.keys(state.unresolvedSelectionReasons).length > 0) {
+    return false;
+  }
+  if (state.selections.length > 0) {
+    if (state.comboAvailability !== 'AVAILABLE') {
+      return false;
+    }
+    const offerIds = new Set(state.offers.map((o) => o.comboId));
+    if (state.selections.some((s) => !offerIds.has(s.comboId))) {
+      return false;
+    }
+  }
+  if (state.quote === null || !state.isQuoteValidForCurrentSelection || state.quote.status !== 'ACTIVE') {
+    return false;
+  }
+  return selectionsMatch(state.selections, state.quote.comboSelections);
 }
 
 /** Generates RFC 9562 UUIDv7 on browser/Node for operationId & confirmationId. */

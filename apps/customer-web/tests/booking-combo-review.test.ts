@@ -12,9 +12,12 @@ import type {
   ComboServiceShift,
 } from '../../../packages/contracts/src/booking/combo.ts';
 import {
+  applyAmbiguousOperationLookupResult,
   applyComboQuantityChange,
   applyConfirmOrPurchaseResult,
+  applyDropAllCombos,
   applyQuoteResponseIfLatest,
+  applySnapshotRefresh,
   beginConfirmSubmission,
   canConfirmComboAction,
   createClientUuidV7,
@@ -199,5 +202,152 @@ describe('T019 — Customer Web Recovery: Ambiguous Lookup Lock, Confirmation ID
     assert.equal(state.errorBanner?.code, 'COMBO_REVIEW_REQUIRED');
     assert.equal(state.errorBanner?.lineChanges[0]?.reasonCodes[0], 'COMPONENTS_CHANGED');
     assert.equal(canConfirmComboAction(state), false);
+  });
+
+  it('PR-37-R09: protects ambiguous lock against drop/refresh/late-quote/quantity/new-ID confirm and distinguishes PROCESSING, UNKNOWN, NOT_FOUND, and terminal outcomes', () => {
+    let state = createInitialComboUiState({
+      showtimeId: 'show-a-day',
+      cinemaId: 'cinema-a',
+      comboAvailability: 'AVAILABLE',
+      offers: [OFFER_X],
+    });
+    state = applyComboQuantityChange(state, 'combo-x', 1);
+    const quoteSeq = state.latestQuoteSeq;
+    state = applyQuoteResponseIfLatest(state, quoteSeq, {
+      ok: true,
+      quote: VALID_QUOTE,
+    }).nextState;
+
+    const opId = createClientUuidV7(1764720100000);
+    const confId = createClientUuidV7(1764720100001);
+    state = beginConfirmSubmission(state, {
+      operationType: 'REVISE_ORDER',
+      operationId: opId,
+      confirmationId: confId,
+    });
+    assert.equal(state.isSubmittingCommand, true);
+    assert.throws(() =>
+      beginConfirmSubmission(state, {
+        operationType: 'REVISE_ORDER',
+        operationId: opId,
+        confirmationId: confId,
+      })
+    );
+
+    // Drop/refresh/quantity/quote response while IN_FLIGHT -> ignored cleanly!
+    assert.equal(applyDropAllCombos(state), state);
+    assert.equal(
+      applySnapshotRefresh(state, {
+        cinemaId: 'cinema-a',
+        comboAvailability: 'EMPTY',
+        offers: [],
+      }),
+      state
+    );
+    assert.equal(applyComboQuantityChange(state, 'combo-x', 0), state);
+    assert.equal(
+      applyQuoteResponseIfLatest(state, state.latestQuoteSeq, {
+        ok: true,
+        quote: VALID_QUOTE,
+      }).ignoredOutOfOrder,
+      true
+    );
+
+    // Timeout -> AMBIGUOUS_LOOKUP_REQUIRED
+    state = markConfirmResponseAmbiguous(state);
+    assert.equal(state.recoveryMode, 'AMBIGUOUS_LOOKUP_REQUIRED');
+    assert.equal(state.pendingOperation?.operationId, opId);
+    assert.equal(state.pendingOperation?.confirmationId, confId);
+
+    // Controller blocks dropAll, snapshotRefresh, late quote response, quantity edit, and duplicate/new confirm!
+    assert.equal(applyDropAllCombos(state), state);
+    assert.equal(
+      applySnapshotRefresh(state, {
+        cinemaId: 'cinema-a',
+        comboAvailability: 'AVAILABLE',
+        offers: [OFFER_X],
+      }),
+      state
+    );
+    const lateQuoteUnderLock = applyQuoteResponseIfLatest(state, state.latestQuoteSeq, {
+      ok: true,
+      quote: VALID_QUOTE,
+    });
+    assert.equal(lateQuoteUnderLock.ignoredOutOfOrder, true);
+    assert.equal(lateQuoteUnderLock.nextState.recoveryMode, 'AMBIGUOUS_LOOKUP_REQUIRED');
+    assert.equal(applyComboQuantityChange(state, 'combo-x', 2), state);
+    assert.throws(() =>
+      beginConfirmSubmission(state, {
+        operationType: 'REVISE_ORDER',
+        operationId: createClientUuidV7(1764720100999),
+        confirmationId: createClientUuidV7(1764720101000),
+      })
+    );
+
+    // Lookup PROCESSING & UNKNOWN -> preserve lock + exact bound IDs!
+    state = applyAmbiguousOperationLookupResult(state, { kind: 'PROCESSING' });
+    assert.equal(state.recoveryMode, 'AMBIGUOUS_LOOKUP_REQUIRED');
+    assert.equal(state.pendingOperation?.operationId, opId);
+    assert.equal(canConfirmComboAction(state), false);
+
+    state = applyAmbiguousOperationLookupResult(state, { kind: 'UNKNOWN' });
+    assert.equal(state.recoveryMode, 'AMBIGUOUS_LOOKUP_REQUIRED');
+    assert.equal(state.pendingOperation?.confirmationId, confId);
+
+    // Lookup NOT_FOUND -> unlocks same-intent retry ONLY with exact bound operationId & confirmationId!
+    state = applyAmbiguousOperationLookupResult(state, { kind: 'NOT_FOUND' });
+    assert.equal(state.recoveryMode, 'NONE');
+    assert.equal(canConfirmComboAction(state), true);
+    assert.equal(state.pendingOperation?.operationId, opId);
+    assert.equal(state.pendingOperation?.confirmationId, confId);
+
+    // Switching IDs for same unresolved quote MUST throw!
+    assert.throws(() =>
+      beginConfirmSubmission(state, {
+        operationType: 'REVISE_ORDER',
+        operationId: createClientUuidV7(1764720102000),
+        confirmationId: createClientUuidV7(1764720102001),
+      })
+    );
+
+    // Reusing exact (operationId, confirmationId) succeeds!
+    state = beginConfirmSubmission(state, {
+      operationType: 'REVISE_ORDER',
+      operationId: opId,
+      confirmationId: confId,
+    });
+    state = markConfirmResponseAmbiguous(state);
+
+    // Terminal FAILED lookup clears pendingOperation & enters QUOTE_STALE_REVIEW (requires fresh confirm IDs later)
+    const terminalErr: ComboApiError = {
+      code: 'QUOTE_STALE',
+      message: 'Báo giá đã thay đổi.',
+      httpStatus: 409,
+      retryable: false,
+      nextAction: 'REFRESH_QUOTE',
+      comboDetail: {
+        orderRef: null,
+        lineChanges: [],
+        requiresSnapshotRefresh: true,
+        recoverableViaDropCombo: true,
+      },
+      serverTime: '2026-12-03T06:03:00Z',
+    };
+    const failedOutcomeState = applyAmbiguousOperationLookupResult(state, {
+      kind: 'FAILED',
+      error: terminalErr,
+    });
+    assert.equal(failedOutcomeState.recoveryMode, 'QUOTE_STALE_REVIEW');
+    assert.equal(failedOutcomeState.pendingOperation, null);
+    assert.equal(canConfirmComboAction(failedOutcomeState), false);
+
+    // Terminal COMMITTED lookup hydrates order & clears pendingOperation
+    const committedOutcomeState = applyAmbiguousOperationLookupResult(state, {
+      kind: 'COMMITTED',
+      order: ORDER_V2,
+    });
+    assert.equal(committedOutcomeState.recoveryMode, 'NONE');
+    assert.equal(committedOutcomeState.pendingOrder?.currentRevision, 2);
+    assert.equal(committedOutcomeState.pendingOperation, null);
   });
 });

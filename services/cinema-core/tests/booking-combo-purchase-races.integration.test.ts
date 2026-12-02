@@ -479,4 +479,693 @@ describe('T018 — Core SRC-08 & B01-R6 AC-30..36 Purchase Boundaries (PostgreSQ
       }
     }
   });
+
+  it('PR-37-R02 POSITIVE-first lock race: B-05 POSITIVE holds locks while M-08 writer waits in pg_stat_activity', async () => {
+    const clock = createControllableClock('2026-12-03T08:00:00Z');
+    const order = await seedOrder(ctx, clock, {
+      combos: [{ comboId: B03_FIXTURE_IDS.comboX, quantity: 1 }],
+      voucherCode: 'GIAM30K',
+      opSeed: 30,
+    });
+
+    const b05Barrier = createDeferredBarrier('b05_positive_first');
+    let barrierReleased = false;
+    let gatewayCallCount = 0;
+
+    const pB05 = executeComboPurchaseStartWithMethodBGuard(
+      ctx.pool,
+      {
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        operationId: uid(31),
+        orderId: order.orderId,
+        expectedRevision: 1,
+        expectedPurchaseGeneration: 1,
+        onPositiveGatewayCall: async () => {
+          gatewayCallCount += 1;
+        },
+      },
+      {
+        budget: BARRIER_BUDGET,
+        clockNow: clock.now,
+        afterPostWaitClockRead: async () => {
+          b05Barrier.arrive();
+          await b05Barrier.waitUntilReleased();
+        },
+      }
+    );
+
+    await b05Barrier.arrived;
+
+    let writerFinishedBeforeRelease = false;
+    const pWriter = writeChainComboCatalog(
+      ctx.pool,
+      {
+        comboId: B03_FIXTURE_IDS.comboX,
+        name: 'Combo X Đổi Thành Phần Khi Chờ B-05',
+        description: 'Changed while B-05 holds source lock',
+        components: [{ name: 'Item Khác Sau B-05', quantity: 2, unit: 'hộp' }],
+        unitPriceVnd: 100_000n,
+        fulfillmentMethod: 'COUNTER_PICKUP',
+        isChainActive: true,
+        menuVersion: 'menu-after-pos-lock',
+      },
+      { budget: BARRIER_BUDGET }
+    ).then((res) => {
+      writerFinishedBeforeRelease = !barrierReleased;
+      return res;
+    });
+
+    await waitForPgLockWaiter(ctx.pool);
+    barrierReleased = true;
+    b05Barrier.release();
+
+    const [b05Res, writerRes] = await Promise.all([pB05, pWriter]);
+    expect(writerFinishedBeforeRelease).toBe(false);
+    expect(BigInt(writerRes.sourceRevision)).toBeGreaterThan(1n);
+    expect(b05Res.ok).toBe(true);
+    if (!b05Res.ok) return;
+    expect(b05Res.branch).toBe('POSITIVE');
+    expect(b05Res.gatewayCalled).toBe(true);
+    expect(gatewayCallCount).toBe(1);
+
+    const snap = await readOrderComboDbSnapshot(ctx.pool, order.orderId);
+    expect(snap.order?.order_status).toBe('PURCHASE_IN_PROGRESS');
+    expect(snap.order?.current_revision).toBe(1);
+    expect(snap.order?.purchase_generation).toBe(1);
+    expect(snap.voucherReservations[0]?.status).toBe('HANDED_OFF');
+    expect(snap.purchaseOperations).toHaveLength(1);
+    expect(snap.purchaseOperations[0]?.gateway_call_count).toBe(1);
+    expect(snap.purchasedHandover).toBeNull();
+  });
+
+  it('PR-37-R02 B01-R6: rejects SESSION_REVOKED during lock wait and HOLD_EXPIRED after lock wait with 0 side effects', async () => {
+    const clock = createControllableClock('2026-12-03T08:00:00Z');
+    const orderSession = await seedOrder(ctx, clock, {
+      combos: [{ comboId: B03_FIXTURE_IDS.comboX, quantity: 1 }],
+      voucherCode: 'GIAM30K',
+      opSeed: 35,
+    });
+
+    let sessionAlive = true;
+    let gatewayCalls = 0;
+    const revokedMidWait = await executeComboPurchaseStartWithMethodBGuard(
+      ctx.pool,
+      {
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        operationId: uid(36),
+        orderId: orderSession.orderId,
+        expectedRevision: 1,
+        expectedPurchaseGeneration: 1,
+        assertSessionNotRevoked: async () => sessionAlive,
+        onPositiveGatewayCall: async () => {
+          gatewayCalls += 1;
+        },
+      },
+      {
+        budget: BARRIER_BUDGET,
+        clockNow: clock.now,
+        afterPostWaitClockRead: async () => {
+          sessionAlive = false;
+        },
+      }
+    );
+
+    expect(revokedMidWait.ok).toBe(false);
+    if (!revokedMidWait.ok) {
+      expect(revokedMidWait.httpStatus).toBe(401);
+      expect(revokedMidWait.code).toBe('SESSION_REVOKED');
+    }
+    expect(gatewayCalls).toBe(0);
+    const snapSess = await readOrderComboDbSnapshot(ctx.pool, orderSession.orderId);
+    expect(snapSess.order?.order_status).toBe('OPEN');
+    expect(snapSess.purchaseOperations).toHaveLength(0);
+    expect(snapSess.voucherReservations[0]?.status).toBe('RESERVED');
+
+    // 2) Real DB clock_timestamp() hold expiry DURING lock wait (no clockNow override!):
+    // Shrink orderSession's active hold to expire ~120ms from real DB clock, pause lock blocker
+    // until waiter is observed in pg_stat_activity AND past hold expiry, then verify 409 HOLD_EXPIRED!
+    await ctx.pool.query(
+      `UPDATE "booking_seat_holds"
+       SET "created_at" = clock_timestamp() - interval '299880 milliseconds',
+           "expires_at" = clock_timestamp() + interval '120 milliseconds'
+       WHERE "hold_id" = $1`,
+      [orderSession.holdId]
+    );
+    const holderReady = createDeferredBarrier('hold_blocker_ready');
+    const holderClient = await ctx.pool.connect();
+    const pLockBlocker = (async () => {
+      await holderClient.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+      await holderClient.query(
+        `SELECT "order_id" FROM "booking_orders" WHERE "order_id" = $1 FOR UPDATE`,
+        [orderSession.orderId]
+      );
+      holderReady.arrive();
+      await holderReady.waitUntilReleased();
+      await holderClient.query('COMMIT');
+      holderClient.release();
+    })();
+    await holderReady.arrived;
+
+    const pDbClockExpired = executeComboPurchaseStartWithMethodBGuard(
+      ctx.pool,
+      {
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        operationId: uid(38),
+        orderId: orderSession.orderId,
+        expectedRevision: 1,
+        expectedPurchaseGeneration: 1,
+        onPositiveGatewayCall: async () => {
+          gatewayCalls += 1;
+        },
+      },
+      { budget: BARRIER_BUDGET }
+    );
+    await waitForPgLockWaiter(ctx.pool);
+    await new Promise((r) => setTimeout(r, 220));
+    holderReady.release();
+    await pLockBlocker;
+
+    const dbClockExpired = await pDbClockExpired;
+    expect(dbClockExpired.ok).toBe(false);
+    if (!dbClockExpired.ok) {
+      expect(dbClockExpired.httpStatus).toBe(409);
+      expect(dbClockExpired.code).toBe('HOLD_EXPIRED');
+    }
+    expect(gatewayCalls).toBe(0);
+    const snapHold = await readOrderComboDbSnapshot(ctx.pool, orderSession.orderId);
+    expect(snapHold.purchaseOperations).toHaveLength(0);
+    expect(snapHold.order?.order_status).toBe('OPEN');
+    expect(snapHold.voucherReservations[0]?.status).toBe('RESERVED');
+  });
+
+  it('PR-37-R02 Deterministic matrix (no random winner): REVISE-first vs B-05, B-08-first vs B-05, concurrent B-05 AC-35 & FR-11 reopen', async () => {
+    const clock = createControllableClock('2026-12-03T08:00:00Z');
+
+    // Case A: REVISE commits deterministically BEFORE waiting B-05
+    const orderA = await seedOrder(ctx, clock, {
+      combos: [{ comboId: B03_FIXTURE_IDS.comboX, quantity: 1 }],
+      opSeed: 40,
+    });
+    const reviseQ = await createAuthoritativeComboQuote(
+      ctx.pool,
+      {
+        kind: 'REVISE',
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        orderId: orderA.orderId,
+        baseRevision: 1,
+        combos: [{ comboId: B03_FIXTURE_IDS.comboY, quantity: 1 }],
+        voucherAction: 'KEEP',
+      },
+      { clockNow: clock.now }
+    );
+    expect(reviseQ.ok).toBe(true);
+    if (!reviseQ.ok) return;
+
+    const reviseCommitBarrier = createDeferredBarrier('revise_commit_first');
+    let gwA = 0;
+
+    const pReviseA = confirmComboReviseOrder(
+      ctx.pool,
+      {
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        operationId: uid(41),
+        confirmationId: uid(20041),
+        orderId: orderA.orderId,
+        baseRevision: 1,
+        quoteId: reviseQ.quote.quoteId,
+        quoteVersion: 1,
+      },
+      {
+        budget: BARRIER_BUDGET,
+        clockNow: clock.now,
+        beforeBusinessCommit: async () => {
+          reviseCommitBarrier.arrive();
+          await reviseCommitBarrier.waitUntilReleased();
+        },
+      }
+    );
+    await reviseCommitBarrier.arrived;
+
+    const pB05AfterRevise = executeComboPurchaseStartWithMethodBGuard(
+      ctx.pool,
+      {
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        operationId: uid(42),
+        orderId: orderA.orderId,
+        expectedRevision: 1,
+        expectedPurchaseGeneration: 1,
+        onPositiveGatewayCall: async () => {
+          gwA += 1;
+        },
+      },
+      { budget: BARRIER_BUDGET, clockNow: clock.now }
+    );
+    await waitForPgLockWaiter(ctx.pool);
+    reviseCommitBarrier.release();
+
+    const [revA, b05A] = await Promise.all([pReviseA, pB05AfterRevise]);
+    expect(revA.ok).toBe(true);
+    expect(b05A.ok).toBe(false);
+    if (!b05A.ok) {
+      expect(b05A.code).toBe('ORDER_REVISION_CHANGED');
+    }
+    expect(gwA).toBe(0);
+    const snapA = await readOrderComboDbSnapshot(ctx.pool, orderA.orderId);
+    expect(snapA.order?.current_revision).toBe(2);
+    expect(snapA.purchaseOperations).toHaveLength(0);
+
+    // Case B: B-08 release wins deterministically -> B-05 sees HOLD released/RELEASED order
+    const releasedA = await releasePendingOrderCombos(ctx.pool, {
+      subjectUserId: B03_FIXTURE_IDS.subjectMain,
+      orderId: orderA.orderId,
+      baseRevision: 2,
+      holdId: orderA.holdId,
+      clockNow: clock.now,
+    });
+    expect(releasedA.ok).toBe(true);
+    const b05AfterRelease = await executeComboPurchaseStartWithMethodBGuard(
+      ctx.pool,
+      {
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        operationId: uid(43),
+        orderId: orderA.orderId,
+        expectedRevision: 2,
+        expectedPurchaseGeneration: 1,
+        onPositiveGatewayCall: async () => {
+          gwA += 1;
+        },
+      },
+      { budget: BARRIER_BUDGET, clockNow: clock.now }
+    );
+    expect(b05AfterRelease.ok).toBe(false);
+    if (!b05AfterRelease.ok) {
+      expect(b05AfterRelease.code).toBe('PURCHASE_LOCKED');
+    }
+    expect(gwA).toBe(0);
+
+    // Case C: Deterministic B-05 wins first -> concurrent duplicate START_PURCHASE blocked (AC-35),
+    // FAILED -> deterministic FR-11 reopen (gen=2) -> stale gen=1 blocked -> REVISE v2 succeeds
+    const orderC = await seedOrder(ctx, clock, {
+      combos: [{ comboId: B03_FIXTURE_IDS.comboX, quantity: 1 }],
+      voucherCode: 'GIAM30K',
+      opSeed: 44,
+    });
+
+    const b05CBarrier = createDeferredBarrier('b05_wins_first');
+    let gwC = 0;
+
+    const pB05C1 = executeComboPurchaseStartWithMethodBGuard(
+      ctx.pool,
+      {
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        operationId: uid(45),
+        orderId: orderC.orderId,
+        expectedRevision: 1,
+        expectedPurchaseGeneration: 1,
+        onPositiveGatewayCall: async () => {
+          gwC += 1;
+        },
+      },
+      {
+        budget: BARRIER_BUDGET,
+        clockNow: clock.now,
+        afterPostWaitClockRead: async () => {
+          b05CBarrier.arrive();
+          await b05CBarrier.waitUntilReleased();
+        },
+      }
+    );
+    await b05CBarrier.arrived;
+
+    const pB05C2 = executeComboPurchaseStartWithMethodBGuard(
+      ctx.pool,
+      {
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        operationId: uid(46),
+        orderId: orderC.orderId,
+        expectedRevision: 1,
+        expectedPurchaseGeneration: 1,
+        onPositiveGatewayCall: async () => {
+          gwC += 1;
+        },
+      },
+      { budget: BARRIER_BUDGET, clockNow: clock.now }
+    );
+    await waitForPgLockWaiter(ctx.pool);
+    b05CBarrier.release();
+
+    const [c1, c2] = await Promise.all([pB05C1, pB05C2]);
+    expect(c1.ok).toBe(true);
+    expect(c2.ok).toBe(false);
+    if (!c1.ok) return;
+    if (!c2.ok) {
+      expect(c2.code).toBe('PURCHASE_LOCKED');
+    }
+    expect(gwC).toBe(1);
+
+    // While PURCHASE_IN_PROGRESS, REVISE and B-08 release are deterministically blocked
+    const rLockedQ = await createAuthoritativeComboQuote(
+      ctx.pool,
+      {
+        kind: 'REVISE',
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        orderId: orderC.orderId,
+        baseRevision: 1,
+        combos: [{ comboId: B03_FIXTURE_IDS.comboY, quantity: 1 }],
+        voucherAction: 'KEEP',
+      },
+      { clockNow: clock.now }
+    );
+    if (rLockedQ.ok) {
+      const blockedRev = await confirmComboReviseOrder(
+        ctx.pool,
+        {
+          subjectUserId: B03_FIXTURE_IDS.subjectMain,
+          operationId: uid(47),
+          confirmationId: uid(20047),
+          orderId: orderC.orderId,
+          baseRevision: 1,
+          quoteId: rLockedQ.quote.quoteId,
+          quoteVersion: 1,
+        },
+        { clockNow: clock.now }
+      );
+      expect(blockedRev.ok).toBe(false);
+      if (!blockedRev.ok) expect(blockedRev.code).toBe('PURCHASE_LOCKED');
+    }
+    const blockedRel = await releasePendingOrderCombos(ctx.pool, {
+      subjectUserId: B03_FIXTURE_IDS.subjectMain,
+      orderId: orderC.orderId,
+      baseRevision: 1,
+      holdId: orderC.holdId,
+      clockNow: clock.now,
+    });
+    expect(blockedRel.ok).toBe(false);
+    if (!blockedRel.ok) expect(blockedRel.code).toBe('PURCHASE_LOCKED');
+
+    // Settle FAILED deterministically -> gen=2, voucher RESERVED, order OPEN
+    const settledFail = await settlePurchaseOperationOutcome(ctx.pool, {
+      purchaseOpId: c1.purchaseOpId,
+      result: 'FAILED',
+      clockNow: clock.now,
+    });
+    expect(settledFail).toEqual({ settled: true, newPurchaseGeneration: 2 });
+
+    // Stale generation=1 blocked with 0 gateway calls
+    const staleGenStart = await executeComboPurchaseStartWithMethodBGuard(
+      ctx.pool,
+      {
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        operationId: uid(48),
+        orderId: orderC.orderId,
+        expectedRevision: 1,
+        expectedPurchaseGeneration: 1,
+        onPositiveGatewayCall: async () => {
+          gwC += 1;
+        },
+      },
+      { budget: BARRIER_BUDGET, clockNow: clock.now }
+    );
+    expect(staleGenStart.ok).toBe(false);
+    if (!staleGenStart.ok) expect(staleGenStart.code).toBe('ORDER_REVISION_CHANGED');
+    expect(gwC).toBe(1);
+
+    // Deterministic FR-11 REVISE v1 -> v2 succeeds after FAILED!
+    expect(rLockedQ.ok).toBe(true);
+    if (!rLockedQ.ok) return;
+    const revAfterFail = await confirmComboReviseOrder(
+      ctx.pool,
+      {
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        operationId: uid(49),
+        confirmationId: uid(20049),
+        orderId: orderC.orderId,
+        baseRevision: 1,
+        quoteId: rLockedQ.quote.quoteId,
+        quoteVersion: 1,
+      },
+      { clockNow: clock.now }
+    );
+    expect(revAfterFail.ok).toBe(true);
+    const snapC = await readOrderComboDbSnapshot(ctx.pool, orderC.orderId);
+    expect(snapC.order?.current_revision).toBe(2);
+    expect(snapC.order?.purchase_generation).toBe(2);
+    expect(snapC.order?.order_status).toBe('OPEN');
+    expect(snapC.voucherReservations[0]?.status).toBe('RESERVED');
+  });
+
+  it('PR-37-R01 ZERO & POSITIVE settlement matrix: 0đ RESERVED-only, expired hold/revoked voucher blocks 0đ handover & prevents bad voucher restore, POSITIVE keeps handed-off entitlement', async () => {
+    const clock = createControllableClock('2026-12-03T08:00:00Z');
+
+    // 1) ZERO valid: voucher stays RESERVED (NOT HANDED_OFF) on start, SUCCEEDED creates handover & consumes voucher
+    const zeroOrder1 = await seedOrder(ctx, clock, {
+      combos: [{ comboId: B03_FIXTURE_IDS.comboX, quantity: 1 }],
+      voucherCode: 'FREEALL',
+      opSeed: 50,
+    });
+    const zStart1 = await executeComboPurchaseStartWithMethodBGuard(
+      ctx.pool,
+      {
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        operationId: uid(51),
+        orderId: zeroOrder1.orderId,
+        expectedRevision: 1,
+        expectedPurchaseGeneration: 1,
+      },
+      { clockNow: clock.now }
+    );
+    expect(zStart1.ok).toBe(true);
+    if (!zStart1.ok) return;
+    expect(zStart1.branch).toBe('ZERO');
+    expect(zStart1.gatewayCalled).toBe(false);
+
+    const zStartSnap = await readOrderComboDbSnapshot(ctx.pool, zeroOrder1.orderId);
+    expect(zStartSnap.voucherReservations[0]?.status).toBe('RESERVED');
+
+    const zSettleOk = await settlePurchaseOperationOutcome(ctx.pool, {
+      purchaseOpId: zStart1.purchaseOpId,
+      result: 'SUCCEEDED',
+      clockNow: clock.now,
+    });
+    expect(zSettleOk).toEqual({ settled: true, newPurchaseGeneration: 1 });
+    const zDoneSnap = await readOrderComboDbSnapshot(ctx.pool, zeroOrder1.orderId);
+    expect(zDoneSnap.order?.order_status).toBe('CONFIRMED');
+    expect(zDoneSnap.voucherReservations[0]?.status).toBe('CONSUMED');
+    expect(zDoneSnap.purchasedHandover?.total_combo_paid_vnd).toBe('0');
+
+    // 2) ZERO SUCCEEDED when HOLD expired -> blocked! 0 handover, order/hold/voucher EXPIRED
+    await ctx.pool.query(`TRUNCATE TABLE "booking_combo_purchased_handover_lines", "booking_combo_purchased_handovers", "booking_combo_order_line_snapshots", "booking_order_purchase_operations", "booking_order_voucher_reservations", "booking_order_priced_lines", "booking_order_revisions", "booking_orders", "booking_quotes", "booking_showtime_seat_allocations", "booking_seat_holds", "booking_confirmation_bindings", "booking_idempotency_records" CASCADE`);
+    await ctx.pool.query(`UPDATE "booking_vouchers" SET "used_count" = 0, "reserved_count" = 0, "status" = 'ACTIVE'`);
+
+    const clockZeroExp = createControllableClock('2026-12-03T08:00:00Z');
+    const zeroOrder2 = await seedOrder(ctx, clockZeroExp, {
+      combos: [{ comboId: B03_FIXTURE_IDS.comboX, quantity: 1 }],
+      voucherCode: 'FREEALL',
+      opSeed: 52,
+    });
+    const zStart2 = await executeComboPurchaseStartWithMethodBGuard(
+      ctx.pool,
+      {
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        operationId: uid(53),
+        orderId: zeroOrder2.orderId,
+        expectedRevision: 1,
+        expectedPurchaseGeneration: 1,
+      },
+      { clockNow: clockZeroExp.now }
+    );
+    expect(zStart2.ok).toBe(true);
+    if (!zStart2.ok) return;
+
+    clockZeroExp.advanceMs(310_000); // Hold expired before ZERO settle!
+    const zSettleExpiredHold = await settlePurchaseOperationOutcome(ctx.pool, {
+      purchaseOpId: zStart2.purchaseOpId,
+      result: 'SUCCEEDED',
+      clockNow: clockZeroExp.now,
+    });
+    expect(zSettleExpiredHold.settled).toBe(false);
+    const zSnap2 = await readOrderComboDbSnapshot(ctx.pool, zeroOrder2.orderId);
+    expect(zSnap2.purchasedHandover).toBeNull();
+    expect(zSnap2.order?.order_status).toBe('EXPIRED');
+    expect(zSnap2.hold?.status).toBe('EXPIRED');
+    expect(zSnap2.seatAllocations).toHaveLength(0);
+    expect(zSnap2.voucherReservations[0]?.status).toBe('EXPIRED');
+    expect(zSnap2.purchaseOperations[0]?.status).toBe('FAILED');
+    const vAfterHoldExp = await ctx.pool.query<{ reserved_count: number; used_count: number }>(
+      `SELECT "reserved_count", "used_count" FROM "booking_vouchers" WHERE "voucher_id" = $1`,
+      [B03_FIXTURE_IDS.voucherZero]
+    );
+    expect(vAfterHoldExp.rows[0]).toEqual({ reserved_count: 0, used_count: 0 });
+
+    // 3) ZERO SUCCEEDED when voucher REVOKED before settle (hold still live) -> 0 handover, voucher EXPIRED, OPEN gen=2, re-start blocked!
+    await ctx.pool.query(`TRUNCATE TABLE "booking_combo_purchased_handover_lines", "booking_combo_purchased_handovers", "booking_combo_order_line_snapshots", "booking_order_purchase_operations", "booking_order_voucher_reservations", "booking_order_priced_lines", "booking_order_revisions", "booking_orders", "booking_quotes", "booking_showtime_seat_allocations", "booking_seat_holds", "booking_confirmation_bindings", "booking_idempotency_records" CASCADE`);
+    const clockZeroV = createControllableClock('2026-12-03T08:00:00Z');
+    const zeroOrder3 = await seedOrder(ctx, clockZeroV, {
+      combos: [{ comboId: B03_FIXTURE_IDS.comboX, quantity: 1 }],
+      voucherCode: 'FREEALL',
+      opSeed: 54,
+    });
+    const zStart3 = await executeComboPurchaseStartWithMethodBGuard(
+      ctx.pool,
+      {
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        operationId: uid(55),
+        orderId: zeroOrder3.orderId,
+        expectedRevision: 1,
+        expectedPurchaseGeneration: 1,
+      },
+      { clockNow: clockZeroV.now }
+    );
+    expect(zStart3.ok).toBe(true);
+    if (!zStart3.ok) return;
+
+    await ctx.pool.query(
+      `UPDATE "booking_vouchers" SET "status" = 'REVOKED' WHERE "voucher_id" = $1`,
+      [B03_FIXTURE_IDS.voucherZero]
+    );
+    const zSettleRevokedV = await settlePurchaseOperationOutcome(ctx.pool, {
+      purchaseOpId: zStart3.purchaseOpId,
+      result: 'SUCCEEDED',
+      clockNow: clockZeroV.now,
+    });
+    expect(zSettleRevokedV).toEqual({ settled: false, newPurchaseGeneration: 2 });
+    const zSnap3 = await readOrderComboDbSnapshot(ctx.pool, zeroOrder3.orderId);
+    expect(zSnap3.purchasedHandover).toBeNull();
+    expect(zSnap3.order?.order_status).toBe('OPEN');
+    expect(zSnap3.order?.purchase_generation).toBe(2);
+    expect(zSnap3.voucherReservations[0]?.status).toBe('EXPIRED');
+    expect(zSnap3.purchaseOperations[0]?.status).toBe('FAILED');
+    const retryWithoutRevise = await executeComboPurchaseStartWithMethodBGuard(
+      ctx.pool,
+      {
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        operationId: uid(56),
+        orderId: zeroOrder3.orderId,
+        expectedRevision: 1,
+        expectedPurchaseGeneration: 2,
+      },
+      { clockNow: clockZeroV.now }
+    );
+    expect(retryWithoutRevise.ok).toBe(false);
+    if (!retryWithoutRevise.ok) expect(retryWithoutRevise.code).toBe('VOUCHER_UNAVAILABLE');
+
+    // 4) POSITIVE FAILED settlement with revoked voucher + alive hold: reopens OPEN but EXPIRED voucher NOT restored
+    await ctx.pool.query(`TRUNCATE TABLE "booking_combo_purchased_handover_lines", "booking_combo_purchased_handovers", "booking_combo_order_line_snapshots", "booking_order_purchase_operations", "booking_order_voucher_reservations", "booking_order_priced_lines", "booking_order_revisions", "booking_orders", "booking_quotes", "booking_showtime_seat_allocations", "booking_seat_holds", "booking_confirmation_bindings", "booking_idempotency_records" CASCADE`);
+    await ctx.pool.query(`UPDATE "booking_vouchers" SET "used_count" = 0, "reserved_count" = 0, "status" = 'ACTIVE'`);
+
+    const clockPosFail = createControllableClock('2026-12-03T08:00:00Z');
+    const posOrder1 = await seedOrder(ctx, clockPosFail, {
+      combos: [{ comboId: B03_FIXTURE_IDS.comboX, quantity: 1 }],
+      voucherCode: 'GIAM30K',
+      opSeed: 57,
+    });
+    const posStart1 = await executeComboPurchaseStartWithMethodBGuard(
+      ctx.pool,
+      {
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        operationId: uid(58),
+        orderId: posOrder1.orderId,
+        expectedRevision: 1,
+        expectedPurchaseGeneration: 1,
+      },
+      { clockNow: clockPosFail.now }
+    );
+    expect(posStart1.ok).toBe(true);
+    if (!posStart1.ok) return;
+
+    await ctx.pool.query(
+      `UPDATE "booking_vouchers" SET "status" = 'REVOKED' WHERE "voucher_id" = $1`,
+      [B03_FIXTURE_IDS.voucher30k]
+    );
+    const posFailSettle = await settlePurchaseOperationOutcome(ctx.pool, {
+      purchaseOpId: posStart1.purchaseOpId,
+      result: 'FAILED',
+      clockNow: clockPosFail.now,
+    });
+    expect(posFailSettle).toEqual({ settled: true, newPurchaseGeneration: 2 });
+    const posSnap1 = await readOrderComboDbSnapshot(ctx.pool, posOrder1.orderId);
+    expect(posSnap1.order?.order_status).toBe('OPEN');
+    expect(posSnap1.voucherReservations[0]?.status).toBe('EXPIRED');
+    const vResCountsPosFail = await ctx.pool.query<{ reserved_count: number; used_count: number }>(
+      `SELECT "reserved_count", "used_count" FROM "booking_vouchers" WHERE "voucher_id" = $1`,
+      [B03_FIXTURE_IDS.voucher30k]
+    );
+    expect(vResCountsPosFail.rows[0]).toEqual({ reserved_count: 0, used_count: 0 });
+
+    // 5) POSITIVE FAILED settlement when hold expired -> EXPIRED order/hold/seats/voucher, NOT OPEN!
+    await ctx.pool.query(`TRUNCATE TABLE "booking_combo_purchased_handover_lines", "booking_combo_purchased_handovers", "booking_combo_order_line_snapshots", "booking_order_purchase_operations", "booking_order_voucher_reservations", "booking_order_priced_lines", "booking_order_revisions", "booking_orders", "booking_quotes", "booking_showtime_seat_allocations", "booking_seat_holds", "booking_confirmation_bindings", "booking_idempotency_records" CASCADE`);
+    await ctx.pool.query(`UPDATE "booking_vouchers" SET "used_count" = 0, "reserved_count" = 0, "status" = 'ACTIVE'`);
+
+    const clockPosHoldExp = createControllableClock('2026-12-03T08:00:00Z');
+    const posOrderHoldExp = await seedOrder(ctx, clockPosHoldExp, {
+      combos: [{ comboId: B03_FIXTURE_IDS.comboX, quantity: 1 }],
+      voucherCode: 'GIAM30K',
+      opSeed: 59,
+    });
+    const posStartHoldExp = await executeComboPurchaseStartWithMethodBGuard(
+      ctx.pool,
+      {
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        operationId: uid(60),
+        orderId: posOrderHoldExp.orderId,
+        expectedRevision: 1,
+        expectedPurchaseGeneration: 1,
+      },
+      { clockNow: clockPosHoldExp.now }
+    );
+    expect(posStartHoldExp.ok).toBe(true);
+    if (!posStartHoldExp.ok) return;
+
+    clockPosHoldExp.advanceMs(305_000);
+    await settlePurchaseOperationOutcome(ctx.pool, {
+      purchaseOpId: posStartHoldExp.purchaseOpId,
+      result: 'FAILED',
+      clockNow: clockPosHoldExp.now,
+    });
+    const snapPosHoldExp = await readOrderComboDbSnapshot(ctx.pool, posOrderHoldExp.orderId);
+    expect(snapPosHoldExp.order?.order_status).toBe('EXPIRED');
+    expect(snapPosHoldExp.hold?.status).toBe('EXPIRED');
+    expect(snapPosHoldExp.seatAllocations).toHaveLength(0);
+    expect(snapPosHoldExp.voucherReservations[0]?.status).toBe('EXPIRED');
+
+    // 6) POSITIVE SUCCEEDED keeps handed-off entitlement even if voucher valid_until passed during gateway reconciliation
+    await ctx.pool.query(`TRUNCATE TABLE "booking_combo_purchased_handover_lines", "booking_combo_purchased_handovers", "booking_combo_order_line_snapshots", "booking_order_purchase_operations", "booking_order_voucher_reservations", "booking_order_priced_lines", "booking_order_revisions", "booking_orders", "booking_quotes", "booking_showtime_seat_allocations", "booking_seat_holds", "booking_confirmation_bindings", "booking_idempotency_records" CASCADE`);
+    await ctx.pool.query(`UPDATE "booking_vouchers" SET "used_count" = 0, "reserved_count" = 0, "status" = 'ACTIVE'`);
+
+    const clockValid = createControllableClock('2026-12-03T08:00:00Z');
+    await ctx.pool.query(
+      `UPDATE "booking_vouchers" SET "valid_until_utc" = '2026-12-03T08:02:00Z' WHERE "voucher_id" = $1`,
+      [B03_FIXTURE_IDS.voucher30k]
+    );
+    const posOrderRec = await seedOrder(ctx, clockValid, {
+      combos: [{ comboId: B03_FIXTURE_IDS.comboX, quantity: 1 }],
+      voucherCode: 'GIAM30K',
+      opSeed: 61,
+    });
+    const posStartRec = await executeComboPurchaseStartWithMethodBGuard(
+      ctx.pool,
+      {
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        operationId: uid(62),
+        orderId: posOrderRec.orderId,
+        expectedRevision: 1,
+        expectedPurchaseGeneration: 1,
+      },
+      { clockNow: clockValid.now }
+    );
+    expect(posStartRec.ok).toBe(true);
+    if (!posStartRec.ok) return;
+
+    clockValid.advanceMs(180_000); // 08:03:00 > voucher valid_until_utc (08:02:00), while POSITIVE reconciliation runs!
+    const posRecSettle = await settlePurchaseOperationOutcome(ctx.pool, {
+      purchaseOpId: posStartRec.purchaseOpId,
+      result: 'SUCCEEDED',
+      clockNow: clockValid.now,
+    });
+    expect(posRecSettle).toEqual({ settled: true, newPurchaseGeneration: 1 });
+    const posRecSnap = await readOrderComboDbSnapshot(ctx.pool, posOrderRec.orderId);
+    expect(posRecSnap.order?.order_status).toBe('CONFIRMED');
+    expect(posRecSnap.voucherReservations[0]?.status).toBe('CONSUMED');
+    expect(posRecSnap.purchasedHandover).not.toBeNull();
+  });
 });

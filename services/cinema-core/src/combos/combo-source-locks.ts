@@ -454,11 +454,28 @@ export async function runSourceLockTransaction<T>(
 ): Promise<{ readonly value: T; readonly attempts: number; readonly finalDbClockIsoUtc: string }> {
   const budget = options.budget ?? D04_DEFAULT_LOCK_BUDGET;
   const maxAttempts = Math.max(1, budget.maxReevalAttempts);
-  const overallStartedAtMs = Date.now();
+  let cumulativeLockElapsedMs = 0;
   let lastRetryError: SourceLockProtocolError | null = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     const expectedRequests = await options.buildExpectedRequests(attempt);
+    const usableBudgetMs = Math.max(1, budget.totalBudgetMs - budget.commitReserveMs);
+    const remainingUsableMs = usableBudgetMs - cumulativeLockElapsedMs;
+    if (remainingUsableMs < 1) {
+      throw (
+        lastRetryError ??
+        new SourceLockProtocolError(
+          'LOCK_BUDGET_EXHAUSTED',
+          `Cumulative source lock budget exhausted after ${cumulativeLockElapsedMs}ms (limit ${budget.totalBudgetMs}ms).`,
+          true
+        )
+      );
+    }
+    const attemptBudget: SourceLockBudget = {
+      ...budget,
+      totalBudgetMs: budget.commitReserveMs + remainingUsableMs,
+    };
+
     const client = await pool.connect();
     const txStartedAtMs = Date.now();
     let rolledBack = false;
@@ -466,7 +483,7 @@ export async function runSourceLockTransaction<T>(
     try {
       await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
       const lockResult = await acquireOrderedSourceLocks(client, expectedRequests, {
-        budget,
+        budget: attemptBudget,
         txStartedAtMs,
         hooks: options.hooks,
       });
@@ -476,7 +493,7 @@ export async function runSourceLockTransaction<T>(
         client,
         lockedAnchors: lockResult.anchors.map((a) => a.anchor),
         lockResult,
-        budget,
+        budget: attemptBudget,
         txStartedAtMs,
       });
 
@@ -491,8 +508,12 @@ export async function runSourceLockTransaction<T>(
         continue;
       }
 
-      const elapsedBeforeCommit = Date.now() - txStartedAtMs;
-      await applyTransactionLockBudget(client, budget, elapsedBeforeCommit);
+      const attemptElapsedBeforeCommit = Date.now() - txStartedAtMs;
+      await applyTransactionLockBudget(
+        client,
+        budget,
+        cumulativeLockElapsedMs + attemptElapsedBeforeCommit
+      );
       await client.query('COMMIT');
       return {
         value: outcome.value,
@@ -503,26 +524,29 @@ export async function runSourceLockTransaction<T>(
       if (!rolledBack) {
         await client.query('ROLLBACK').catch(() => undefined);
       }
+      if (!(error instanceof SourceLockProtocolError)) {
+        // Non-lock application errors (business errors, simulated crashes, assertion errors) must propagate directly.
+        const pgErr = error as { readonly code?: string };
+        if (
+          pgErr?.code !== '55P03' &&
+          pgErr?.code !== '57014' &&
+          pgErr?.code !== '40P01' &&
+          pgErr?.code !== '40001'
+        ) {
+          throw error;
+        }
+      }
       const mapped = mapPgLockError(error);
       if (mapped.retryable && attempt < maxAttempts) {
         lastRetryError = mapped;
         continue;
       }
-      if (!(error instanceof SourceLockProtocolError) && mapped === error) {
-        throw error;
-      }
       if (error instanceof SourceLockProtocolError && !error.retryable) {
         throw error;
       }
-      if (!(error instanceof SourceLockProtocolError)) {
-        // Non-lock application errors (business errors, assertion errors) must propagate directly.
-        const pgErr = error as { readonly code?: string };
-        if (pgErr?.code !== '55P03' && pgErr?.code !== '57014' && pgErr?.code !== '40P01' && pgErr?.code !== '40001') {
-          throw error;
-        }
-      }
       lastRetryError = mapped;
     } finally {
+      cumulativeLockElapsedMs += Date.now() - txStartedAtMs;
       client.release();
     }
   }

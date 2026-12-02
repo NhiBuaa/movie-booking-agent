@@ -6,11 +6,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   confirmComboCreateOrder,
   confirmComboReviseOrder,
+  deterministicOrderAllocationCalculator,
   inspectCinemaComboWithSharedLock,
   lookupComboOperationOutcome,
   writeChainComboCatalog,
   writeCinemaComboAvailability,
   writeCinemaShiftAndLinks,
+  type OrderAllocationCalculator,
   type SourceLockBudget,
 } from '../src/combos/index.ts';
 import { createAuthoritativeComboQuote } from '../src/combos/combo-quote.ts';
@@ -870,5 +872,158 @@ describe('T017 — Core Source Concurrency SRC-03..07, SRC-09 & Crash/Fence Reco
     expect(replayOutcome.ok).toBe(true);
     expect(replayOutcome.replayed).toBe(true);
     expect(INITIAL_COMBO_X_COMPONENTS.length).toBeGreaterThan(0);
+  });
+
+  it('PR-37-R11 D04 invariant: never runs calculator.allocate() while holding PostgreSQL write locks (CREATE, REVISE & RETRY_REEVALUATE)', async () => {
+    const clock = createControllableClock('2026-12-03T08:00:00Z');
+    let activeWriteLockTxCount = 0;
+    let allocateInsideWriteLockCount = 0;
+    let totalAllocateCalls = 0;
+
+    // Spy safely on pool.connect() BEGIN READ COMMITTED vs COMMIT/ROLLBACK while preserving pool.query binding!
+    const origConnect = ctx.pool.connect.bind(ctx.pool);
+    const spyPool = Object.create(ctx.pool) as typeof ctx.pool;
+    spyPool.query = ctx.pool.query.bind(ctx.pool) as typeof ctx.pool.query;
+    spyPool.connect = (async () => {
+      const client = await origConnect();
+      const origQuery = client.query.bind(client);
+      const origRelease = client.release.bind(client);
+      let isInWriteTx = false;
+      (client as { query: typeof client.query }).query = ((...args: unknown[]) => {
+        const sqlText = typeof args[0] === 'string' ? args[0].trim().toUpperCase() : '';
+        if (sqlText === 'BEGIN ISOLATION LEVEL READ COMMITTED') {
+          isInWriteTx = true;
+          activeWriteLockTxCount += 1;
+        } else if (sqlText === 'COMMIT' || sqlText === 'ROLLBACK') {
+          if (isInWriteTx) {
+            isInWriteTx = false;
+            activeWriteLockTxCount = Math.max(0, activeWriteLockTxCount - 1);
+          }
+        }
+        return (origQuery as (...a: unknown[]) => unknown)(...args);
+      }) as typeof client.query;
+      (client as { release: typeof client.release }).release = ((err?: boolean | Error) => {
+        if (isInWriteTx) {
+          isInWriteTx = false;
+          activeWriteLockTxCount = Math.max(0, activeWriteLockTxCount - 1);
+        }
+        (client as { query: typeof client.query }).query = origQuery;
+        (client as { release: typeof client.release }).release = origRelease;
+        return origRelease(err);
+      }) as typeof client.release;
+      return client;
+    }) as typeof ctx.pool.connect;
+
+    const spyCalculator: OrderAllocationCalculator = {
+      allocate(input) {
+        totalAllocateCalls += 1;
+        if (activeWriteLockTxCount > 0) {
+          allocateInsideWriteLockCount += 1;
+        }
+        return deterministicOrderAllocationCalculator.allocate(input);
+      },
+    };
+
+    const qCreate = await createAuthoritativeComboQuote(
+      spyPool,
+      {
+        kind: 'CREATE',
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        showtimeId: B03_FIXTURE_IDS.showtimeADay,
+        seatIds: ['g1'],
+        combos: [{ comboId: B03_FIXTURE_IDS.comboX, quantity: 1 }],
+        voucherCode: 'GIAM30K',
+      },
+      { calculator: spyCalculator, clockNow: clock.now }
+    );
+    expect(qCreate.ok).toBe(true);
+    if (!qCreate.ok) return;
+
+    // Force a RETRY_REEVALUATE inside CREATE by relinking showtime across businessDate BEFORE lock attempt 1!
+    let sawCreateAttempt1 = 0;
+    const cRes = await confirmComboCreateOrder(
+      spyPool,
+      {
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        operationId: uid(70),
+        confirmationId: uid(10070),
+        quoteId: qCreate.quote.quoteId,
+        quoteVersion: 1,
+        admissionPolicyVersion: 1,
+        acknowledgedGroupEligibility: true,
+      },
+      {
+        budget: BARRIER_BUDGET,
+        calculator: spyCalculator,
+        clockNow: clock.now,
+        lockHooks: {
+          beforeLockAnchor: async (_a, idx) => {
+            if (idx === 0) {
+              sawCreateAttempt1 += 1;
+              if (sawCreateAttempt1 === 1) {
+                await writeCinemaShiftAndLinks(
+                  ctx.pool,
+                  {
+                    shifts: [],
+                    showtimeLinks: [
+                      {
+                        showtimeId: B03_FIXTURE_IDS.showtimeADay,
+                        targetCinemaId: B03_FIXTURE_IDS.cinemaA,
+                        targetBusinessDate: B03_FIXTURE_IDS.nextBusinessDate,
+                        targetShiftId: B03_FIXTURE_IDS.shiftADayNext,
+                      },
+                    ],
+                  },
+                  { budget: BARRIER_BUDGET }
+                );
+              }
+            }
+          },
+        },
+      }
+    );
+    expect(sawCreateAttempt1).toBe(2); // Attempt 1 rolled back & retried cleanly!
+    expect(cRes.ok).toBe(false);
+    if (!cRes.ok) {
+      expect(cRes.code).toBe('QUOTE_STALE');
+    }
+
+    // Valid CREATE + REVISE also run 0 allocate calls inside lock transactions
+    const order = await seedPendingOrderV1(ctx, clock, {
+      combos: [{ comboId: B03_FIXTURE_IDS.comboY, quantity: 1 }],
+      opSeed: 71,
+    });
+    const qRev = await createAuthoritativeComboQuote(
+      spyPool,
+      {
+        kind: 'REVISE',
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        orderId: order.orderId,
+        baseRevision: 1,
+        combos: [{ comboId: B03_FIXTURE_IDS.comboX, quantity: 1 }],
+        voucherAction: 'APPLY',
+        voucherCode: 'GIAM30K',
+      },
+      { calculator: spyCalculator, clockNow: clock.now }
+    );
+    expect(qRev.ok).toBe(true);
+    if (!qRev.ok) return;
+
+    const revOk = await confirmComboReviseOrder(
+      spyPool,
+      {
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        operationId: uid(72),
+        confirmationId: uid(10072),
+        orderId: order.orderId,
+        baseRevision: 1,
+        quoteId: qRev.quote.quoteId,
+        quoteVersion: 1,
+      },
+      { budget: BARRIER_BUDGET, calculator: spyCalculator, clockNow: clock.now }
+    );
+    expect(revOk.ok).toBe(true);
+    expect(totalAllocateCalls).toBeGreaterThanOrEqual(5); // 2 quotes + 2 create attempts + 1 revise!
+    expect(allocateInsideWriteLockCount).toBe(0);
   });
 });

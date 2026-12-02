@@ -84,6 +84,7 @@ export interface AllocatedTicketLineResult {
   readonly voucherDiscountVnd: bigint;
   readonly payableAmountVnd: bigint;
   readonly discountBreakdown: readonly ComboDiscountBreakdownItem[];
+  readonly eligibleForVoucher: boolean;
 }
 
 export interface AllocatedComboLineResult {
@@ -102,6 +103,7 @@ export interface AllocatedComboLineResult {
   readonly voucherDiscountVnd: bigint;
   readonly payableAmountVnd: bigint;
   readonly discountBreakdown: readonly ComboDiscountBreakdownItem[];
+  readonly eligibleForVoucher: boolean;
 }
 
 export interface OrderAllocationResult {
@@ -322,6 +324,7 @@ export const deterministicOrderAllocationCalculator: OrderAllocationCalculator =
           voucherDiscountVnd: voucherAmt,
           payableAmountVnd: payable,
           discountBreakdown: breakdown,
+          eligibleForVoucher: item.eligibleForVoucher,
         });
       } else if (item.kind === 'COMBO' && item.combo) {
         comboResults.push({
@@ -340,6 +343,7 @@ export const deterministicOrderAllocationCalculator: OrderAllocationCalculator =
           voucherDiscountVnd: voucherAmt,
           payableAmountVnd: payable,
           discountBreakdown: breakdown,
+          eligibleForVoucher: item.eligibleForVoucher,
         });
       }
     }
@@ -655,7 +659,7 @@ export async function createAuthoritativeComboQuote(
           `SELECT v."code"
            FROM "booking_order_voucher_reservations" r
            INNER JOIN "booking_vouchers" v ON v."voucher_id" = r."voucher_id"
-           WHERE r."order_id" = $1 AND r."status" = 'RESERVED'`,
+           WHERE r."order_id" = $1 AND r."status" IN ('RESERVED', 'HANDED_OFF')`,
           [order.order_id]
         );
         requestedVoucherCode = vRes.rows[0]?.code ?? null;
@@ -938,9 +942,26 @@ export async function createAuthoritativeComboQuote(
         autoDiscountCampaignId: t.autoDiscountCampaignId,
         voucherDiscountVnd: t.voucherDiscountVnd.toString(),
         payableAmountVnd: t.payableAmountVnd.toString(),
+        eligibleForVoucher:
+          (t as { eligibleForVoucher?: boolean }).eligibleForVoucher ??
+          (params.ticketLineEligibility?.[t.lineId] ?? true),
       })),
       comboLines: allocation.comboLines.map(buildQuoteLineAllocationDto),
+      comboLineEligibility: Object.fromEntries(
+        allocation.comboLines.map((c) => [
+          c.lineId,
+          (c as { eligibleForVoucher?: boolean }).eligibleForVoucher ??
+            (params.comboLineEligibility?.[c.lineId] ?? true),
+        ])
+      ),
       autoCampaignId: deps.autoCampaign?.campaignId ?? null,
+      autoCampaign: deps.autoCampaign
+        ? {
+            campaignId: deps.autoCampaign.campaignId,
+            targetKind: deps.autoCampaign.targetKind,
+            amountVnd: deps.autoCampaign.amountVnd.toString(),
+          }
+        : null,
     };
 
     await pool.query(

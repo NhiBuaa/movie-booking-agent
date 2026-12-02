@@ -180,7 +180,9 @@ export async function executeComboPurchaseStartWithMethodBGuard(
       buildExpectedRequests: () =>
         buildPurchaseExpectedAnchors(pool, cmd.orderId, cmd.expectedRevision),
       executeInTx: async ({ client, attempt, lockedAnchors, lockResult }) => {
-        const orderRes = await client.query<{
+        // Lock booking_orders + booking_seat_holds FIRST without joining booking_order_revisions
+        // inside the FOR UPDATE statement (avoids PostgreSQL READ COMMITTED EPQ missing a newly inserted revision).
+        const orderLockRes = await client.query<{
           order_id: string;
           subject_user_id: string;
           showtime_id: string;
@@ -190,24 +192,19 @@ export async function executeComboPurchaseStartWithMethodBGuard(
           order_status: string;
           hold_status: string;
           hold_expires_at: Date;
-          total_payable_vnd: string;
-          branch: 'POSITIVE' | 'ZERO';
         }>(
           `SELECT o."order_id", o."subject_user_id"::text AS "subject_user_id",
                   o."showtime_id", o."hold_id", o."current_revision",
                   o."purchase_generation", o."order_status",
-                  h."status" AS "hold_status", h."expires_at" AS "hold_expires_at",
-                  r."total_payable_vnd"::text AS "total_payable_vnd", r."branch"
+                  h."status" AS "hold_status", h."expires_at" AS "hold_expires_at"
            FROM "booking_orders" o
            INNER JOIN "booking_seat_holds" h ON h."hold_id" = o."hold_id"
-           INNER JOIN "booking_order_revisions" r
-             ON r."order_id" = o."order_id" AND r."revision" = o."current_revision"
            WHERE o."order_id" = $1
            FOR UPDATE OF o, h`,
           [cmd.orderId]
         );
 
-        if (orderRes.rows.length === 0) {
+        if (orderLockRes.rows.length === 0) {
           return {
             kind: 'COMMIT',
             value: {
@@ -219,8 +216,8 @@ export async function executeComboPurchaseStartWithMethodBGuard(
             },
           };
         }
-        const order = orderRes.rows[0]!;
-        if (order.subject_user_id !== cmd.subjectUserId) {
+        const orderBase = orderLockRes.rows[0]!;
+        if (orderBase.subject_user_id !== cmd.subjectUserId) {
           return {
             kind: 'COMMIT',
             value: {
@@ -233,8 +230,8 @@ export async function executeComboPurchaseStartWithMethodBGuard(
           };
         }
         if (
-          order.current_revision !== cmd.expectedRevision ||
-          order.purchase_generation !== cmd.expectedPurchaseGeneration
+          orderBase.current_revision !== cmd.expectedRevision ||
+          orderBase.purchase_generation !== cmd.expectedPurchaseGeneration
         ) {
           return {
             kind: 'COMMIT',
@@ -245,14 +242,14 @@ export async function executeComboPurchaseStartWithMethodBGuard(
               message: 'Phiên bản đơn hoặc thế hệ mua đã thay đổi.',
               lineChanges: [],
               orderRef: {
-                orderId: order.order_id,
-                revision: order.current_revision,
-                purchaseGeneration: order.purchase_generation,
+                orderId: orderBase.order_id,
+                revision: orderBase.current_revision,
+                purchaseGeneration: orderBase.purchase_generation,
               },
             },
           };
         }
-        if (order.order_status !== 'OPEN') {
+        if (orderBase.order_status !== 'OPEN') {
           return {
             kind: 'COMMIT',
             value: {
@@ -262,13 +259,40 @@ export async function executeComboPurchaseStartWithMethodBGuard(
               message: 'Đơn đang xử lý mua hoặc đã hoàn tất.',
               lineChanges: [],
               orderRef: {
-                orderId: order.order_id,
-                revision: order.current_revision,
-                purchaseGeneration: order.purchase_generation,
+                orderId: orderBase.order_id,
+                revision: orderBase.current_revision,
+                purchaseGeneration: orderBase.purchase_generation,
               },
             },
           };
         }
+
+        const revRes = await client.query<{
+          total_payable_vnd: string;
+          branch: 'POSITIVE' | 'ZERO';
+        }>(
+          `SELECT "total_payable_vnd"::text AS "total_payable_vnd", "branch"
+           FROM "booking_order_revisions"
+           WHERE "order_id" = $1 AND "revision" = $2`,
+          [orderBase.order_id, orderBase.current_revision]
+        );
+        if (revRes.rows.length === 0) {
+          return {
+            kind: 'COMMIT',
+            value: {
+              ok: false,
+              httpStatus: 503,
+              code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
+              message: 'Không tìm thấy dữ liệu phiên bản đơn hiện hành.',
+              lineChanges: [],
+            },
+          };
+        }
+        const order = {
+          ...orderBase,
+          total_payable_vnd: revRes.rows[0]!.total_payable_vnd,
+          branch: revRes.rows[0]!.branch,
+        };
 
         const showtime = await readShowtimeAndShiftContext(client, order.showtime_id);
         if (!showtime) {
@@ -333,15 +357,26 @@ export async function executeComboPurchaseStartWithMethodBGuard(
           };
         }
 
+        const revQuoteRes = await client.query<{ voucher_id: string | null }>(
+          `SELECT q."voucher_id"
+           FROM "booking_order_revisions" rev
+           INNER JOIN "booking_quotes" q ON q."quote_id" = rev."quote_id"
+           WHERE rev."order_id" = $1 AND rev."revision" = $2`,
+          [order.order_id, order.current_revision]
+        );
+        const expectedVoucherId = revQuoteRes.rows[0]?.voucher_id ?? null;
+
         const vResQuery = await client.query<{
           reservation_id: string;
           voucher_id: string;
+          revision: number;
           status: string;
+          expires_at: Date;
           v_status: string;
           valid_from_utc: Date;
           valid_until_utc: Date;
         }>(
-          `SELECT r."reservation_id", r."voucher_id", r."status",
+          `SELECT r."reservation_id", r."voucher_id", r."revision", r."status", r."expires_at",
                   v."status" AS "v_status", v."valid_from_utc", v."valid_until_utc"
            FROM "booking_order_voucher_reservations" r
            INNER JOIN "booking_vouchers" v ON v."voucher_id" = r."voucher_id"
@@ -401,10 +436,27 @@ export async function executeComboPurchaseStartWithMethodBGuard(
           };
         }
 
+        if (expectedVoucherId !== null) {
+          const matchedVr = vResQuery.rows.find((r) => r.voucher_id === expectedVoucherId) ?? null;
+          if (!matchedVr) {
+            return {
+              kind: 'COMMIT',
+              value: {
+                ok: false,
+                httpStatus: 409,
+                code: 'VOUCHER_UNAVAILABLE',
+                message: 'Lượt mã ưu đãi trên đơn không còn hiệu lực dành; vui lòng sửa lại đơn.',
+                lineChanges: [],
+              },
+            };
+          }
+        }
+
         if (vResQuery.rows.length > 0) {
           const vr = vResQuery.rows[0]!;
           if (
             vr.v_status !== 'ACTIVE' ||
+            vr.expires_at.getTime() <= nowDate.getTime() ||
             nowDate.getTime() < vr.valid_from_utc.getTime() ||
             nowDate.getTime() > vr.valid_until_utc.getTime()
           ) {
@@ -519,7 +571,6 @@ export async function executeComboPurchaseStartWithMethodBGuard(
 
         const nowIso = nowDate.toISOString();
         const purchaseOpId = `pop-${crypto.randomUUID()}`;
-        const payableBig = BigInt(order.total_payable_vnd);
 
         await client.query(
           `UPDATE "booking_orders"
@@ -528,7 +579,9 @@ export async function executeComboPurchaseStartWithMethodBGuard(
           [order.order_id, nowIso]
         );
 
-        if (vResQuery.rows.length > 0) {
+        // B-01 FR-15 / AC-32: Only POSITIVE orders hand off voucher reservation to B-05/B-06 gateway reconciliation.
+        // ZERO orders keep reservation status = 'RESERVED' until internal B-06 confirmation succeeds.
+        if (order.branch === 'POSITIVE' && vResQuery.rows.length > 0) {
           await client.query(
             `UPDATE "booking_order_voucher_reservations"
              SET "status" = 'HANDED_OFF', "updated_at" = $2::timestamptz
@@ -537,17 +590,11 @@ export async function executeComboPurchaseStartWithMethodBGuard(
           );
         }
 
-        let gatewayCalled = false;
-        if (order.branch === 'POSITIVE' && cmd.onPositiveGatewayCall) {
-          gatewayCalled = true;
-          await cmd.onPositiveGatewayCall({ purchaseOpId, payableVnd: payableBig });
-        }
-
         await client.query(
           `INSERT INTO "booking_order_purchase_operations" (
              "purchase_op_id", "order_id", "revision", "generation", "payable_vnd", "branch",
              "payment_method", "status", "gateway_call_count", "created_at", "updated_at"
-           ) VALUES ($1, $2, $3, $4, $5::bigint, $6, $7, 'PROCESSING', $8, $9::timestamptz, $9::timestamptz)`,
+           ) VALUES ($1, $2, $3, $4, $5::bigint, $6, $7, 'PROCESSING', 0, $8::timestamptz, $8::timestamptz)`,
           [
             purchaseOpId,
             order.order_id,
@@ -556,7 +603,6 @@ export async function executeComboPurchaseStartWithMethodBGuard(
             order.total_payable_vnd,
             order.branch,
             order.branch === 'ZERO' ? 'ZERO_DIRECT' : 'PARTNER_GATEWAY',
-            gatewayCalled ? 1 : 0,
             nowIso,
           ]
         );
@@ -571,14 +617,33 @@ export async function executeComboPurchaseStartWithMethodBGuard(
             generation: order.purchase_generation,
             branch: order.branch,
             payableVnd: order.total_payable_vnd,
-            gatewayCalled,
+            gatewayCalled: false,
             dbClockIsoUtc: lockResult.dbClockIsoUtc,
           },
         };
       },
     });
 
-    return txRes.value;
+    let outcome = txRes.value;
+    // D04: Never invoke gateway hooks while holding DB locks; only after tx commits POSITIVE PROCESSING.
+    if (outcome.ok && outcome.branch === 'POSITIVE' && cmd.onPositiveGatewayCall) {
+      await pool.query(
+        `UPDATE "booking_order_purchase_operations"
+         SET "gateway_call_count" = "gateway_call_count" + 1, "updated_at" = clock_timestamp()
+         WHERE "purchase_op_id" = $1`,
+        [outcome.purchaseOpId]
+      );
+      await cmd.onPositiveGatewayCall({
+        purchaseOpId: outcome.purchaseOpId,
+        payableVnd: BigInt(outcome.payableVnd),
+      });
+      outcome = {
+        ...outcome,
+        gatewayCalled: true,
+      };
+    }
+
+    return outcome;
   } catch (err) {
     if (err instanceof SourceLockProtocolError) {
       return {
@@ -594,8 +659,12 @@ export async function executeComboPurchaseStartWithMethodBGuard(
 }
 
 /**
- * B-06 Outcome Settlement Seam (supports both SUCCEEDED purchase confirmation writing immutable
- * `booking_combo_purchased_handovers` and FAILED terminal outcome unlocking REVISE under FR-11).
+ * B-05 / B-06 Internal Outcome Settlement Boundary Seam.
+ *
+ * Strictly owns Core order/hold/voucher state transitions at settlement time (does NOT implement
+ * an external payment gateway engine; integrated payment callbacks remain owned by B-05/B-06).
+ * Enforces D01 clock-after-locks ordering, distinguishes POSITIVE reconciliation vs ZERO (`0đ`)
+ * strict final confirmation, and preserves FR-11/FR-15 voucher & hold expiration invariants.
  */
 export async function settlePurchaseOperationOutcome(
   pool: pg.Pool,
@@ -608,19 +677,18 @@ export async function settlePurchaseOperationOutcome(
   const client = await pool.connect();
   try {
     await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
-    const clockRes = await client.query<{ db_now: Date }>(`SELECT clock_timestamp() AS "db_now"`);
-    const nowDate = params.clockNow ? params.clockNow() : clockRes.rows[0]!.db_now;
-    const nowIso = nowDate.toISOString();
 
     const opRes = await client.query<{
       purchase_op_id: string;
       order_id: string;
       revision: number;
       generation: number;
+      payable_vnd: string;
       branch: 'POSITIVE' | 'ZERO';
       status: string;
     }>(
-      `SELECT "purchase_op_id", "order_id", "revision", "generation", "branch", "status"
+      `SELECT "purchase_op_id", "order_id", "revision", "generation",
+              "payable_vnd"::text AS "payable_vnd", "branch", "status"
        FROM "booking_order_purchase_operations"
        WHERE "purchase_op_id" = $1
        FOR UPDATE`,
@@ -636,31 +704,185 @@ export async function settlePurchaseOperationOutcome(
       return { settled: false, newPurchaseGeneration: op.generation };
     }
 
-    const orderRes = await client.query<{
+    const orderBaseRes = await client.query<{
       order_id: string;
       showtime_id: string;
       hold_id: string;
       cinema_id: string;
+      current_revision: number;
       purchase_generation: number;
+      order_status: string;
+      hold_status: string;
+      hold_expires_at: Date;
+      hold_seat_count: number;
     }>(
-      `SELECT o."order_id", o."showtime_id", o."hold_id", st."cinema_id", o."purchase_generation"
+      `SELECT o."order_id", o."showtime_id", o."hold_id", st."cinema_id",
+              o."current_revision", o."purchase_generation", o."order_status",
+              h."status" AS "hold_status", h."expires_at" AS "hold_expires_at",
+              h."seat_count" AS "hold_seat_count"
        FROM "booking_orders" o
        INNER JOIN "booking_showtimes" st ON st."showtime_id" = o."showtime_id"
+       INNER JOIN "booking_seat_holds" h ON h."hold_id" = o."hold_id"
        WHERE o."order_id" = $1
-       FOR UPDATE OF o`,
+       FOR UPDATE OF o, h`,
       [op.order_id]
     );
-    const order = orderRes.rows[0]!;
+    if (orderBaseRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return { settled: false, newPurchaseGeneration: null };
+    }
+    const orderBase = orderBaseRes.rows[0]!;
 
-    await client.query(
-      `UPDATE "booking_order_purchase_operations"
-       SET "status" = $2, "updated_at" = $3::timestamptz
-       WHERE "purchase_op_id" = $1`,
-      [op.purchase_op_id, params.result, nowIso]
+    const revQuoteRes = await client.query<{
+      rev_branch: 'POSITIVE' | 'ZERO';
+      rev_total_payable_vnd: string;
+      expected_voucher_id: string | null;
+    }>(
+      `SELECT rev."branch" AS "rev_branch",
+              rev."total_payable_vnd"::text AS "rev_total_payable_vnd",
+              q."voucher_id" AS "expected_voucher_id"
+       FROM "booking_order_revisions" rev
+       LEFT JOIN "booking_quotes" q ON q."quote_id" = rev."quote_id"
+       WHERE rev."order_id" = $1 AND rev."revision" = $2`,
+      [op.order_id, op.revision]
+    );
+    if (revQuoteRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return { settled: false, newPurchaseGeneration: orderBase.purchase_generation };
+    }
+    const order = {
+      ...orderBase,
+      rev_branch: revQuoteRes.rows[0]!.rev_branch,
+      rev_total_payable_vnd: revQuoteRes.rows[0]!.rev_total_payable_vnd,
+      expected_voucher_id: revQuoteRes.rows[0]!.expected_voucher_id,
+    };
+
+    const seatAllocRes = await client.query<{
+      seat_id: string;
+      allocation_type: string;
+    }>(
+      `SELECT "seat_id", "allocation_type"
+       FROM "booking_showtime_seat_allocations"
+       WHERE "hold_id" = $1
+       ORDER BY "seat_id" ASC
+       FOR UPDATE`,
+      [order.hold_id]
     );
 
+    const vResRows = (
+      await client.query<{
+        reservation_id: string;
+        voucher_id: string;
+        revision: number;
+        status: string;
+        expires_at: Date;
+        v_status: string;
+        valid_from_utc: Date;
+        valid_until_utc: Date;
+      }>(
+        `SELECT r."reservation_id", r."voucher_id", r."revision", r."status", r."expires_at",
+                v."status" AS "v_status", v."valid_from_utc", v."valid_until_utc"
+         FROM "booking_order_voucher_reservations" r
+         INNER JOIN "booking_vouchers" v ON v."voucher_id" = r."voucher_id"
+         WHERE r."order_id" = $1 AND r."status" IN ('RESERVED', 'HANDED_OFF')
+         ORDER BY r."reservation_id" ASC
+         FOR UPDATE OF r, v`,
+        [order.order_id]
+      )
+    ).rows;
+
+    // D01: Read DB clock strictly AFTER acquiring all row locks in order.
+    const rawDbClock = await reReadDbClockTimestamp(client);
+    const nowDate = params.clockNow ? params.clockNow() : rawDbClock;
+    const nowIso = nowDate.toISOString();
+
+    const expectedPayable = BigInt(order.rev_total_payable_vnd);
+    const opPayable = BigInt(op.payable_vnd);
+    const operationCoherent =
+      order.order_status === 'PURCHASE_IN_PROGRESS' &&
+      order.current_revision === op.revision &&
+      order.purchase_generation === op.generation &&
+      order.rev_branch === op.branch &&
+      opPayable === expectedPayable &&
+      (op.branch === 'ZERO' ? expectedPayable === 0n : expectedPayable > 0n);
+
+    if (!operationCoherent) {
+      await client.query(
+        `UPDATE "booking_order_purchase_operations"
+         SET "status" = 'FAILED', "updated_at" = $2::timestamptz
+         WHERE "purchase_op_id" = $1`,
+        [op.purchase_op_id, nowIso]
+      );
+      await client.query('COMMIT');
+      return { settled: false, newPurchaseGeneration: order.purchase_generation };
+    }
+
+    const holdSeatsIntact =
+      order.hold_status === 'ACTIVE' &&
+      seatAllocRes.rows.length === order.hold_seat_count &&
+      seatAllocRes.rows.every((s) => s.allocation_type === 'HOLD');
+    const holdIsActiveAndUnexpired =
+      holdSeatsIntact && order.hold_expires_at.getTime() > nowDate.getTime();
+
+    const expireVoucherReservations = async (): Promise<void> => {
+      for (const vr of vResRows) {
+        await client.query(
+          `UPDATE "booking_order_voucher_reservations"
+           SET "status" = 'EXPIRED', "updated_at" = $2::timestamptz
+           WHERE "reservation_id" = $1`,
+          [vr.reservation_id, nowIso]
+        );
+        await client.query(
+          `UPDATE "booking_vouchers"
+           SET "reserved_count" = GREATEST(0, "reserved_count" - 1)
+           WHERE "voucher_id" = $1`,
+          [vr.voucher_id]
+        );
+      }
+    };
+
+    const expireOrderHoldAndSeats = async (nextGen: number): Promise<void> => {
+      await client.query(
+        `UPDATE "booking_orders"
+         SET "order_status" = 'EXPIRED',
+             "purchase_generation" = $2,
+             "updated_at" = $3::timestamptz
+         WHERE "order_id" = $1`,
+        [order.order_id, nextGen, nowIso]
+      );
+      if (order.hold_status === 'ACTIVE') {
+        await client.query(
+          `UPDATE "booking_seat_holds"
+           SET "status" = 'EXPIRED'
+           WHERE "hold_id" = $1 AND "status" = 'ACTIVE'`,
+          [order.hold_id]
+        );
+      }
+      await client.query(
+        `DELETE FROM "booking_showtime_seat_allocations"
+         WHERE "hold_id" = $1 AND "allocation_type" = 'HOLD'`,
+        [order.hold_id]
+      );
+      await expireVoucherReservations();
+    };
+
     if (params.result === 'FAILED') {
+      await client.query(
+        `UPDATE "booking_order_purchase_operations"
+         SET "status" = 'FAILED', "updated_at" = $2::timestamptz
+         WHERE "purchase_op_id" = $1`,
+        [op.purchase_op_id, nowIso]
+      );
+
       const nextGen = order.purchase_generation + 1;
+      if (!holdIsActiveAndUnexpired) {
+        await expireOrderHoldAndSeats(nextGen);
+        await client.query('COMMIT');
+        return { settled: true, newPurchaseGeneration: nextGen };
+      }
+
+      // FR-11 / FR-15: Hold is still alive -> reopen order, restoring RESERVED ONLY for
+      // vouchers whose status is still ACTIVE and unexpired at DB write clock.
       await client.query(
         `UPDATE "booking_orders"
          SET "order_status" = 'OPEN',
@@ -669,16 +891,124 @@ export async function settlePurchaseOperationOutcome(
          WHERE "order_id" = $1`,
         [order.order_id, nextGen, nowIso]
       );
-      await client.query(
-        `UPDATE "booking_order_voucher_reservations"
-         SET "status" = 'RESERVED', "updated_at" = $2::timestamptz
-         WHERE "order_id" = $1 AND "status" = 'HANDED_OFF'`,
-        [order.order_id, nowIso]
-      );
+
+      for (const vr of vResRows) {
+        const voucherStillValid =
+          vr.v_status === 'ACTIVE' &&
+          vr.revision === op.revision &&
+          vr.expires_at.getTime() > nowDate.getTime() &&
+          nowDate.getTime() >= vr.valid_from_utc.getTime() &&
+          nowDate.getTime() <= vr.valid_until_utc.getTime();
+        if (voucherStillValid) {
+          if (vr.status === 'HANDED_OFF') {
+            await client.query(
+              `UPDATE "booking_order_voucher_reservations"
+               SET "status" = 'RESERVED', "updated_at" = $2::timestamptz
+               WHERE "reservation_id" = $1`,
+              [vr.reservation_id, nowIso]
+            );
+          }
+        } else {
+          await client.query(
+            `UPDATE "booking_order_voucher_reservations"
+             SET "status" = 'EXPIRED', "updated_at" = $2::timestamptz
+             WHERE "reservation_id" = $1`,
+            [vr.reservation_id, nowIso]
+          );
+          await client.query(
+            `UPDATE "booking_vouchers"
+             SET "reserved_count" = GREATEST(0, "reserved_count" - 1)
+             WHERE "voucher_id" = $1`,
+            [vr.voucher_id]
+          );
+        }
+      }
+
       await client.query('COMMIT');
       return { settled: true, newPurchaseGeneration: nextGen };
     }
 
+    // params.result === 'SUCCEEDED'
+    if (op.branch === 'ZERO') {
+      if (!holdIsActiveAndUnexpired) {
+        const nextGen = order.purchase_generation + 1;
+        await client.query(
+          `UPDATE "booking_order_purchase_operations"
+           SET "status" = 'FAILED', "updated_at" = $2::timestamptz
+           WHERE "purchase_op_id" = $1`,
+          [op.purchase_op_id, nowIso]
+        );
+        await expireOrderHoldAndSeats(nextGen);
+        await client.query('COMMIT');
+        return { settled: false, newPurchaseGeneration: nextGen };
+      }
+
+      const zeroVoucherValid =
+        order.expected_voucher_id === null
+          ? vResRows.length === 0
+          : vResRows.length === 1 &&
+            (() => {
+              const vr = vResRows[0]!;
+              return (
+                vr.voucher_id === order.expected_voucher_id &&
+                vr.status === 'RESERVED' &&
+                vr.revision === op.revision &&
+                vr.expires_at.getTime() > nowDate.getTime() &&
+                vr.v_status === 'ACTIVE' &&
+                nowDate.getTime() >= vr.valid_from_utc.getTime() &&
+                nowDate.getTime() <= vr.valid_until_utc.getTime()
+              );
+            })();
+
+      if (!zeroVoucherValid) {
+        const nextGen = order.purchase_generation + 1;
+        await client.query(
+          `UPDATE "booking_order_purchase_operations"
+           SET "status" = 'FAILED', "updated_at" = $2::timestamptz
+           WHERE "purchase_op_id" = $1`,
+          [op.purchase_op_id, nowIso]
+        );
+        await expireVoucherReservations();
+        await client.query(
+          `UPDATE "booking_orders"
+           SET "order_status" = 'OPEN',
+               "purchase_generation" = $2,
+               "updated_at" = $3::timestamptz
+           WHERE "order_id" = $1`,
+          [order.order_id, nextGen, nowIso]
+        );
+        await client.query('COMMIT');
+        return { settled: false, newPurchaseGeneration: nextGen };
+      }
+    } else {
+      // POSITIVE branch reconciliation: seats & hold must remain held for this order, and any
+      // revision voucher must still carry its HANDED_OFF entitlement from payment start.
+      const positiveVoucherValid =
+        order.expected_voucher_id === null
+          ? vResRows.length === 0
+          : vResRows.length === 1 &&
+            vResRows[0]!.voucher_id === order.expected_voucher_id &&
+            vResRows[0]!.status === 'HANDED_OFF' &&
+            vResRows[0]!.revision === op.revision;
+
+      if (!holdSeatsIntact || !positiveVoucherValid) {
+        await client.query(
+          `UPDATE "booking_order_purchase_operations"
+           SET "status" = 'FAILED', "updated_at" = $2::timestamptz
+           WHERE "purchase_op_id" = $1`,
+          [op.purchase_op_id, nowIso]
+        );
+        await client.query('COMMIT');
+        return { settled: false, newPurchaseGeneration: order.purchase_generation };
+      }
+    }
+
+    await client.query(
+      `UPDATE "booking_order_purchase_operations"
+       SET "status" = 'SUCCEEDED', "updated_at" = $2::timestamptz
+       WHERE "purchase_op_id" = $1`,
+      [op.purchase_op_id, nowIso]
+    );
     await client.query(
       `UPDATE "booking_orders"
        SET "order_status" = 'CONFIRMED', "confirmed_at" = $2::timestamptz, "updated_at" = $2::timestamptz
@@ -695,12 +1025,14 @@ export async function settlePurchaseOperationOutcome(
        WHERE "hold_id" = $1`,
       [order.hold_id, `ticket-${order.order_id}`, nowIso]
     );
+
+    const expectedResStatus = op.branch === 'POSITIVE' ? 'HANDED_OFF' : 'RESERVED';
     const vResUpdate = await client.query<{ voucher_id: string }>(
       `UPDATE "booking_order_voucher_reservations"
        SET "status" = 'CONSUMED', "updated_at" = $2::timestamptz
-       WHERE "order_id" = $1 AND "status" = 'HANDED_OFF'
+       WHERE "order_id" = $1 AND "status" = $3
        RETURNING "voucher_id"`,
-      [order.order_id, nowIso]
+      [order.order_id, nowIso, expectedResStatus]
     );
     if (vResUpdate.rows.length > 0) {
       await client.query(

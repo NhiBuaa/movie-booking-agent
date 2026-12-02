@@ -45,6 +45,12 @@ export function ComboOrderPanel({
   }, [state.errorBanner]);
 
   const quantityById = new Map(state.selections.map((s) => [s.comboId, s.quantity]));
+  const availableOfferIds = new Set(state.offers.map((o) => o.comboId));
+  const unresolvedSelections = state.selections.filter(
+    (s) => state.comboAvailability !== 'AVAILABLE' || !availableOfferIds.has(s.comboId)
+  );
+  const isRecoveryLocked =
+    state.isSubmittingCommand || state.recoveryMode === 'AMBIGUOUS_LOOKUP_REQUIRED';
   const firstOfferWindow = state.offers[0]?.pickupWindow ?? state.quote?.pickupWindow ?? null;
   const canConfirm = canConfirmComboAction(state);
   const holdSecondsLeft = state.pendingOrder
@@ -68,7 +74,7 @@ export function ComboOrderPanel({
           type="button"
           className={styles.secondaryBtn}
           onClick={onProceedTicketOnly}
-          disabled={state.recoveryMode === 'AMBIGUOUS_LOOKUP_REQUIRED'}
+          disabled={isRecoveryLocked}
         >
           Bỏ qua, tiếp tục chỉ với vé
         </button>
@@ -112,20 +118,28 @@ export function ComboOrderPanel({
           )}
 
           <div className={styles.actionRow}>
-            {state.recoveryMode === 'AMBIGUOUS_LOOKUP_REQUIRED' &&
-            onLookupAmbiguousOperation ? (
-              <button
-                type="button"
-                className={styles.primaryBtn}
-                onClick={onLookupAmbiguousOperation}
-              >
-                Tra cứu kết quả từ Core
-              </button>
+            {state.recoveryMode === 'AMBIGUOUS_LOOKUP_REQUIRED' ? (
+              onLookupAmbiguousOperation ? (
+                <button
+                  type="button"
+                  className={styles.primaryBtn}
+                  disabled={state.isSubmittingCommand}
+                  onClick={onLookupAmbiguousOperation}
+                >
+                  Tra cứu kết quả từ Core
+                </button>
+              ) : (
+                <p className={styles.statusNotice}>
+                  Đang khóa chỉnh sửa cho thao tác {state.pendingOperation?.operationId ?? ''} để chờ
+                  tra cứu kết quả từ Cinema Core.
+                </p>
+              )
             ) : (
               <>
                 <button
                   type="button"
                   className={styles.primaryBtn}
+                  disabled={state.isSubmittingCommand}
                   onClick={onRefreshSnapshot}
                 >
                   Cập nhật danh sách & báo giá lại
@@ -133,6 +147,7 @@ export function ComboOrderPanel({
                 <button
                   type="button"
                   className={styles.secondaryBtn}
+                  disabled={state.isSubmittingCommand}
                   onClick={onDropAllCombos}
                 >
                   Bỏ combo, chỉ giữ vé
@@ -140,6 +155,37 @@ export function ComboOrderPanel({
               </>
             )}
           </div>
+        </div>
+      )}
+
+      {unresolvedSelections.length > 0 && (
+        <div className={styles.alertBox} aria-label="Combo đã chọn cần xem lại">
+          <p className={styles.alertHeading}>Combo đã chọn hiện chưa khả dụng ({unresolvedSelections.length})</p>
+          <ul className={styles.reasonList}>
+            {unresolvedSelections.map((sel) => {
+              const detail = state.unresolvedSelectionReasons[sel.comboId];
+              const reasonText = detail
+                ? detail.reasonCodes.map(translateComboReasonCode).join(' ')
+                : 'Combo không còn khả dụng theo dữ liệu mới nhất.';
+              return (
+                <li key={sel.comboId}>
+                  <span>
+                    <strong>{detail?.currentName ?? sel.comboId}</strong> × {sel.quantity}:{' '}
+                    {reasonText}
+                  </span>{' '}
+                  <button
+                    type="button"
+                    className={styles.secondaryBtn}
+                    disabled={isRecoveryLocked}
+                    aria-label={`Bỏ ${detail?.currentName ?? sel.comboId}`}
+                    onClick={() => onQuantityChange(sel.comboId, 0)}
+                  >
+                    Bỏ combo này
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
         </div>
       )}
 
@@ -153,6 +199,7 @@ export function ComboOrderPanel({
             <button
               type="button"
               className={styles.secondaryBtn}
+              disabled={isRecoveryLocked}
               onClick={onRefreshSnapshot}
             >
               Thử đọc lại từ Core
@@ -160,6 +207,7 @@ export function ComboOrderPanel({
             <button
               type="button"
               className={styles.primaryBtn}
+              disabled={isRecoveryLocked}
               onClick={onProceedTicketOnly}
             >
               Tiếp tục chỉ với vé
@@ -205,9 +253,7 @@ export function ComboOrderPanel({
                         type="button"
                         className={styles.stepBtn}
                         aria-label={`Giảm số lượng ${offer.name}`}
-                        disabled={
-                          qty <= 0 || state.recoveryMode === 'AMBIGUOUS_LOOKUP_REQUIRED'
-                        }
+                        disabled={qty <= 0 || isRecoveryLocked}
                         onClick={() => onQuantityChange(offer.comboId, qty - 1)}
                       >
                         -
@@ -216,7 +262,7 @@ export function ComboOrderPanel({
                         type="button"
                         className={styles.stepBtn}
                         aria-label={`Tăng số lượng ${offer.name}`}
-                        disabled={state.recoveryMode === 'AMBIGUOUS_LOOKUP_REQUIRED'}
+                        disabled={isRecoveryLocked}
                         onClick={() => onQuantityChange(offer.comboId, qty + 1)}
                       >
                         +

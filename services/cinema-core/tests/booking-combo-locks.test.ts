@@ -4,10 +4,12 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import type pg from 'pg';
 import {
   canonicalAnchorSetsMatch,
   canonicalizeAndOrderSourceAnchors,
   encodeSourceAnchorKey,
+  runSourceLockTransaction,
   sourceAnchor,
   SourceLockProtocolError,
 } from '../src/combos/combo-source-locks.ts';
@@ -70,5 +72,38 @@ describe('T007 — Canonical Source Lock Protocol Unit Invariants', () => {
     expect(() =>
       encodeSourceAnchorKey('COMBO_CATALOG', [' combo-leading-space'])
     ).toThrow(SourceLockProtocolError);
+  });
+
+  it('R07 cumulative lock budget aborts RETRY_REEVALUATE loop once overallStartedAtMs exceeds usable budget', async () => {
+    const fakeClient = {
+      query: async () => ({ rows: [{ db_now: new Date('2026-12-03T08:00:00Z') }] }),
+      release: () => undefined,
+    } as unknown as pg.PoolClient;
+    const fakePool = {
+      connect: async () => fakeClient,
+    } as unknown as pg.Pool;
+
+    let attempts = 0;
+    await expect(
+      runSourceLockTransaction(fakePool, {
+        budget: {
+          totalBudgetMs: 75,
+          commitReserveMs: 25,
+          lockTimeoutMs: 50,
+          statementTimeoutMs: 50,
+          idleInTxTimeoutMs: 50,
+          maxReevalAttempts: 5,
+        },
+        buildExpectedRequests: async () => [],
+        executeInTx: async () => {
+          attempts += 1;
+          await new Promise((r) => setTimeout(r, 30));
+          return { kind: 'RETRY_REEVALUATE', reason: 'forced_retry_for_budget_check' };
+        },
+      })
+    ).rejects.toMatchObject({ code: 'ANCHOR_SET_MISMATCH' });
+    // Usable budget is 50ms and each attempt sleeps ~30ms -> stopped cleanly before attempt 5!
+    expect(attempts).toBeGreaterThanOrEqual(1);
+    expect(attempts).toBeLessThan(5);
   });
 });

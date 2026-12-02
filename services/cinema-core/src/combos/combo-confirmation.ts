@@ -116,6 +116,15 @@ export interface OperationOutcomeLookupResult {
 export interface ComboConfirmExecutionHooks {
   readonly calculator?: OrderAllocationCalculator;
   readonly autoCampaign?: AutoDiscountCampaignRule | null;
+  readonly eligibilityResolver?: (ctx: {
+    readonly quoteId: string;
+    readonly showtimeId: string;
+    readonly ticketLines: readonly { lineId: string; seatIds: readonly string[] }[];
+    readonly comboLines: readonly { lineId: string; comboId: string }[];
+  }) => Promise<{
+    readonly ticketLineEligibility?: Readonly<Record<string, boolean>>;
+    readonly comboLineEligibility?: Readonly<Record<string, boolean>>;
+  }>;
   readonly budget?: SourceLockBudget;
   readonly lockHooks?: SourceLockHookEvents;
   readonly afterPostWaitClockRead?: (ctx: {
@@ -158,9 +167,16 @@ interface StoredQuoteRow {
       autoDiscountCampaignId: string | null;
       voucherDiscountVnd: string;
       payableAmountVnd: string;
+      eligibleForVoucher?: boolean;
     }>;
     readonly comboLines: ComboQuoteLineAllocation[];
+    readonly comboLineEligibility?: Readonly<Record<string, boolean>>;
     readonly autoCampaignId: string | null;
+    readonly autoCampaign?: {
+      readonly campaignId: string;
+      readonly targetKind: 'ALL' | 'TICKET' | 'COMBO';
+      readonly amountVnd: string;
+    } | null;
   };
   readonly total_base_vnd: string;
   readonly total_auto_discount_vnd: string;
@@ -477,18 +493,390 @@ async function recordFailedOperationOutcome(
   );
 }
 
-/** Verifies quote combo lines strictly against locked live M-08, M-09, Shift, and allocation rules. */
+interface PreTxQuoteVerificationState {
+  readonly quoteFound: boolean;
+  readonly quoteId: string;
+  readonly showtimePricingVersion: string | null;
+  readonly seatPricesBySeatId: Readonly<Record<string, string>>;
+  readonly ticketPricingComplete: boolean;
+  readonly voucherSpec: VoucherDiscountSpec | null;
+  readonly pickupWindow: ComboServiceShift | null;
+  readonly comboLiveSnapshots: Readonly<
+    Record<
+      string,
+      {
+        readonly isChainActive: boolean;
+        readonly isCinemaAvailable: boolean;
+        readonly name: string;
+        readonly unitPriceVnd: string;
+        readonly fulfillmentMethod: string;
+        readonly components: readonly { name: string; quantity: number; unit: string }[];
+      }
+    >
+  >;
+  readonly expectedAllocation: {
+    readonly totalBaseVnd: string;
+    readonly totalAutoDiscountVnd: string;
+    readonly totalVoucherDiscountVnd: string;
+    readonly totalPayableVnd: string;
+    readonly ticketLines: readonly {
+      readonly lineId: string;
+      readonly baseAmountVnd: string;
+      readonly autoDiscountVnd: string;
+      readonly voucherDiscountVnd: string;
+      readonly payableAmountVnd: string;
+    }[];
+    readonly comboLines: readonly {
+      readonly lineId: string;
+      readonly comboId: string;
+      readonly name: string;
+      readonly unitPriceVnd: string;
+      readonly baseAmountVnd: string;
+      readonly autoDiscountVnd: string;
+      readonly autoDiscountCampaignId: string | null;
+      readonly voucherDiscountVnd: string;
+      readonly payableAmountVnd: string;
+      readonly discountBreakdown: readonly {
+        readonly sourceKind: 'AUTO_CAMPAIGN' | 'VOUCHER';
+        readonly sourceId: string;
+        readonly amountVnd: string;
+      }[];
+    }[];
+  } | null;
+}
+
+async function readLiveSeatPricesMap(
+  client: pg.PoolClient,
+  showtimeId: string,
+  seatIds: readonly string[]
+): Promise<{
+  readonly pricesBySeatId: Readonly<Record<string, string>>;
+  readonly complete: boolean;
+}> {
+  if (seatIds.length === 0) {
+    return { pricesBySeatId: {}, complete: true };
+  }
+  const res = await client.query<{ seat_id: string; price_vnd: string }>(
+    `SELECT ls."seat_id", tpr."price_vnd"::text AS "price_vnd"
+     FROM "booking_showtimes" st
+     INNER JOIN "booking_layout_seats" ls
+       ON ls."layout_id" = st."layout_id"
+      AND ls."seat_id" = ANY($2::text[])
+     INNER JOIN "booking_ticket_pricing_rules" tpr
+       ON tpr."showtime_id" = st."showtime_id"
+      AND tpr."pricing_version" = st."pricing_version"
+      AND tpr."seat_type" = ls."seat_type"
+     WHERE st."showtime_id" = $1
+     ORDER BY ls."seat_id" ASC`,
+    [showtimeId, [...seatIds]]
+  );
+  const prices: Record<string, string> = {};
+  for (const row of res.rows) {
+    prices[row.seat_id] = row.price_vnd;
+  }
+  const complete = seatIds.every((sid) => prices[sid] !== undefined);
+  return { pricesBySeatId: prices, complete };
+}
+
+function sameVoucherSpec(a: VoucherDiscountSpec | null, b: VoucherDiscountSpec | null): boolean {
+  if (a === null && b === null) {
+    return true;
+  }
+  if (!a || !b) {
+    return false;
+  }
+  return (
+    a.voucherId === b.voucherId &&
+    a.code === b.code &&
+    a.targetScope === b.targetScope &&
+    a.discountKind === b.discountKind &&
+    a.discountValue === b.discountValue &&
+    a.maxDiscountVnd === b.maxDiscountVnd
+  );
+}
+
+function sameDiscountBreakdown(
+  a: readonly { sourceKind: 'AUTO_CAMPAIGN' | 'VOUCHER'; sourceId: string; amountVnd: string }[],
+  b: readonly { sourceKind: 'AUTO_CAMPAIGN' | 'VOUCHER'; sourceId: string; amountVnd: string }[]
+): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i]!;
+    const y = b[i]!;
+    if (x.sourceKind !== y.sourceKind || x.sourceId !== y.sourceId || x.amountVnd !== y.amountVnd) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Computes authoritative order allocation STRICTLY OUTSIDE write-lock transactions (D04/B01-R11).
+ * Resolves ticket pricing, live combo offers/shifts, voucher terms, and line-level voucher
+ * eligibility in a consistent read-only snapshot, then runs `OrderAllocationCalculator` before locking.
+ */
+async function preparePreTxQuoteVerificationState(
+  pool: pg.Pool,
+  quoteId: string,
+  hooks: ComboConfirmExecutionHooks
+): Promise<PreTxQuoteVerificationState> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const qRes = await client.query<StoredQuoteRow>(
+      `SELECT * FROM "booking_quotes" WHERE "quote_id" = $1`,
+      [quoteId]
+    );
+    if (qRes.rows.length === 0) {
+      await client.query('COMMIT');
+      return {
+        quoteFound: false,
+        quoteId,
+        showtimePricingVersion: null,
+        seatPricesBySeatId: {},
+        ticketPricingComplete: false,
+        voucherSpec: null,
+        pickupWindow: null,
+        comboLiveSnapshots: {},
+        expectedAllocation: null,
+      };
+    }
+
+    const quote = qRes.rows[0]!;
+    const showtime = await readShowtimeAndShiftContext(client, quote.showtime_id);
+    const { pricesBySeatId, complete: ticketPricingComplete } = await readLiveSeatPricesMap(
+      client,
+      quote.showtime_id,
+      quote.seat_ids_json
+    );
+
+    let voucherSpec: VoucherDiscountSpec | null = null;
+    if (quote.voucher_id) {
+      const vRes = await client.query<{
+        voucher_id: string;
+        code: string;
+        target_scope: 'ALL' | 'TICKET' | 'COMBO_ELIGIBLE';
+        discount_kind: 'FIXED' | 'PERCENT';
+        discount_value: string;
+        max_discount_vnd: string | null;
+      }>(
+        `SELECT "voucher_id", "code", "target_scope", "discount_kind",
+                "discount_value"::text AS "discount_value", "max_discount_vnd"::text AS "max_discount_vnd"
+         FROM "booking_vouchers" WHERE "voucher_id" = $1`,
+        [quote.voucher_id]
+      );
+      if (vRes.rows.length > 0) {
+        const v = vRes.rows[0]!;
+        voucherSpec = {
+          voucherId: v.voucher_id,
+          code: v.code,
+          targetScope: v.target_scope,
+          discountKind: v.discount_kind,
+          discountValue: BigInt(v.discount_value),
+          maxDiscountVnd: v.max_discount_vnd ? BigInt(v.max_discount_vnd) : null,
+        };
+      }
+    }
+
+    const comboLines = quote.lines_json.comboLines ?? [];
+    const liveMap =
+      showtime && comboLines.length > 0
+        ? await readComboSourceRecordsByIds(
+            client,
+            showtime.cinemaId,
+            comboLines.map((c) => c.comboId)
+          )
+        : new Map();
+
+    await client.query('COMMIT');
+
+    const resolvedEligibility = hooks.eligibilityResolver
+      ? await hooks.eligibilityResolver({
+          quoteId: quote.quote_id,
+          showtimeId: quote.showtime_id,
+          ticketLines: quote.lines_json.ticketLines.map((t) => ({
+            lineId: t.lineId,
+            seatIds: t.seatIds,
+          })),
+          comboLines: comboLines.map((c) => ({
+            lineId: c.lineId,
+            comboId: c.comboId,
+          })),
+        })
+      : null;
+
+    const comboLiveSnapshots: Record<
+      string,
+      {
+        readonly isChainActive: boolean;
+        readonly isCinemaAvailable: boolean;
+        readonly name: string;
+        readonly unitPriceVnd: string;
+        readonly fulfillmentMethod: string;
+        readonly components: readonly { name: string; quantity: number; unit: string }[];
+      }
+    > = {};
+
+    const comboInputs: AllocatableComboLineInput[] = [];
+    let allCombosComputable = true;
+
+    for (const qCombo of comboLines) {
+      const live = liveMap.get(qCombo.comboId);
+      if (live) {
+        comboLiveSnapshots[qCombo.comboId] = {
+          isChainActive: live.isChainActive,
+          isCinemaAvailable: live.cinemaRowExists && live.isCinemaAvailable,
+          name: live.name,
+          unitPriceVnd: live.unitPriceVnd.toString(),
+          fulfillmentMethod: live.fulfillmentMethod,
+          components: live.components,
+        };
+      }
+
+      if (
+        !live ||
+        !live.isChainActive ||
+        !live.cinemaRowExists ||
+        !live.isCinemaAvailable ||
+        !live.cinemaComboSourceRevision ||
+        !showtime?.pickupWindow ||
+        !showtime.shiftRevision ||
+        !showtime.showtimeShiftRevision
+      ) {
+        allCombosComputable = false;
+        continue;
+      }
+
+      const persistedComboElig = quote.lines_json.comboLineEligibility?.[qCombo.lineId] ?? true;
+      const effectiveComboElig =
+        resolvedEligibility?.comboLineEligibility?.[qCombo.lineId] ?? persistedComboElig;
+
+      comboInputs.push({
+        lineId: qCombo.lineId,
+        comboId: qCombo.comboId,
+        comboVersion: buildComboOfferVersionToken(
+          live.comboSourceRevision,
+          live.cinemaComboSourceRevision,
+          showtime.shiftRevision,
+          showtime.showtimeShiftRevision
+        ),
+        name: live.name,
+        components: live.components,
+        quantity: qCombo.quantity,
+        unitPriceVnd: live.unitPriceVnd,
+        pickupWindow: showtime.pickupWindow,
+        fulfillmentMethod: live.fulfillmentMethod,
+        baseAmountVnd: live.unitPriceVnd * BigInt(qCombo.quantity),
+        eligibleForVoucher: effectiveComboElig,
+      });
+    }
+
+    const ticketInputs: AllocatableTicketLineInput[] = quote.lines_json.ticketLines.map((t) => {
+      const persistedTicketElig = t.eligibleForVoucher ?? true;
+      const effectiveTicketElig =
+        resolvedEligibility?.ticketLineEligibility?.[t.lineId] ?? persistedTicketElig;
+      let liveBase = 0n;
+      let hasAllSeats = true;
+      for (const sid of t.seatIds) {
+        const p = pricesBySeatId[sid];
+        if (p === undefined) {
+          hasAllSeats = false;
+          break;
+        }
+        liveBase += BigInt(p);
+      }
+      return {
+        lineId: t.lineId,
+        seatIds: t.seatIds,
+        label: t.label,
+        baseAmountVnd: hasAllSeats ? liveBase : BigInt(t.baseAmountVnd),
+        eligibleForVoucher: effectiveTicketElig,
+      };
+    });
+
+    const effectiveAutoCampaign: AutoDiscountCampaignRule | null =
+      hooks.autoCampaign !== undefined
+        ? hooks.autoCampaign
+        : quote.lines_json.autoCampaign
+          ? {
+              campaignId: quote.lines_json.autoCampaign.campaignId,
+              targetKind: quote.lines_json.autoCampaign.targetKind,
+              amountVnd: BigInt(quote.lines_json.autoCampaign.amountVnd),
+            }
+          : null;
+
+    let expectedAllocation: PreTxQuoteVerificationState['expectedAllocation'] = null;
+    if (allCombosComputable && (!quote.voucher_id || voucherSpec !== null)) {
+      const calculator = hooks.calculator ?? deterministicOrderAllocationCalculator;
+      const allocated = calculator.allocate({
+        ticketLines: ticketInputs,
+        comboLines: comboInputs,
+        autoCampaign: effectiveAutoCampaign,
+        voucher: voucherSpec,
+      });
+
+      expectedAllocation = {
+        totalBaseVnd: allocated.totalBaseVnd.toString(),
+        totalAutoDiscountVnd: allocated.totalAutoDiscountVnd.toString(),
+        totalVoucherDiscountVnd: allocated.totalVoucherDiscountVnd.toString(),
+        totalPayableVnd: allocated.totalPayableVnd.toString(),
+        ticketLines: allocated.ticketLines.map((t) => ({
+          lineId: t.lineId,
+          baseAmountVnd: t.baseAmountVnd.toString(),
+          autoDiscountVnd: t.autoDiscountVnd.toString(),
+          voucherDiscountVnd: t.voucherDiscountVnd.toString(),
+          payableAmountVnd: t.payableAmountVnd.toString(),
+        })),
+        comboLines: allocated.comboLines.map((c) => ({
+          lineId: c.lineId,
+          comboId: c.comboId,
+          name: c.name,
+          unitPriceVnd: c.unitPriceVnd.toString(),
+          baseAmountVnd: c.baseAmountVnd.toString(),
+          autoDiscountVnd: c.autoDiscountVnd.toString(),
+          autoDiscountCampaignId: c.autoDiscountCampaignId,
+          voucherDiscountVnd: c.voucherDiscountVnd.toString(),
+          payableAmountVnd: c.payableAmountVnd.toString(),
+          discountBreakdown: [...c.discountBreakdown],
+        })),
+      };
+    }
+
+    return {
+      quoteFound: true,
+      quoteId: quote.quote_id,
+      showtimePricingVersion: showtime?.pricingVersion ?? null,
+      seatPricesBySeatId: pricesBySeatId,
+      ticketPricingComplete,
+      voucherSpec,
+      pickupWindow: showtime?.pickupWindow ?? null,
+      comboLiveSnapshots,
+      expectedAllocation,
+    };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Pure O(n) locked verification against live M-08, M-09, Shift, ticket pricing rules, voucher
+ * terms, and pre-transaction outside-lock allocation results (executes 0 allocation math inside lock).
+ */
 async function evaluateLockedQuoteComboContent(
   client: pg.PoolClient,
   quote: StoredQuoteRow,
   showtime: NonNullable<Awaited<ReturnType<typeof readShowtimeAndShiftContext>>>,
-  calculator: OrderAllocationCalculator,
-  autoCampaign: AutoDiscountCampaignRule | null,
+  preTxState: PreTxQuoteVerificationState | null,
   callerCanReadOffer: boolean,
   voucherSpec: VoucherDiscountSpec | null
 ): Promise<
   | {
-      readonly ok: true;
+      readonly kind: 'OK';
       readonly sourceVersions: ReadonlyMap<
         string,
         {
@@ -500,37 +888,25 @@ async function evaluateLockedQuoteComboContent(
       >;
     }
   | {
-      readonly ok: false;
+      readonly kind: 'RETRY_REEVALUATE';
+      readonly reason: string;
+    }
+  | {
+      readonly kind: 'REJECT';
       readonly code: 'QUOTE_STALE' | 'BOOKING_TEMPORARILY_UNAVAILABLE';
       readonly httpStatus: 409 | 503;
       readonly message: string;
       readonly lineChanges: readonly ComboLineChangeDetail[];
     }
 > {
-  const comboLines = quote.lines_json.comboLines ?? [];
-  if (comboLines.length === 0) {
-    return { ok: true, sourceVersions: new Map() };
-  }
-
-  let liveMap: Awaited<ReturnType<typeof readComboSourceRecordsByIds>>;
-  try {
-    liveMap = await readComboSourceRecordsByIds(
-      client,
-      showtime.cinemaId,
-      comboLines.map((l) => l.comboId)
-    );
-  } catch (err) {
+  if (!preTxState || !preTxState.quoteFound || preTxState.quoteId !== quote.quote_id) {
     return {
-      ok: false,
-      code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
-      httpStatus: 503,
-      message: (err as Error).message,
-      lineChanges: [],
+      kind: 'RETRY_REEVALUATE',
+      reason: 'Missing outside-lock precomputation snapshot before source commit.',
     };
   }
 
-  const lineChanges: ComboLineChangeDetail[] = [];
-  const liveAllocComboInputs: AllocatableComboLineInput[] = [];
+  const comboLines = quote.lines_json.comboLines ?? [];
   const sourceVersions = new Map<
     string,
     {
@@ -541,121 +917,199 @@ async function evaluateLockedQuoteComboContent(
     }
   >();
 
-  for (const quotedLine of comboLines) {
-    const live = liveMap.get(quotedLine.comboId);
-    const reasons: ComboLineChangeReasonCode[] = [];
-
-    if (!live) {
-      reasons.push('CATALOG_INACTIVE');
-    } else {
-      if (!live.isChainActive) {
-        reasons.push('CATALOG_INACTIVE');
-      }
-      if (!live.cinemaRowExists || !live.isCinemaAvailable || !live.cinemaComboSourceRevision) {
-        reasons.push('CINEMA_UNAVAILABLE');
-      }
-      if (
-        live.name !== quotedLine.name ||
-        !deepEqualComponents(live.components, quotedLine.components) ||
-        live.fulfillmentMethod !== quotedLine.fulfillmentMethod
-      ) {
-        reasons.push('COMPONENTS_CHANGED');
-      }
-      if (live.unitPriceVnd.toString() !== quotedLine.unitPriceVnd) {
-        reasons.push('PRICE_CHANGED');
-      }
-    }
-
-    if (!showtime.pickupWindow || !showtime.shiftRevision || !showtime.showtimeShiftRevision) {
-      reasons.push('PICKUP_WINDOW_UNAVAILABLE');
-    } else if (!bookingComboLineEqualShift(showtime.pickupWindow, quotedLine.pickupWindow)) {
-      reasons.push('PICKUP_WINDOW_CHANGED');
-    }
-
-    if (
-      reasons.length > 0 ||
-      !live ||
-      !showtime.pickupWindow ||
-      !live.cinemaComboSourceRevision ||
-      !showtime.shiftRevision ||
-      !showtime.showtimeShiftRevision
-    ) {
-      lineChanges.push(
-        sanitizeComboLineChangeDetail(
-          {
-            comboId: quotedLine.comboId,
-            reasonCodes: reasons.length > 0 ? reasons : ['COMBO_UNVERIFIED'],
-            currentName: live?.name ?? null,
-            currentUnitPriceVnd:
-              live && live.isChainActive && live.isCinemaAvailable
-                ? live.unitPriceVnd.toString()
-                : null,
-            currentPickupWindow: showtime.pickupWindow,
-          },
-          {
-            callerCanReadOffer,
-            coreVerifiedCurrentSource: true,
-          }
-        )
+  let liveMap = new Map<string, Awaited<ReturnType<typeof readComboSourceRecordsByIds>> extends Map<string, infer V> ? V : never>();
+  if (comboLines.length > 0) {
+    try {
+      liveMap = await readComboSourceRecordsByIds(
+        client,
+        showtime.cinemaId,
+        comboLines.map((l) => l.comboId)
       );
-      continue;
+    } catch (err) {
+      return {
+        kind: 'REJECT',
+        code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
+        httpStatus: 503,
+        message: (err as Error).message,
+        lineChanges: [],
+      };
     }
 
-    sourceVersions.set(quotedLine.comboId, {
-      comboRev: live.comboSourceRevision,
-      cinemaComboRev: live.cinemaComboSourceRevision,
-      shiftRev: showtime.shiftRevision,
-      showtimeShiftRev: showtime.showtimeShiftRevision,
-    });
+    const lineChanges: ComboLineChangeDetail[] = [];
 
-    const liveBase = live.unitPriceVnd * BigInt(quotedLine.quantity);
-    liveAllocComboInputs.push({
-      lineId: quotedLine.lineId,
-      comboId: quotedLine.comboId,
-      comboVersion: buildComboOfferVersionToken(
-        live.comboSourceRevision,
-        live.cinemaComboSourceRevision,
-        showtime.shiftRevision,
-        showtime.showtimeShiftRevision
-      ),
-      name: live.name,
-      components: live.components,
-      quantity: quotedLine.quantity,
-      unitPriceVnd: live.unitPriceVnd,
-      pickupWindow: showtime.pickupWindow,
-      fulfillmentMethod: live.fulfillmentMethod,
-      baseAmountVnd: liveBase,
-      eligibleForVoucher: true,
-    });
+    for (const quotedLine of comboLines) {
+      const live = liveMap.get(quotedLine.comboId);
+      const reasons: ComboLineChangeReasonCode[] = [];
+
+      if (!live) {
+        reasons.push('CATALOG_INACTIVE');
+      } else {
+        if (!live.isChainActive) {
+          reasons.push('CATALOG_INACTIVE');
+        }
+        if (!live.cinemaRowExists || !live.isCinemaAvailable || !live.cinemaComboSourceRevision) {
+          reasons.push('CINEMA_UNAVAILABLE');
+        }
+        if (
+          live.name !== quotedLine.name ||
+          !deepEqualComponents(live.components, quotedLine.components) ||
+          live.fulfillmentMethod !== quotedLine.fulfillmentMethod
+        ) {
+          reasons.push('COMPONENTS_CHANGED');
+        }
+        if (live.unitPriceVnd.toString() !== quotedLine.unitPriceVnd) {
+          reasons.push('PRICE_CHANGED');
+        }
+      }
+
+      if (!showtime.pickupWindow || !showtime.shiftRevision || !showtime.showtimeShiftRevision) {
+        reasons.push('PICKUP_WINDOW_UNAVAILABLE');
+      } else if (!bookingComboLineEqualShift(showtime.pickupWindow, quotedLine.pickupWindow)) {
+        reasons.push('PICKUP_WINDOW_CHANGED');
+      }
+
+      if (
+        reasons.length > 0 ||
+        !live ||
+        !showtime.pickupWindow ||
+        !live.cinemaComboSourceRevision ||
+        !showtime.shiftRevision ||
+        !showtime.showtimeShiftRevision
+      ) {
+        lineChanges.push(
+          sanitizeComboLineChangeDetail(
+            {
+              comboId: quotedLine.comboId,
+              reasonCodes: reasons.length > 0 ? reasons : ['COMBO_UNVERIFIED'],
+              currentName: live?.name ?? null,
+              currentUnitPriceVnd:
+                live && live.isChainActive && live.isCinemaAvailable
+                  ? live.unitPriceVnd.toString()
+                  : null,
+              currentPickupWindow: showtime.pickupWindow,
+            },
+            {
+              callerCanReadOffer,
+              coreVerifiedCurrentSource: true,
+            }
+          )
+        );
+        continue;
+      }
+
+      sourceVersions.set(quotedLine.comboId, {
+        comboRev: live.comboSourceRevision,
+        cinemaComboRev: live.cinemaComboSourceRevision,
+        shiftRev: showtime.shiftRevision,
+        showtimeShiftRev: showtime.showtimeShiftRevision,
+      });
+    }
+
+    if (lineChanges.length > 0) {
+      return {
+        kind: 'REJECT',
+        code: 'QUOTE_STALE',
+        httpStatus: 409,
+        message: 'Thông tin combo hoặc ca nhận đã thay đổi kể từ lúc báo giá.',
+        lineChanges,
+      };
+    }
+
+    // Re-evaluate strictly outside locks if any combo/shift source drifted between pre-tx read and acquiring lock.
+    for (const quotedLine of comboLines) {
+      const live = liveMap.get(quotedLine.comboId);
+      const preSnap = preTxState.comboLiveSnapshots[quotedLine.comboId];
+      if (
+        !live ||
+        !preSnap ||
+        live.name !== preSnap.name ||
+        live.unitPriceVnd.toString() !== preSnap.unitPriceVnd ||
+        live.fulfillmentMethod !== preSnap.fulfillmentMethod ||
+        live.isChainActive !== preSnap.isChainActive ||
+        (live.cinemaRowExists && live.isCinemaAvailable) !== preSnap.isCinemaAvailable ||
+        !deepEqualComponents(live.components, preSnap.components) ||
+        !preTxState.pickupWindow ||
+        !showtime.pickupWindow ||
+        !bookingComboLineEqualShift(showtime.pickupWindow, preTxState.pickupWindow)
+      ) {
+        return {
+          kind: 'RETRY_REEVALUATE',
+          reason: 'Combo catalog or shift drifted between outside-lock precompute and source locks.',
+        };
+      }
+    }
   }
 
-  if (lineChanges.length > 0) {
+  // Verify live ticket prices under locked showtime match BOTH pre-tx snapshot AND confirmed quote.
+  const lockedTicketPrices = await readLiveSeatPricesMap(
+    client,
+    showtime.showtimeId,
+    quote.seat_ids_json
+  );
+  if (!lockedTicketPrices.complete || !preTxState.ticketPricingComplete) {
     return {
-      ok: false,
+      kind: 'REJECT',
       code: 'QUOTE_STALE',
       httpStatus: 409,
-      message: 'Thông tin combo hoặc ca nhận đã thay đổi kể từ lúc báo giá.',
-      lineChanges,
+      message: 'Quy tắc giá vé của suất chiếu không còn đầy đủ như lúc báo giá.',
+      lineChanges: [],
+    };
+  }
+  for (const sid of quote.seat_ids_json) {
+    if (
+      lockedTicketPrices.pricesBySeatId[sid] !== preTxState.seatPricesBySeatId[sid] ||
+      showtime.pricingVersion !== preTxState.showtimePricingVersion
+    ) {
+      return {
+        kind: 'RETRY_REEVALUATE',
+        reason: 'Ticket pricing rule drifted between outside-lock precompute and showtime lock.',
+      };
+    }
+  }
+  for (const qTicket of quote.lines_json.ticketLines) {
+    let lockedSeatSum = 0n;
+    for (const sid of qTicket.seatIds) {
+      lockedSeatSum += BigInt(lockedTicketPrices.pricesBySeatId[sid]!);
+    }
+    if (lockedSeatSum.toString() !== qTicket.baseAmountVnd) {
+      return {
+        kind: 'REJECT',
+        code: 'QUOTE_STALE',
+        httpStatus: 409,
+        message: 'Giá vé trên suất chiếu đã thay đổi kể từ lúc báo giá.',
+        lineChanges: [],
+      };
+    }
+  }
+
+  // Verify locked voucher terms match the voucher terms used in outside-lock precomputation.
+  if (!sameVoucherSpec(voucherSpec, preTxState.voucherSpec)) {
+    return {
+      kind: 'RETRY_REEVALUATE',
+      reason: 'Voucher discount rule changed between outside-lock precompute and voucher lock.',
     };
   }
 
-  const ticketInputs: AllocatableTicketLineInput[] = quote.lines_json.ticketLines.map((t) => ({
-    lineId: t.lineId,
-    seatIds: t.seatIds,
-    label: t.label,
-    baseAmountVnd: BigInt(t.baseAmountVnd),
-    eligibleForVoucher: true,
-  }));
-  const liveAlloc = calculator.allocate({
-    ticketLines: ticketInputs,
-    comboLines: liveAllocComboInputs,
-    autoCampaign,
-    voucher: voucherSpec,
-  });
-
-  if (liveAlloc.totalPayableVnd.toString() !== quote.total_payable_vnd) {
+  // Compare O(n) precomputed outside-lock allocation against confirmed quote totals and per-line amounts.
+  const preAlloc = preTxState.expectedAllocation;
+  if (!preAlloc) {
     return {
-      ok: false,
+      kind: 'REJECT',
+      code: 'QUOTE_STALE',
+      httpStatus: 409,
+      message: 'Báo giá không còn khớp chính sách phân bổ hoặc mã ưu đãi hiện hành.',
+      lineChanges: [],
+    };
+  }
+
+  if (
+    preAlloc.totalBaseVnd !== quote.total_base_vnd ||
+    preAlloc.totalAutoDiscountVnd !== quote.total_auto_discount_vnd ||
+    preAlloc.totalVoucherDiscountVnd !== quote.total_voucher_discount_vnd ||
+    preAlloc.totalPayableVnd !== quote.total_payable_vnd
+  ) {
+    return {
+      kind: 'REJECT',
       code: 'QUOTE_STALE',
       httpStatus: 409,
       message: 'Tổng tiền hoặc phân bổ ưu đãi trên báo giá đã thay đổi.',
@@ -674,17 +1128,61 @@ async function evaluateLockedQuoteComboContent(
     };
   }
 
-  for (let i = 0; i < comboLines.length; i += 1) {
-    const qLine = comboLines[i]!;
-    const aLine = liveAlloc.comboLines[i]!;
+  if (preAlloc.ticketLines.length !== quote.lines_json.ticketLines.length) {
+    return {
+      kind: 'REJECT',
+      code: 'QUOTE_STALE',
+      httpStatus: 409,
+      message: 'Cơ cấu dòng vé trên báo giá đã thay đổi.',
+      lineChanges: [],
+    };
+  }
+  for (let i = 0; i < quote.lines_json.ticketLines.length; i += 1) {
+    const qt = quote.lines_json.ticketLines[i]!;
+    const pt = preAlloc.ticketLines[i];
     if (
-      !aLine ||
-      aLine.payableAmountVnd.toString() !== qLine.payableAmountVnd ||
-      aLine.autoDiscountVnd.toString() !== qLine.autoDiscountVnd ||
-      aLine.voucherDiscountVnd.toString() !== qLine.voucherDiscountVnd
+      !pt ||
+      pt.lineId !== qt.lineId ||
+      pt.baseAmountVnd !== qt.baseAmountVnd ||
+      pt.autoDiscountVnd !== qt.autoDiscountVnd ||
+      pt.voucherDiscountVnd !== qt.voucherDiscountVnd ||
+      pt.payableAmountVnd !== qt.payableAmountVnd
     ) {
       return {
-        ok: false,
+        kind: 'REJECT',
+        code: 'QUOTE_STALE',
+        httpStatus: 409,
+        message: 'Phân bổ giảm giá hoặc số phải trả từng dòng vé đã thay đổi.',
+        lineChanges: [],
+      };
+    }
+  }
+
+  if (preAlloc.comboLines.length !== comboLines.length) {
+    return {
+      kind: 'REJECT',
+      code: 'QUOTE_STALE',
+      httpStatus: 409,
+      message: 'Cơ cấu dòng combo trên báo giá đã thay đổi.',
+      lineChanges: [],
+    };
+  }
+  for (let i = 0; i < comboLines.length; i += 1) {
+    const qLine = comboLines[i]!;
+    const aLine = preAlloc.comboLines[i];
+    if (
+      !aLine ||
+      aLine.lineId !== qLine.lineId ||
+      aLine.comboId !== qLine.comboId ||
+      aLine.baseAmountVnd !== qLine.baseAmountVnd ||
+      aLine.payableAmountVnd !== qLine.payableAmountVnd ||
+      aLine.autoDiscountVnd !== qLine.autoDiscountVnd ||
+      aLine.autoDiscountCampaignId !== qLine.autoDiscountCampaignId ||
+      aLine.voucherDiscountVnd !== qLine.voucherDiscountVnd ||
+      !sameDiscountBreakdown(aLine.discountBreakdown, qLine.discountBreakdown)
+    ) {
+      return {
+        kind: 'REJECT',
         code: 'QUOTE_STALE',
         httpStatus: 409,
         message: 'Phân bổ giảm giá hoặc số phải trả từng dòng combo đã thay đổi.',
@@ -694,7 +1192,7 @@ async function evaluateLockedQuoteComboContent(
               comboId: qLine.comboId,
               reasonCodes: ['PRICE_CHANGED'],
               currentName: aLine?.name ?? qLine.name,
-              currentUnitPriceVnd: aLine ? aLine.unitPriceVnd.toString() : qLine.unitPriceVnd,
+              currentUnitPriceVnd: aLine ? aLine.unitPriceVnd : qLine.unitPriceVnd,
               currentPickupWindow: showtime.pickupWindow,
             },
             { callerCanReadOffer, coreVerifiedCurrentSource: true }
@@ -704,7 +1202,7 @@ async function evaluateLockedQuoteComboContent(
     }
   }
 
-  return { ok: true, sourceVersions };
+  return { kind: 'OK', sourceVersions };
 }
 
 /** Builds CREATE expected source lock anchors before business transaction from quote + Core showtime shift. */
@@ -1014,11 +1512,13 @@ export async function confirmComboCreateOrder(
   }
 
   try {
+    let latestPreTxState: PreTxQuoteVerificationState | null = null;
     const txOut = await runSourceLockTransaction<ComboConfirmOutcome>(pool, {
       budget: hooks.budget ?? D04_DEFAULT_LOCK_BUDGET,
       hooks: hooks.lockHooks,
       buildExpectedRequests: async () => {
         const expected = await buildCreateExpectedAnchors(pool, cmd.quoteId);
+        latestPreTxState = await preparePreTxQuoteVerificationState(pool, cmd.quoteId, hooks);
         return expected.requests;
       },
       executeInTx: async ({ client, attempt, lockedAnchors, lockResult }) => {
@@ -1267,17 +1767,21 @@ export async function confirmComboCreateOrder(
           }
         }
 
-        const calculator = hooks.calculator ?? deterministicOrderAllocationCalculator;
         const evalRes = await evaluateLockedQuoteComboContent(
           client,
           quote,
           showtime,
-          calculator,
-          hooks.autoCampaign ?? null,
+          latestPreTxState,
           cmd.callerCanReadOffer ?? true,
           voucherSpec
         );
-        if (!evalRes.ok) {
+        if (evalRes.kind === 'RETRY_REEVALUATE') {
+          return {
+            kind: 'RETRY_REEVALUATE',
+            reason: evalRes.reason,
+          };
+        }
+        if (evalRes.kind === 'REJECT') {
           return {
             kind: 'COMMIT',
             value: {
@@ -1659,11 +2163,20 @@ export async function confirmComboReviseOrder(
   };
 
   try {
+    let latestPreTxState: PreTxQuoteVerificationState | null = null;
     const txOut = await runSourceLockTransaction<ComboConfirmOutcome>(pool, {
       budget: hooks.budget ?? D04_DEFAULT_LOCK_BUDGET,
       hooks: hooks.lockHooks,
-      buildExpectedRequests: () =>
-        buildReviseExpectedAnchors(pool, cmd.orderId, cmd.baseRevision, cmd.quoteId),
+      buildExpectedRequests: async () => {
+        const reqs = await buildReviseExpectedAnchors(
+          pool,
+          cmd.orderId,
+          cmd.baseRevision,
+          cmd.quoteId
+        );
+        latestPreTxState = await preparePreTxQuoteVerificationState(pool, cmd.quoteId, hooks);
+        return reqs;
+      },
       executeInTx: async ({ client, attempt, lockedAnchors, lockResult }) => {
         const idempRes = await client.query<{ fence_token: string }>(
           `SELECT "fence_token"::text AS "fence_token"
@@ -2008,17 +2521,21 @@ export async function confirmComboReviseOrder(
             }
           : null;
 
-        const calculator = hooks.calculator ?? deterministicOrderAllocationCalculator;
         const evalRes = await evaluateLockedQuoteComboContent(
           client,
           quote,
           showtime,
-          calculator,
-          hooks.autoCampaign ?? null,
+          latestPreTxState,
           cmd.callerCanReadOffer ?? true,
           voucherSpec
         );
-        if (!evalRes.ok) {
+        if (evalRes.kind === 'RETRY_REEVALUATE') {
+          return {
+            kind: 'RETRY_REEVALUATE',
+            reason: evalRes.reason,
+          };
+        }
+        if (evalRes.kind === 'REJECT') {
           return {
             kind: 'COMMIT',
             value: {

@@ -336,4 +336,136 @@ describe('T023/T024/T025 — Financial Allocation (AC-10/AC-14) & Immutable O-04
     expect(secondClaim.ok).toBe(false);
     expect(secondClaim.reason).toBe('ALREADY_CLAIMED');
   });
+
+  it('PR-37-R10 AC-14 full E2E PostgreSQL flow (quote -> confirm -> start -> settle -> handover) without hardcoded eligibility bypass & rejects eligibility drift', async () => {
+    const clock = createControllableClock('2026-12-03T08:00:00Z');
+    // Seed exact AC-14 pricing: seats g1, g2 @ 100k each; comboX @ 100k (eligible); comboY @ 20k (ineligible); FIXED 10k ALL voucher
+    await ctx.pool.query(
+      `UPDATE "booking_ticket_pricing_rules"
+       SET "price_vnd" = 100000
+       WHERE "showtime_id" = $1 AND "pricing_version" = 'pv-1' AND "seat_type" = 'standard'`,
+      [B03_FIXTURE_IDS.showtimeADay]
+    );
+    await writeChainComboCatalog(ctx.pool, {
+      comboId: B03_FIXTURE_IDS.comboY,
+      name: 'Combo Y Không Giảm Voucher',
+      description: 'Ineligible line for AC-14 E2E test',
+      components: [{ name: 'Nước suối', quantity: 1, unit: 'chai' }],
+      unitPriceVnd: 20_000n,
+      fulfillmentMethod: 'COUNTER_PICKUP',
+      isChainActive: true,
+      menuVersion: 'menu-ac14-e2e',
+    });
+    await ctx.pool.query(
+      `INSERT INTO "booking_vouchers" (
+         "voucher_id", "code", "discount_kind", "discount_value", "max_discount_vnd",
+         "target_scope", "total_quota", "used_count", "reserved_count", "status",
+         "valid_from_utc", "valid_until_utc"
+       ) VALUES (
+         'voucher-ac14-all', 'AC14VOUCH', 'FIXED', 10000, NULL,
+         'ALL', 10, 0, 0, 'ACTIVE', '2026-12-01T00:00:00Z', '2026-12-31T23:59:59Z'
+       ) ON CONFLICT ("voucher_id") DO NOTHING`
+    );
+
+    const quoteRes = await createAuthoritativeComboQuote(
+      ctx.pool,
+      {
+        kind: 'CREATE',
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        showtimeId: B03_FIXTURE_IDS.showtimeADay,
+        seatIds: ['g1', 'g2'],
+        combos: [
+          { comboId: B03_FIXTURE_IDS.comboX, quantity: 1 },
+          { comboId: B03_FIXTURE_IDS.comboY, quantity: 1 },
+        ],
+        voucherCode: 'AC14VOUCH',
+        comboLineEligibility: {
+          [`combo-${B03_FIXTURE_IDS.comboY}`]: false,
+        },
+      },
+      { clockNow: clock.now }
+    );
+    expect(quoteRes.ok).toBe(true);
+    if (!quoteRes.ok) return;
+
+    expect(quoteRes.allocation.ticketLines.map((t) => Number(t.voucherDiscountVnd))).toEqual([
+      3334, 3333,
+    ]);
+    expect(quoteRes.allocation.comboLines.map((c) => Number(c.voucherDiscountVnd))).toEqual([
+      3333, 0,
+    ]);
+    expect(quoteRes.quote.totalPayableVnd).toBe('310000');
+
+    // If eligibilityResolver flips combo-y -> true before confirm, confirm MUST reject 409 QUOTE_STALE!
+    const rejectedFlip = await confirmComboCreateOrder(
+      ctx.pool,
+      {
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        operationId: uid(40),
+        confirmationId: uid(40040),
+        quoteId: quoteRes.quote.quoteId,
+        quoteVersion: 1,
+        admissionPolicyVersion: 1,
+        acknowledgedGroupEligibility: true,
+      },
+      {
+        clockNow: clock.now,
+        eligibilityResolver: async () => ({
+          comboLineEligibility: { [`combo-${B03_FIXTURE_IDS.comboY}`]: true },
+        }),
+      }
+    );
+    expect(rejectedFlip.ok).toBe(false);
+    if (!rejectedFlip.ok) {
+      expect(rejectedFlip.code).toBe('QUOTE_STALE');
+    }
+
+    // Real full E2E confirm (WITHOUT any eligibility override or manual allocation bypass!)
+    const confirmed = await confirmComboCreateOrder(
+      ctx.pool,
+      {
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        operationId: uid(41),
+        confirmationId: uid(40041),
+        quoteId: quoteRes.quote.quoteId,
+        quoteVersion: 1,
+        admissionPolicyVersion: 1,
+        acknowledgedGroupEligibility: true,
+      },
+      { clockNow: clock.now }
+    );
+    expect(confirmed.ok).toBe(true);
+    if (!confirmed.ok) return;
+    expect(confirmed.order.totalPayableVnd).toBe('310000');
+
+    const startRes = await executeComboPurchaseStartWithMethodBGuard(
+      ctx.pool,
+      {
+        subjectUserId: B03_FIXTURE_IDS.subjectMain,
+        operationId: uid(42),
+        orderId: confirmed.order.orderId,
+        expectedRevision: 1,
+        expectedPurchaseGeneration: 1,
+      },
+      { clockNow: clock.now }
+    );
+    expect(startRes.ok).toBe(true);
+    if (!startRes.ok) return;
+
+    const settled = await settlePurchaseOperationOutcome(ctx.pool, {
+      purchaseOpId: startRes.purchaseOpId,
+      result: 'SUCCEEDED',
+      clockNow: clock.now,
+    });
+    expect(settled).toEqual({ settled: true, newPurchaseGeneration: 1 });
+
+    const handover = await getPurchasedComboHandoverForOrder(ctx.pool, confirmed.order.orderId);
+    expect(handover.eligible).toBe(true);
+    expect(handover.handover?.totalComboPaidVnd).toBe('116667');
+    const paidByCombo = new Map(
+      handover.handover?.lines.map((l) => [l.comboId, Number(l.paidAmountVnd)])
+    );
+    expect(paidByCombo.get(B03_FIXTURE_IDS.comboX)).toBe(96_667);
+    expect(paidByCombo.get(B03_FIXTURE_IDS.comboY)).toBe(20_000);
+  });
 });
