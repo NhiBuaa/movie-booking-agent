@@ -67,6 +67,7 @@ export interface SeatBoundaryPageData {
   issues: string[];
   message: string;
   returnToPath?: string;
+  requiresEmailVerification?: boolean;
 }
 
 async function fetchRatingSummariesMap(
@@ -562,6 +563,8 @@ export async function loadSeatBoundaryData(params: {
       showtimes: [],
       selectionResult: verifiedResult,
       issues: [],
+      requiresEmailVerification:
+        params.scope?.scopeType === 'ACCOUNT' && params.scope.emailVerified === false,
       message:
         verifiedResult.nextStep?.message ??
         'Đã xác minh phim, rạp và suất chiếu trước bước chọn ghế B-01.',

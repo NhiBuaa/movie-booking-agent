@@ -822,6 +822,40 @@
   border-left-color: var(--color-rosso-corsa, #da291c);
 }
 
+.bannerActionsRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.bannerPrimaryBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 14px;
+  background-color: var(--color-rosso-corsa, #da291c);
+  border: 1px solid var(--color-rosso-corsa, #da291c);
+  color: var(--color-bianco-ferrari, #ffffff);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.bannerPrimaryBtn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.bannerPrimaryBtn:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
+}
+
 .readOnlyValue {
   padding: 10px 12px;
   background-color: var(--color-carbone-nero, #000000);

@@ -1,0 +1,36 @@
+{
+  "name": "@platform/notification-service",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Transactional notification dispatch service (Kafka Claim Check consumer, Resend delivery, webhook reconciliation)",
+  "engines": {
+    "node": ">=24.19.0 <25"
+  },
+  "scripts": {
+    "dev": "node --watch src/runtime.ts",
+    "start": "node src/runtime.ts",
+    "migrate": "node src/db/migrate.ts",
+    "db:generate": "drizzle-kit generate",
+    "test": "vitest run",
+    "test:unit": "vitest run --exclude \"tests/**/*.integration.test.ts\" --exclude \"tests/integration/**\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@platform/contracts": "*",
+    "drizzle-orm": "0.45.4",
+    "kafkajs": "2.2.4",
+    "pg": "8.23.1",
+    "resend": "6.41.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@testcontainers/postgresql": "12.2.2",
+    "@types/node": "24.19.2",
+    "@types/pg": "8.23.1",
+    "drizzle-kit": "0.31.11",
+    "testcontainers": "12.2.2",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  }
+}

@@ -1,8 +1,11 @@
 import React from 'react';
 import type { Metadata } from 'next';
 import { headers } from 'next/headers';
+import { notFound } from 'next/navigation';
+import { normalizeSeatRouteQueryValue } from '@platform/contracts';
+import { SeatSelectionView } from '@/features/booking/components/SeatSelectionView';
 import { VerifiedSelectionGateView } from '@/features/discovery/components/VerifiedSelectionGateView.tsx';
-import { resolveDiscoveryScope } from '@/server/discovery-client.ts';
+import { requiresOwnerBackedSeatSelection, resolveDiscoveryScope } from '@/server/discovery-client.ts';
 import { loadSeatBoundaryData } from '@/server/discovery-public.ts';
 
 export const dynamic = 'force-dynamic';
@@ -14,10 +17,13 @@ export const metadata: Metadata = {
 interface ShowtimeSeatsPageProps {
   params: Promise<{ showtimeId: string }>;
   searchParams: Promise<{
-    movieId?: string;
-    cinemaId?: string;
-    expectedPrice?: string;
-    offerRevision?: string;
+    movieId?: string | string[];
+    cinemaId?: string | string[];
+    expectedPrice?: string | string[];
+    offerRevision?: string | string[];
+    movie?: string | string[];
+    cinema?: string | string[];
+    time?: string | string[];
   }>;
 }
 
@@ -26,24 +32,29 @@ export default async function ShowtimeSeatsBoundaryPage({
   searchParams,
 }: ShowtimeSeatsPageProps) {
   const { showtimeId } = await params;
-  const { movieId, cinemaId, expectedPrice, offerRevision } = await searchParams;
+  const sp = await searchParams;
+  if (!normalizeSeatRouteQueryValue('showtimeId', showtimeId)) notFound();
+  const requiresDiscovery = requiresOwnerBackedSeatSelection()
+    || sp.expectedPrice !== undefined || sp.offerRevision !== undefined || sp.movieId !== undefined || sp.cinemaId !== undefined;
+  if (!requiresDiscovery) {
+    return <SeatSelectionView initialMovieId={normalizeSeatRouteQueryValue('movie', sp.movie)} initialShowtimeId={showtimeId} />;
+  }
+  const movieId = normalizeSeatRouteQueryValue('movieId', sp.movieId);
+  const cinemaId = normalizeSeatRouteQueryValue('cinemaId', sp.cinemaId);
+  if ((sp.movieId !== undefined && !movieId) || (sp.cinemaId !== undefined && !cinemaId)) notFound();
+  const { expectedPrice, offerRevision } = sp;
   const parsedPrice =
-    expectedPrice && /^\d+$/.test(expectedPrice) ? Number.parseInt(expectedPrice, 10) : undefined;
+    typeof expectedPrice === 'string' && /^\d+$/.test(expectedPrice) ? Number.parseInt(expectedPrice, 10) : undefined;
   const parsedRev =
-    offerRevision && /^\d+$/.test(offerRevision) ? Number.parseInt(offerRevision, 10) : undefined;
+    typeof offerRevision === 'string' && /^\d+$/.test(offerRevision) ? Number.parseInt(offerRevision, 10) : undefined;
 
   const qs = new URLSearchParams();
   if (movieId) qs.set('movieId', movieId);
   if (cinemaId) qs.set('cinemaId', cinemaId);
   const returnToPath = `/showtimes/${encodeURIComponent(showtimeId)}/seats${qs.toString() ? `?${qs.toString()}` : ''}`;
 
-  const h = await headers();
-  const cookie = h.get('cookie');
-  const host = h.get('host') ?? '127.0.0.1:3000';
-  const proto = h.get('x-forwarded-proto') ?? 'http';
-  const req = new Request(`${proto}://${host}${returnToPath}`, {
-    headers: cookie ? { cookie } : undefined,
-  });
+  const incomingHeaders = await headers();
+  const req = new Request(new URL(returnToPath, 'http://localhost'), { headers: incomingHeaders });
 
   const scope = await resolveDiscoveryScope(req);
   const data = await loadSeatBoundaryData({

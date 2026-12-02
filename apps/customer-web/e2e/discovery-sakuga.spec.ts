@@ -10,8 +10,9 @@ test('quick booking responds immediately while the Secondary accent plays', asyn
   else await cinema.click();
 
   await expect(cinema).toHaveAttribute('aria-expanded', 'true');
-  await expect(booking.getByRole('listbox')).toBeVisible();
+  await expect(booking.getByRole('group', { name: 'Chọn rạp chiếu' })).toBeVisible();
   await expect(wedgePath).toHaveAttribute('d', /^M/, { timeout: 1500 });
+  await expect(page.locator('[data-sakuga-auth-wedges]')).toBeHidden();
   await expect(page.locator('#main-content [data-sakuga-wedges]')).toBeHidden();
 });
 

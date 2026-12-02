@@ -16,7 +16,11 @@
     "test:discovery:unit": "npm run test:unit --workspace=@platform/catalog-service && npm run test:unit --workspace=@platform/cinema-core && npm run test:unit --workspace=@platform/community-service",
     "test:discovery:integration": "node scripts/test-discovery-integration.mjs",
     "test:all": "npm run test:contracts && npm run test:discovery:unit && npm run test",
-    "typecheck": "npm run typecheck --workspace=@platform/contracts && npm run typecheck --workspace=@platform/identity-service && npm run typecheck --workspace=@platform/catalog-service && npm run typecheck --workspace=@platform/cinema-core && npm run typecheck --workspace=@platform/community-service && npm run typecheck --workspace=apps/customer-web",
-    "build": "npm run build --workspace=@platform/catalog-service && npm run build --workspace=@platform/cinema-core && npm run build --workspace=@platform/community-service && npm run build --workspace=apps/customer-web"
+    "typecheck": "npm run typecheck --workspace=@platform/contracts && npm run typecheck --workspace=@platform/identity-service && npm run typecheck --workspace=@platform/notification-service && npm run typecheck --workspace=@platform/cinema-core && npm run typecheck --workspace=@platform/edge-signer && npm run typecheck --workspace=@platform/test-harness && npm run typecheck --workspace=apps/customer-web && npm run typecheck --workspace=@platform/catalog-service && npm run typecheck --workspace=@platform/community-service",
+    "build": "npm run build --workspace=@platform/catalog-service && npm run build --workspace=@platform/cinema-core && npm run build --workspace=@platform/community-service && npm run build --workspace=apps/customer-web",
+    "test:notification": "npm test --workspace=@platform/notification-service",
+    "test:notification:unit": "npm run test:unit --workspace=@platform/notification-service",
+    "test:cinema-core": "npm test --workspace=@platform/cinema-core",
+    "test:edge-signer": "npm test --workspace=@platform/edge-signer"
   }
 }

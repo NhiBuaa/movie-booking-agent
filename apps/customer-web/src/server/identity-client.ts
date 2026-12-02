@@ -6,11 +6,17 @@ import {
   LogoutCurrentResultSchema,
   parseLoginEmailRequestInput,
   parseLoginIdentifierRequestInput,
+  PUBLIC_RECOVERY_ERROR_MESSAGES,
   type ApiAuthErrorResponse,
   type ApiResponse,
   type AuthSnapshot,
   type LogoutCurrentResult,
 } from '@platform/contracts';
+import {
+  resolveIdentityTransportFetch,
+  type IdentityClientTlsCredentials,
+} from './identity-mtls-fetch.ts';
+import { resolveAuthBffClientForwarding } from './recovery-bff-guard.ts';
 
 export const AUTH_BODY_CAP_BYTES = 16 * 1024;
 export const DEFAULT_IDENTITY_TIMEOUT_MS = 8_000;
@@ -28,6 +34,8 @@ const ALLOWED_ENDPOINTS: ReadonlyMap<FacadeEndpointKey, 'GET' | 'POST'> = new Ma
 export interface AuthFacadeOptions {
   identityBaseUrl?: string;
   trustedWebOrigins?: string[];
+  internalServiceKey?: string;
+  tls?: IdentityClientTlsCredentials;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
 }
@@ -49,13 +57,19 @@ function parseOriginList(raw: string | undefined): string[] {
 }
 
 export function resolveIdentityBaseUrl(explicit?: string): string | null {
-  const raw = explicit ?? process.env.IDENTITY_SERVICE_URL ?? '';
+  const raw = explicit ?? process.env.IDENTITY_SERVICE_URL ?? process.env.IDENTITY_INTERNAL_BASE_URL ?? '';
   if (!raw || raw.trim().length === 0) {
     return null;
   }
   try {
     const parsed = new URL(raw.trim());
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    if (process.env.NODE_ENV === 'production' && (
+      parsed.protocol !== 'https:' ||
+      parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash
+    )) {
       return null;
     }
     return parsed.origin;
@@ -81,7 +95,25 @@ export function resolveTrustedOrigins(request: Request, explicit?: string[]): st
   return Array.from(new Set(combined.filter(Boolean)));
 }
 
-export function buildSecurityHeaders(extra?: HeadersInit): Headers {
+export function resolveStrictWebOrigins(
+  request: Request,
+  env: Record<string, string | undefined> = process.env,
+  explicit?: string[]
+): string[] {
+  if (explicit && explicit.length > 0) {
+    return explicit;
+  }
+  const envOrigins = parseOriginList(env.WEB_ALLOWED_ORIGINS ?? env.IDENTITY_TRUSTED_WEB_ORIGINS);
+  if (envOrigins.length > 0) {
+    return envOrigins;
+  }
+  if ((env.NODE_ENV ?? process.env.NODE_ENV) === 'production') {
+    return [];
+  }
+  return resolveTrustedOrigins(request);
+}
+
+export function buildSecurityHeaders(extra?: ConstructorParameters<typeof Headers>[0]): Headers {
   const headers = new Headers(extra);
   headers.set('Cache-Control', 'no-store, private');
   headers.set('Pragma', 'no-cache');
@@ -171,13 +203,24 @@ function mapUpstreamErrorCode(rawCode: unknown, fallback: AuthErrorCode): AuthEr
 }
 
 export function createAuthFacadeHandler(options: AuthFacadeOptions = {}) {
-  const fetchImpl = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? DEFAULT_IDENTITY_TIMEOUT_MS;
 
   return async function handleAuthFacade(request: Request, pathSegments: string[]): Promise<Response> {
     const endpoint = normalizeRouteSegments(pathSegments);
     if (!endpoint) {
       return bffError(AuthErrorCode.BAD_REQUEST, 'Auth endpoint not found.', 404);
+    }
+
+    const forwarding = resolveAuthBffClientForwarding(request, {
+      internalServiceKey: options.internalServiceKey,
+      identityBaseUrl: options.identityBaseUrl,
+    });
+    if (!forwarding.ok) {
+      return bffError(
+        AuthErrorCode.AUTH_UNAVAILABLE,
+        PUBLIC_RECOVERY_ERROR_MESSAGES.SERVICE_UNAVAILABLE,
+        503
+      );
     }
 
     const expectedMethod = ALLOWED_ENDPOINTS.get(endpoint)!;
@@ -258,13 +301,32 @@ export function createAuthFacadeHandler(options: AuthFacadeOptions = {}) {
     if (userAgent) {
       forwardHeaders.set('user-agent', userAgent);
     }
-    const forwardedFor = request.headers.get('x-forwarded-for');
-    if (forwardedFor) {
-      forwardHeaders.set('x-forwarded-for', forwardedFor);
+    if (forwarding.internalServiceKey && forwarding.internalServiceKey.length > 0) {
+      forwardHeaders.set('x-internal-service-key', forwarding.internalServiceKey);
+      forwardHeaders.set('x-service-principal', 'web-bff');
+      if (forwarding.clientIp) {
+        forwardHeaders.set('x-original-client-ip', forwarding.clientIp);
+      }
+    } else if (forwarding.mode === 'direct_non_edge' && forwarding.clientIp) {
+      // Legacy non-Edge test harness compatibility when internal forwarding key is unconfigured
+      forwardHeaders.set('x-forwarded-for', forwarding.clientIp);
     }
     if (expectedMethod === 'POST') {
       forwardHeaders.set('origin', verifiedOrigin);
       forwardHeaders.set('content-type', 'application/json');
+    }
+
+    let transportFetch: typeof fetch;
+    try {
+      transportFetch = resolveIdentityTransportFetch({
+        identityBaseUrl,
+        fetchImpl: options.fetchImpl,
+        tls: options.tls,
+      });
+    } catch {
+      const code =
+        endpoint === 'logout-current' ? AuthErrorCode.LOGOUT_UNCONFIRMED : AuthErrorCode.AUTH_UNAVAILABLE;
+      return bffError(code, 'Identity service transport configuration invalid.', 503);
     }
 
     const controller = new AbortController();
@@ -272,12 +334,13 @@ export function createAuthFacadeHandler(options: AuthFacadeOptions = {}) {
 
     let upstreamRes: Response;
     try {
-      upstreamRes = await fetchImpl(`${identityBaseUrl}/api/auth/${endpoint}`, {
+      upstreamRes = await transportFetch(`${identityBaseUrl}/api/auth/${endpoint}`, {
         method: expectedMethod,
         headers: forwardHeaders,
         body: forwardBody,
         signal: controller.signal,
         cache: 'no-store',
+        redirect: 'manual',
       });
     } catch {
       const code =

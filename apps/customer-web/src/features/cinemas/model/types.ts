@@ -1,3 +1,6 @@
+import type { ShowtimeSlotDto } from '@platform/contracts';
+import type { MovieDetailData } from '../../movie-details/model/types.ts';
+
 export interface CinemaSummary {
   id: string;
   name: string;
@@ -70,4 +73,24 @@ export interface CinemaDetail {
   amenities: AmenityItem[];
   availableDates: { id: string; label: string; dateStr: string; isActive?: boolean }[];
   movies: CinemaMovieShowtime[];
+}
+export interface CinemaVenue {
+  id: string;
+  name: string;
+  address: string;
+  mapQuery?: string;
+  statusText?: string;
+  hotline?: string;
+  billboardTag?: string;
+  billboardImageUrl?: string;
+  amenities?: AmenityItem[];
+}
+
+export interface CinemaScheduleDay {
+  date: string;
+  label: string;
+  movies: Array<
+    Pick<MovieDetailData, 'id' | 'title' | 'slug' | 'posterUrl' | 'ageRating' | 'durationMinutes' | 'genres' | 'director'>
+    & { groups: Array<{ label: string; slots: ShowtimeSlotDto[] }> }
+  >;
 }

@@ -33,3 +33,15 @@ Thumbs.db
 .agents/**/secrets*
 .agents/**/auth*
 .codegraph/
+.venv/
+
+# Python bytecode & test caches
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local mTLS evaluation certificates & keys (never commit private keys)
+infra/certs/**/*.crt
+infra/certs/**/*.key
+infra/certs/**/*.pem
+infra/certs/**/*.srl

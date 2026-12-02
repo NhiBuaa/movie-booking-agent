@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { createHttpsMtlsFetch } from '@platform/contracts/server/mtls-transport';
+import { generateMtlsBundleInMemory } from '@platform/contracts/server/local-mtls-pki';
 import { loadIdentityConfig, type IdentityConfig } from '../src/config.ts';
 import { createIdentityHttpServer } from '../src/server.ts';
 import type { SafeAuthLogEntry } from '../src/http-boundary.ts';
@@ -13,6 +15,9 @@ function validEnv(overrides: Record<string, string | undefined> = {}): NodeJS.Pr
     IDENTITY_REDIS_URL: 'redis://127.0.0.1:6379/0',
     BETTER_AUTH_SECRET: 'test-better-auth-secret-minimum-32-chars!!',
     IDENTITY_RATE_LIMIT_HMAC_SECRET: 'test-rate-limit-hmac-secret-32-chars!!',
+    OTP_HMAC_SECRET: 'test-otp-hmac-secret-minimum-32-chars!!',
+    CLAIM_CHECK_ENCRYPTION_KEY: 'test-claim-check-encryption-key-32-chars!!',
+    CLAIM_CHECK_SERVICE_KEY: 'test-claim-check-service-key-32-chars!!',
     IDENTITY_TRUSTED_WEB_ORIGINS: 'http://127.0.0.1:3000,http://localhost:3000',
     IDENTITY_TRUSTED_NATIVE_SCHEMES: 'cinora://,exp://',
     ...overrides,
@@ -191,5 +196,155 @@ describe('T008 Identity config & HTTP security boundary', () => {
         }
       }
     );
+  });
+
+  it('enforces IDENTITY_REQUIRE_MTLS=true fail-closed config, HTTPS+mTLS client CN auth, and canonical A-01/A-03 client IP forwarding (PR-25-R03 / PR-25-R06)', async () => {
+    // 1. Fail-closed startup config when mTLS is required without TLS cert/key/CA
+    expect(() =>
+      loadIdentityConfig(validEnv({ NODE_ENV: 'production', IDENTITY_BASE_URL: 'https://identity.cinora.internal' }))
+    ).toThrow(/IDENTITY_TLS_CERT_FILE/);
+    expect(() =>
+      loadIdentityConfig(validEnv({ IDENTITY_REQUIRE_MTLS: 'true', IDENTITY_TLS_CERT_PEM: 'only-cert' }))
+    ).toThrow(/Incomplete TLS/);
+
+    const pki = generateMtlsBundleInMemory();
+    const internalKey = 'internal_key_for_mtls_and_ip_forwarding_test_32';
+    const seenClientIps: Array<{ route: string; clientIp: string }> = [];
+    const config = loadIdentityConfig(
+      validEnv({
+        NODE_ENV: 'production',
+        IDENTITY_TEST_MODE: 'false',
+        IDENTITY_PORT: '4443',
+        IDENTITY_BASE_URL: 'https://localhost',
+        IDENTITY_REQUIRE_MTLS: 'true',
+        IDENTITY_TRUST_PROXY: 'false',
+        INTERNAL_SERVICE_KEY: internalKey,
+        IDENTITY_TRUSTED_WEB_ORIGINS: 'https://localhost',
+        IDENTITY_TLS_CERT_PEM: pki['identity-service'].certPem,
+        IDENTITY_TLS_KEY_PEM: pki['identity-service'].keyPem,
+        IDENTITY_TLS_CA_PEM: pki.ca.certPem,
+      })
+    );
+
+    const server = createIdentityHttpServer({
+      config,
+      handlers: {
+        registerV1: async (ctx) => {
+          seenClientIps.push({ route: 'register', clientIp: ctx.clientIp });
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        },
+        signInEmail: async (ctx) => {
+          seenClientIps.push({ route: 'sign-in', clientIp: ctx.clientIp });
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        },
+      },
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('Expected TCP address');
+    const httpsBaseUrl = `https://127.0.0.1:${addr.port}`;
+
+    try {
+      // /health responds 200 over HTTPS when trusting CA (no client cert needed for liveness probe)
+      const https = await import('node:https');
+      const healthStatus = await new Promise<number>((resolve, reject) => {
+        const req = https.request(
+          `${httpsBaseUrl}/health`,
+          { ca: pki.ca.certPem, rejectUnauthorized: true },
+          (res) => resolve(res.statusCode ?? 0)
+        );
+        req.on('error', reject);
+        req.end();
+      });
+      expect(healthStatus).toBe(200);
+
+      // Missing client cert rejected 401 on non-health API routes
+      const noClientCertStatus = await new Promise<number>((resolve, reject) => {
+        const req = https.request(
+          `${httpsBaseUrl}/api/auth/sign-in/email`,
+          {
+            method: 'POST',
+            ca: pki.ca.certPem,
+            rejectUnauthorized: true,
+            headers: {
+              Origin: 'https://localhost',
+              'Content-Type': 'application/json',
+            },
+          },
+          (res) => resolve(res.statusCode ?? 0)
+        );
+        req.on('error', reject);
+        req.end('{}');
+      });
+      expect(noClientCertStatus).toBe(401);
+
+      // Wrong client certificate CN (notification-service) rejected 401 on Web BFF route
+      const notifFetch = createHttpsMtlsFetch({
+        cert: pki['notification-service'].certPem,
+        key: pki['notification-service'].keyPem,
+        ca: pki.ca.certPem,
+      });
+      const wrongCnRes = await notifFetch(`${httpsBaseUrl}/api/v1/identity/register`, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://localhost',
+          'Content-Type': 'application/json',
+          'x-internal-service-key': internalKey,
+          'x-original-client-ip': '198.51.100.77',
+        },
+        body: '{}',
+      });
+      expect(wrongCnRes.status).toBe(401);
+
+      // Valid web-bff mTLS cert + bad internal key rejected 401 before handler runs
+      const bffFetch = createHttpsMtlsFetch({
+        cert: pki['web-bff'].certPem,
+        key: pki['web-bff'].keyPem,
+        ca: pki.ca.certPem,
+      });
+      const badKeySignIn = await bffFetch(`${httpsBaseUrl}/api/auth/sign-in/email`, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://localhost',
+          'Content-Type': 'application/json',
+          'x-internal-service-key': 'wrong_key_attempt_should_be_rejected',
+          'x-original-client-ip': '198.51.100.77',
+        },
+        body: '{}',
+      });
+      expect(badKeySignIn.status).toBe(401);
+
+      // Valid web-bff mTLS + key canonicalizes IPv4-mapped & IPv6 client IPs on both A-01 and A-03
+      const okReg = await bffFetch(`${httpsBaseUrl}/api/v1/identity/register`, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://localhost',
+          'Content-Type': 'application/json',
+          'x-internal-service-key': internalKey,
+          'x-original-client-ip': '::ffff:198.51.100.77',
+        },
+        body: '{}',
+      });
+      expect(okReg.status).toBe(200);
+
+      const okSignIn = await bffFetch(`${httpsBaseUrl}/api/auth/sign-in/email`, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://localhost',
+          'Content-Type': 'application/json',
+          'x-internal-service-key': internalKey,
+          'x-original-client-ip': '2001:0db8:0000:0000::0042',
+        },
+        body: '{}',
+      });
+      expect(okSignIn.status).toBe(200);
+
+      expect(seenClientIps).toEqual([
+        { route: 'register', clientIp: '198.51.100.77' },
+        { route: 'sign-in', clientIp: '2001:db8::42' },
+      ]);
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+    }
   });
 });

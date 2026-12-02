@@ -19,7 +19,7 @@ test('S18 reveals the venue and poster once while showtime links stay available'
   const movies = page.getByRole('region', { name: 'Danh sách phim và suất chiếu' });
   const poster = movies.getByRole('img').first();
   const posterFrame = poster.locator('..');
-  const showtime = movies.getByRole('link', { name: /còn \d+ ghế trống/i }).first();
+  const showtime = movies.getByRole('link', { name: /^\d{2}:\d{2}/ }).first();
   const plays = (locator: typeof venue) => locator.evaluate(node => (
     window as unknown as { revealPlayCount: (element: Element) => number }
   ).revealPlayCount(node));

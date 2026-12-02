@@ -1,0 +1,26 @@
+{
+  "name": "identity-outbox-connector",
+  "config": {
+    "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+    "database.hostname": "identity-postgres",
+    "database.port": "5432",
+    "database.user": "debezium_reader",
+    "database.password": "${DEBEZIUM_DB_PASSWORD}",
+    "database.dbname": "cinema_identity",
+    "topic.prefix": "identity",
+    "table.include.list": "public.outbox_events",
+    "plugin.name": "pgoutput",
+    "slot.name": "identity_outbox_slot",
+    "publication.name": "identity_outbox_pub",
+    "tombstones.on.delete": "false",
+    "transforms": "outbox",
+    "transforms.outbox.type": "io.debezium.transforms.outbox.EventRouter",
+    "transforms.outbox.table.field.event.id": "id",
+    "transforms.outbox.table.field.event.key": "aggregate_id",
+    "transforms.outbox.table.field.event.type": "event_type",
+    "transforms.outbox.table.field.event.payload": "payload",
+    "transforms.outbox.route.by.field": "topic",
+    "transforms.outbox.route.topic.replacement": "${routedByValue}",
+    "heartbeat.interval.ms": "5000"
+  }
+}

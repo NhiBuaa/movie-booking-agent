@@ -124,6 +124,7 @@ export function generateStandardSeatMap(showtimeId: string): SeatMapDto | null {
 
   return {
     showtimeId: canonicalId,
+    showTime: slotDetails.showTime,
     auditoriumId: 'aud-01',
     auditoriumName: slotDetails.auditoriumName,
     movieId: slotDetails.movieId,

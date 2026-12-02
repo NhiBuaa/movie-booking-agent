@@ -6,8 +6,12 @@ const secondaryWedges = { direction: -1.05, radius: 5, length: 17, fan: 0.36 };
 const wedgeDuration = 0.5;
 const effectSize = 64;
 
-export function startSakugaButtons(root: HTMLElement, { fixed = false } = {}) {
-  const wedges = root.querySelector<SVGSVGElement>('[data-sakuga-wedges]');
+export function startSakugaButtons(root: HTMLElement, {
+  fixed = false,
+  overlaySelector = '[data-sakuga-wedges]',
+  controlSelector = '[data-sakuga-button]',
+} = {}) {
+  const wedges = root.querySelector<SVGSVGElement>(overlaySelector);
   const path = wedges?.querySelector('path');
   if (!wedges || !path || !window.matchMedia) return;
 
@@ -22,7 +26,7 @@ export function startSakugaButtons(root: HTMLElement, { fixed = false } = {}) {
   function getControl(event: MouseEvent) {
     if (preference.matches || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     const control = event.target instanceof Element
-      ? event.target.closest<HTMLElement>('[data-sakuga-button]')
+      ? event.target.closest<HTMLElement>(controlSelector)
       : null;
     if (control && root.contains(control) && !control.matches(':disabled, [aria-disabled="true"]')) return control;
   }

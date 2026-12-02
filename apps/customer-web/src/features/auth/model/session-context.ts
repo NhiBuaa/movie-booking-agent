@@ -10,6 +10,7 @@ import {
   type LogoutCurrentResult,
 } from '@platform/contracts';
 import { AuthClientError, authClient } from '../../../lib/auth-client.ts';
+import type { ConfirmCacheFenceStoreAdapter } from '../utils/session-cache-fence.ts';
 
 export type AuthViewStatus = 'loading' | 'authenticated' | 'unauthenticated' | 'pending_logout' | 'error';
 
@@ -24,6 +25,7 @@ export interface AuthSessionState {
   logoutCurrent: () => Promise<LogoutCurrentResult>;
   retryLogout: () => Promise<LogoutCurrentResult>;
   recordActivity: () => Promise<void>;
+  cacheFenceStore?: ConfirmCacheFenceStoreAdapter;
 }
 
 export const AuthSessionContext = createContext<AuthSessionState | null>(null);

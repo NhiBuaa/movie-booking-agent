@@ -350,6 +350,7 @@ export function createSakugaCheckboxController(
     spring.velocity = 0;
     spring.target = 1;
     box.style.removeProperty('transform');
+    box.style.removeProperty('will-change');
     clearCanvas();
   };
 
@@ -373,6 +374,7 @@ export function createSakugaCheckboxController(
     const springSettled = Math.abs(y - 1) < 0.001 && Math.abs(spring.velocity) < 0.01;
     if (springSettled) {
       box.style.removeProperty('transform');
+      box.style.removeProperty('will-change');
     } else {
       box.style.transform = `scale(${y}) rotate(${(1 - y) * 20}deg)`;
     }
@@ -449,6 +451,7 @@ export function createSakugaCheckboxController(
 
       spring.value = 0.68;
       spring.target = 1;
+      box.style.willChange = 'transform';
       canvas.setAttribute('data-playing', '');
 
       if (!checked) {

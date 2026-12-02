@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import '../styles/globals.css';
 import { AuthSessionProvider } from '@/features/auth/components/AuthSessionProvider';
+import { AuthMotionScope } from '@/features/auth/components/AuthMotionScope';
 import { Header } from '@/components/layout/Header';
 import { FooterWrapper } from '@/components/layout/FooterWrapper';
 
@@ -19,9 +20,7 @@ export default function RootLayout({
       <body>
         <AuthSessionProvider>
           <Header />
-          <main id="main-content" className="global-main">
-            {children}
-          </main>
+          <AuthMotionScope>{children}</AuthMotionScope>
           <FooterWrapper />
         </AuthSessionProvider>
       </body>

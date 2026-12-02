@@ -16,6 +16,9 @@ COPY --chown=node:node services/identity-service/package.json ./services/identit
 COPY --chown=node:node services/catalog-service/package.json ./services/catalog-service/package.json
 COPY --chown=node:node services/cinema-core/package.json ./services/cinema-core/package.json
 COPY --chown=node:node services/community-service/package.json ./services/community-service/package.json
+COPY --chown=node:node packages/test-harness/package.json ./packages/test-harness/package.json
+COPY --chown=node:node services/edge-signer/package.json ./services/edge-signer/package.json
+COPY --chown=node:node services/notification-service/package.json ./services/notification-service/package.json
 RUN npm ci --ignore-scripts
 
 FROM deps AS dev
@@ -49,6 +52,9 @@ COPY --chown=node:node services/identity-service/package.json ./services/identit
 COPY --chown=node:node services/catalog-service/package.json ./services/catalog-service/package.json
 COPY --chown=node:node services/cinema-core/package.json ./services/cinema-core/package.json
 COPY --chown=node:node services/community-service/package.json ./services/community-service/package.json
+COPY --chown=node:node packages/test-harness/package.json ./packages/test-harness/package.json
+COPY --chown=node:node services/edge-signer/package.json ./services/edge-signer/package.json
+COPY --chown=node:node services/notification-service/package.json ./services/notification-service/package.json
 RUN npm ci --omit=dev --workspace=@platform/catalog-service --workspace=@platform/contracts --include-workspace-root --ignore-scripts
 
 FROM base AS prd

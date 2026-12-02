@@ -2,6 +2,10 @@ import type { Seat, SeatToggleResult } from './types.ts';
 
 export const MAX_SEATS_PER_BOOKING = 6;
 
+export function isSeatUnavailable(seat: Seat): boolean {
+  return seat.status !== 'available' && seat.status !== 'selected';
+}
+
 /**
  * Toggles a seat selection adhering to the 1-6 seats constraint (F12)
  * and Sweetbox pair coupling rules.
@@ -21,11 +25,12 @@ export function toggleSeat(
     };
   }
 
-  // Check if seat is reserved / already sold
-  if (targetSeat.status === 'reserved' || targetSeat.status === 'held') {
+  if (isSeatUnavailable(targetSeat)) {
     return {
       selectedIds: currentSelectedIds,
-      error: 'Ghế này đã có người đặt trước.',
+      error: targetSeat.status === 'maintenance'
+        ? 'Ghế này đang bảo trì.'
+        : 'Ghế này đã có người đặt trước.',
     };
   }
 
@@ -35,13 +40,12 @@ export function toggleSeat(
       (s) => s.pairId === targetSeat.pairId
     );
 
-    const hasReservedInPair = pairSeats.some(
-      (s) => s.status === 'reserved' || s.status === 'held'
-    );
-    if (hasReservedInPair) {
+    if (pairSeats.some(isSeatUnavailable)) {
       return {
         selectedIds: currentSelectedIds,
-        error: 'Ghế đôi Sweetbox này đã có người đặt trước.',
+        error: pairSeats.some((seat) => seat.status === 'maintenance')
+          ? 'Ghế đôi Sweetbox này đang bảo trì.'
+          : 'Ghế đôi Sweetbox này đã có người đặt trước.',
       };
     }
 

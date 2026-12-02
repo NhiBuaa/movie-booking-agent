@@ -1,12 +1,12 @@
 # Cinema Core Service (`services/cinema-core`)
 
-**Phạm vi tài liệu:** trách nhiệm backend mục tiêu; README/scaffold không chứng minh runtime đã hoạt động.
+**Phạm vi tài liệu & hiện trạng:** tài liệu mô tả trách nhiệm backend mục tiêu; trên nhánh `chore/sakuga-motion-alignment`, `@platform/cinema-core` mới triển khai phần projection/guard thu hồi phiên của Wave 1 `008-password-recovery` (`0004_identity_revocations.sql` + `src/auth/`), **chưa triển khai runtime NestJS/Fastify hay 3 handler đặt giữ/đơn/thanh toán thật (`R5`)**.
 [Mô hình sản phẩm](../../docs/03-product/use-cases.md) sở hữu actor/BR/OPEN;
 [đặc tả giao dịch](../../docs/05-specs/domain-context.md) diễn giải ràng buộc cần triển khai.
 
 **Framework đã chọn:** NestJS + Fastify cho Core theo
 [ADR-0036](../../docs/06-decisions/0036-nestjs-fastify-for-cinema-core.md).
-Lựa chọn framework chưa phải bằng chứng runtime đã hoạt động.
+Chưa dựng server NestJS + Fastify trong workspace hiện tại.
 
 **Kho dữ liệu đã chọn:** PostgreSQL làm kho nghiệp vụ chính và Redis có mặt từ bản đầu theo
 [ADR-0003](../../docs/06-decisions/0003-postgresql-and-redis-for-platform-data.md).
@@ -17,7 +17,7 @@ theo ADR-0004. Thuật toán khóa, ngưỡng chuyển chế độ và cấu hì
 
 **Lớp truy cập database đã chọn:** Drizzle ORM và Drizzle Kit theo
 [ADR-0005](../../docs/06-decisions/0005-drizzle-orm-and-kit-for-cinema-core.md).
-Driver, phiên bản và schema/migration cụ thể cần thiết kế trước triển khai.
+Hiện đã cài `drizzle-orm` (`0.45.4`), `ioredis` (`6.1.0`) và migration [`0004_identity_revocations.sql`](src/infrastructure/migrations/0004_identity_revocations.sql) cho bảng thu hồi phiên `008` ([`src/infrastructure/revocations.schema.ts`](src/infrastructure/revocations.schema.ts)); toàn bộ schema nghiệp vụ Core (`seat_holds`, `orders`, `payment_attempts`, suất chiếu, vé) vẫn cần triển khai trước khi mở handler thật.
 
 **Nền tìm kiếm đã chọn:** Typesense OSS làm chỉ mục lexical/vector dẫn xuất theo
 [ADR-0030](../../docs/06-decisions/0030-typesense-for-movie-search-and-discovery.md), cập nhật từ luồng
@@ -54,10 +54,10 @@ Giữ polling fallback và resync định kỳ cả khi stream sống; thông b�
 Chưa viết endpoint/consumer, pin client Redis, chọn chu kỳ/SLO hoặc kiểm multi-replica/proxy/runtime.
 
 **Xác thực đã chọn:** [Identity](../identity-service/README.md) sở hữu Better Auth, phiên và cấp bằng chứng
-theo [ADR-0008](../../docs/06-decisions/0008-better-auth-with-direct-login.md). Core kiểm JWT/JWKS và quyền theo
-người dùng, rạp và tài nguyên; không coi token hợp lệ là đủ quyền nghiệp vụ. Hợp đồng token,
-thu hồi/luân chuyển khóa cụ thể còn cần đặc tả; Auth thuộc Identity, không chạy như module sở hữu dữ liệu Core.
-Chưa có bằng chứng tích hợp runtime.
+theo [ADR-0008](../../docs/06-decisions/0008-better-auth-with-direct-login.md). Wave 1 `008-password-recovery` đã triển khai
+[`IdentityRevocationConsumer`](src/auth/identity-revocation.consumer.ts), [`RevocationSyncWorker`](src/auth/revocation-sync-worker.ts),
+[`SessionFreshnessGuard`](src/auth/session-freshness.guard.ts) và [`advisory-lock.ts`](src/auth/advisory-lock.ts) (kiểm projection PostgreSQL/Redis, `REVOCATION_STREAM_HEARTBEAT` 4 điều kiện `HEALTHY` và `authorize-core-action` qua harness/Testcontainers);
+chưa nối thực tế vào 3 handler đặt giữ/đơn/thanh toán (`R5`) hay triển khai JWT/JWKS đầy đủ cho domain Core.
 
 **Email giao dịch đã chọn:** [Notification](../notification-service/README.md) chuyển phát qua Resend theo
 [ADR-0018](../../docs/06-decisions/0018-resend-for-transactional-email.md).
@@ -81,9 +81,11 @@ Chưa cấu hình bucket/domain, kiểm tra object/cache hoặc xác nhận runt
 Luồng outbox/Kafka/BullMQ cần đặc tả propagation và đo riêng; chưa cài instrumentation/gửi telemetry,
 chọn gói Cloud hoặc xác nhận dashboard/cảnh báo. Telemetry không là bằng chứng giao dịch thành công.
 
-**Kiểm thử mục tiêu:** Vitest, Testcontainers Node và k6 theo
+**Kiểm thử hiện có:** Vitest, Testcontainers Node và k6 theo
 [ADR-0021](../../docs/06-decisions/0021-layered-testing-stack-for-platform.md).
-Tích hợp phải dùng đúng FastifyAdapter và kiểm DB/effects; chưa cấu hình hoặc chạy.
+Đã chạy `npm run test:cinema-core` (`tests/schema.integration.test.ts`, `tests/integration/revocation-sync.test.ts`,
+`tests/integration/booking-vs-revocation-races.test.ts`) và `npm run typecheck --workspace=@platform/cinema-core`
+cho projection/guard thu hồi phiên `008`; tích hợp FastifyAdapter cho 3 handler ghi (`R5`) và `k6` vẫn chưa triển khai/chạy.
 
 ## Core Responsibilities
 
@@ -118,8 +120,13 @@ email có mã nhạy cảm dùng Claim Check qua luồng riêng theo thiết k�
 ## Implementation Boundary
 
 [CONTEXT](../../CONTEXT.md) và [đối chiếu hiện trạng](../../docs/03-product/use-cases.md#7-hiện-trạng-và-chênh-lệch-so-với-mục-tiêu)
-phân biệt scaffold/BFF mô phỏng với yêu cầu mục tiêu. Hợp đồng hiện tại chưa đủ cho toàn bộ
-quyền theo ghế và vai trò vận hành; cần đặc tả/kiểm thử tiếp, giữ nguyên OPEN liên quan.
+phân biệt phần đã triển khai với yêu cầu mục tiêu. Trên nhánh `chore/sakuga-motion-alignment`, `services/cinema-core`
+mới triển khai lớp bảo vệ thu hồi phiên của Wave 1 `008-password-recovery` ([`0004_identity_revocations.sql`](src/infrastructure/migrations/0004_identity_revocations.sql),
+[`RevocationSyncWorker`](src/auth/revocation-sync-worker.ts), [`IdentityRevocationConsumer`](src/auth/identity-revocation.consumer.ts),
+[`SessionFreshnessGuard`](src/auth/session-freshness.guard.ts), [`advisory-lock.ts`](src/auth/advisory-lock.ts) và suite
+`npm run test:cinema-core`); **3 handler ghi đặt vé/giữ ghế/thanh toán thật (`createHoldHandler`, `createOrderHandler`,
+`createPaymentIntentHandler` — phụ thuộc `R5`), server HTTP Core độc lập và phần domain giữ ghế/đơn/vé hoàn chỉnh vẫn chưa triển khai**.
+Hợp đồng hiện tại chưa đủ cho toàn bộ quyền theo ghế và vai trò vận hành; cần đặc tả/kiểm thử tiếp, giữ nguyên OPEN liên quan.
 
 ## Bổ sung nghiệp vụ theo Q173
 

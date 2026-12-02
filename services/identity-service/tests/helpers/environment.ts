@@ -2,6 +2,7 @@ import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testconta
 import { RedisContainer, type StartedRedisContainer } from '@testcontainers/redis';
 import Redis from 'ioredis';
 import pg from 'pg';
+import { closePoolAndWait, trackPoolClients } from '../../src/db/client.ts';
 import { runIdentityMigrations } from '../../src/db/migrate.ts';
 
 export function assertSafeTestDatabaseUrl(databaseUrl: string): void {
@@ -52,7 +53,7 @@ export async function startIsolatedIdentityEnvironment(
     await runIdentityMigrations(databaseUrl);
   }
 
-  let pool = new pg.Pool({ connectionString: databaseUrl, max: 10 });
+  let pool = trackPoolClients(new pg.Pool({ connectionString: databaseUrl, max: 10 }));
   const redis = new Redis(redisUrl, { maxRetriesPerRequest: 2 });
 
   const envObj: IsolatedIdentityEnv = {
@@ -65,26 +66,26 @@ export async function startIsolatedIdentityEnvironment(
     async resetDb() {
       assertSafeTestDatabaseUrl(databaseUrl);
       await envObj.pool.query(
-        'TRUNCATE TABLE "sessions", "accounts", "user_role_assignments", "verifications", "users" RESTART IDENTITY CASCADE'
+        'TRUNCATE TABLE "audit_outbox_events", "outbox_events", "claim_check_payloads", "email_verification_challenges", "email_verification_request_receipts", "sessions", "accounts", "user_role_assignments", "verifications", "users" RESTART IDENTITY CASCADE'
       );
       await redis.flushdb();
     },
     async snapshotDb(name = 'identity_test_snapshot') {
       assertSafeTestDatabaseUrl(databaseUrl);
-      await envObj.pool.end();
+      await closePoolAndWait(envObj.pool);
       await pgContainer.snapshot(name);
-      pool = new pg.Pool({ connectionString: databaseUrl, max: 10 });
+      pool = trackPoolClients(new pg.Pool({ connectionString: databaseUrl, max: 10 }));
       envObj.pool = pool;
     },
     async restoreDbSnapshot(name = 'identity_test_snapshot') {
       assertSafeTestDatabaseUrl(databaseUrl);
-      await envObj.pool.end();
+      await closePoolAndWait(envObj.pool);
       await pgContainer.restoreSnapshot(name);
-      pool = new pg.Pool({ connectionString: databaseUrl, max: 10 });
+      pool = trackPoolClients(new pg.Pool({ connectionString: databaseUrl, max: 10 }));
       envObj.pool = pool;
     },
     async cleanup() {
-      await Promise.allSettled([envObj.pool.end(), redis.quit()]);
+      await Promise.allSettled([closePoolAndWait(envObj.pool), redis.quit()]);
       await Promise.allSettled([pgContainer.stop(), redisContainer.stop()]);
     },
   };

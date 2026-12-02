@@ -13,6 +13,7 @@ import {
   resolveTrustedOrigins,
 } from './identity-client.ts';
 import { emitEdgeDiscoveryDiagnostic } from './discovery-diagnostics.ts';
+import { resolveIdentityTransportFetch } from './identity-mtls-fetch.ts';
 
 export const GUEST_LEASE_COOKIE_NAME = 'd01_guest_lease';
 export const DISCOVERY_BODY_CAP_BYTES = 32 * 1024;
@@ -111,6 +112,12 @@ export function resolveDiscoveryOwnerUrls(
     identityServiceUrl,
     strictOwners,
   };
+}
+
+export function requiresOwnerBackedSeatSelection(): boolean {
+  // The isolated legacy booking fixture can opt out without changing D-01 public routes.
+  return Boolean(process.env.CATALOG_SERVICE_URL || process.env.CINEMA_CORE_URL)
+    || (process.env.DISCOVERY_STRICT_OWNERS !== 'false' && resolveDiscoveryOwnerUrls().strictOwners);
 }
 
 function resolveLeaseSecret(explicit?: string): string {
@@ -254,7 +261,6 @@ export async function resolveDiscoveryScope(
   const hasInvalidLeaseCookie = Boolean(rawLeaseToken) && verifiedLeaseId === null;
 
   const urls = resolveDiscoveryOwnerUrls(options);
-  const fetchImpl = options.fetchImpl ?? fetch;
   const incomingCookie = request.headers.get('cookie');
   const hasSessionCookie = Boolean(incomingCookie && hasAuthSessionCookie(cookies));
   if (hasSessionCookie && !urls.identityServiceUrl) {
@@ -279,14 +285,21 @@ export async function resolveDiscoveryScope(
       Math.min(options.timeoutMs ?? DEFAULT_OWNER_TIMEOUT_MS, 2_000),
     );
     try {
+      const fetchImpl = resolveIdentityTransportFetch({
+        identityBaseUrl: urls.identityServiceUrl,
+        fetchImpl: options.fetchImpl,
+      });
+      const identityHeaders = new Headers({ cookie: incomingCookie! });
+      const userAgent = request.headers.get('user-agent');
+      if (userAgent) identityHeaders.set('user-agent', userAgent);
+      const internalKey = (process.env.WEB_BFF_INTERNAL_SERVICE_KEY ?? process.env.INTERNAL_SERVICE_KEY)?.trim();
+      if (internalKey) {
+        identityHeaders.set('x-internal-service-key', internalKey);
+        identityHeaders.set('x-service-principal', 'web-bff');
+      }
       const res = await fetchImpl(`${urls.identityServiceUrl}/api/auth/get-session`, {
         method: 'GET',
-        headers: {
-          cookie: incomingCookie!,
-          ...(request.headers.get('user-agent')
-            ? { 'user-agent': request.headers.get('user-agent')! }
-            : {}),
-        },
+        headers: identityHeaders,
         signal: controller.signal,
         cache: 'no-store',
       });

@@ -24,7 +24,15 @@ interface CinemaDetailViewProps {
 
 export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) => {
   const router = useRouter();
-  const [activeDateId, setActiveDateId] = useState(cinema.availableDates[0]?.id || 'd1');
+  const [selectedDateId, setSelectedDateId] = useState(cinema.availableDates[0]?.id);
+  const activeDateId = cinema.availableDates.find((date) => date.id === selectedDateId)?.id ?? cinema.availableDates[0]?.id;
+  const movies = cinema.movies.flatMap((movie) => {
+    const formats = movie.formats.flatMap((format) => {
+      const slots = format.slots.filter((slot) => !slot.localDate || slot.localDate === activeDateId);
+      return slots.length > 0 ? [{ ...format, slots }] : [];
+    });
+    return formats.length > 0 ? [{ ...movie, formats }] : [];
+  });
   const [checkingSlotId, setCheckingSlotId] = useState<string | null>(null);
   const [slotError, setSlotError] = useState<string | null>(null);
   const detailRef = useRef<HTMLDivElement>(null);
@@ -91,14 +99,14 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
             <div className={panelStyles.heroFallbackBg} aria-hidden="true" />
           )}
           <div className={styles.billboardScrim} />
-          <div className={styles.billboardTag}>{cinema.billboardTag}</div>
+          {cinema.billboardTag && <div className={styles.billboardTag}>{cinema.billboardTag}</div>}
         </section>
 
         {/* 04. Venue Info & Amenities */}
         <section className={styles.venueInfoCard} aria-label="Thông tin và tiện ích rạp" data-cinema-reveal>
           <div className={styles.venueTopRow}>
             <h1 className={styles.venueName}>{cinema.name}</h1>
-            <span className={styles.statusBadge}>{cinema.statusText}</span>
+            {cinema.statusText && <span className={styles.statusBadge}>{cinema.statusText}</span>}
           </div>
 
           <div className={styles.addressRow}>
@@ -148,7 +156,8 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
                 key={d.id}
                 type="button"
                 className={`${styles.datePill} ${activeDateId === d.id ? styles.datePillActive : ''}`}
-                onClick={() => setActiveDateId(d.id)}
+                aria-pressed={activeDateId === d.id}
+                onClick={() => setSelectedDateId(d.id)}
               >
                 {d.label}
               </button>
@@ -158,12 +167,13 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
 
         {/* 06. Movies and Showtimes list */}
         <section className={styles.movieCardsList} aria-label="Danh sách phim và suất chiếu">
+          {movies.length === 0 && <p>Không có lịch chiếu đã xác nhận cho ngày này.</p>}
           {slotError && (
             <p role="alert" className={panelStyles.inlineAlert}>
               {slotError}
             </p>
           )}
-          {cinema.movies.map((movie) => (
+          {movies.map((movie) => (
             <article key={movie.id} className={styles.movieShowtimeCard}>
               <div className={styles.moviePosterCol} data-cinema-reveal>
                 {movie.posterUrl ? (
@@ -185,7 +195,7 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
                   {movie.ageRating} · {movie.durationMinutes} phút
                 </p>
                 <p className={styles.movieInfoText}>{movie.genres.join(', ')}</p>
-                <p className={styles.movieInfoText}>Đạo diễn: {movie.director}</p>
+                {movie.director && <p className={styles.movieInfoText}>Đạo diễn: {movie.director}</p>}
                 <p className={styles.movieInfoText}>{movie.language}</p>
                 <Link href={`/movies/${movie.slug}`} className={styles.detailLink}>
                   <span>Xem chi tiết phim</span>
@@ -203,9 +213,7 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
                     </div>
 
                     <div className={styles.slotsRow}>
-                      {group.slots
-                        .filter((slot) => !slot.localDate || slot.localDate === activeDateId)
-                        .map((slot) => {
+                      {group.slots.map((slot) => {
                           const isSoldOut =
                             slot.availabilityState === 'SOLD_OUT' ||
                             (slot.availableSeats !== null && slot.availableSeats <= 0);

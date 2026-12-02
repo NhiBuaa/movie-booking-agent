@@ -1,0 +1,24 @@
+{
+  "name": "@platform/edge-signer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Internal Edge Signer verifying Caddy client IP headers and issuing short-lived HMAC proof to Web BFF",
+  "type": "module",
+  "engines": {
+    "node": ">=24.19.0 <25"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "test:unit": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@platform/contracts": "*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  }
+}

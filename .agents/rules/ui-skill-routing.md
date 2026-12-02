@@ -28,7 +28,7 @@ Agents MUST activate skills strictly according to the current stage of UI develo
 | Stage | Focus Area | Skills / Tools | Output / Milestone |
 |---|---|---|---|
 | **1. Layout & Identity** | Visual hierarchy, spacing scale, typographic contrast, component structure, design token adherence. | `impeccable`<br/>*or* `design-taste-frontend` | Structured component layout conforming to `DESIGN.md` tokens; zero "AI-slop" or generic templates. |
-| **2. Interaction & Mechanics** | Micro-interactions, spring physics, click/press feedback, dropdowns/modals, non-blocking motion. | `emil-design-eng` or `animate` for Web; an available skill matching the chosen framework/platform for native. | High-craft interaction ergonomics, complete states (`Loading`, `Empty`, `Error`, `Success`). |
+| **2. Interaction & Mechanics** | Micro-interactions, spring physics, click/press feedback, dropdowns/modals, non-blocking motion. | Prioritize approved Sakuga variants in [ADR-0037](../../docs/06-decisions/0037-sakuga-vfx-for-interface-motion.md) & [Motion Design](../../docs/04-standards/motion-design.md) when a surface matches; otherwise `emil-design-eng` or `animate` for Web, and a skill matching the chosen framework/platform for native. | High-craft interaction ergonomics, complete states (`Loading`, `Empty`, `Error`, `Success`). |
 | **3. Live Verification & a11y** | Rendered UI, reflow, contrast, focus, screen reader and touch targets appropriate to the platform. | Available browser/DevTools tools for Web; simulator/emulator or device tools for native. | Rendered screenshot and task/a11y evidence with platform, size and evidence source stated. |
 | **4. Performance Optimization** | Frame budget, layout work and motion measured on the target platform. | `animation-performance` for Web; available profiling tools for the chosen native framework. | Measured results; Core Web Vitals where applicable to Web, device/emulator limits disclosed for native. |
 
@@ -48,8 +48,8 @@ Không suy một skill Web thành yêu cầu chọn framework Mobile; thiếu c�
 - If an agent identifies a gap in `DESIGN.md`, propose the token addition explicitly in the PR rather than inventing arbitrary ad-hoc hex codes or CSS values.
 
 ### 2.3 Zero Unapproved Dependencies (Không tự kéo thư viện)
-- **MUST NOT** install new icon libraries, external fonts, animation packages (e.g., Framer Motion), or CSS frameworks without explicit developer approval in the task Issue.
-- Adhere to the existing icon family and styling infrastructure already present in the codebase.
+- **MUST NOT** install new npm icon libraries, external fonts, animation packages (e.g., Framer Motion), or CSS frameworks without explicit developer approval in the task Issue.
+- Adhere to the existing icon family and styling infrastructure already present in the codebase; within approved scope, zero-dependency local MIT source adaptations covered by [ADR-0037](../../docs/06-decisions/0037-sakuga-vfx-for-interface-motion.md) (with attribution in [sakuga-vfx.txt](../../apps/customer-web/public/third-party-licenses/sakuga-vfx.txt)) are permitted.
 
 ### 2.4 Evidence Before Assertions (Bằng chứng thực tế)
 - **MUST NOT** claim "UI looks great", "responsive is clean", or "animation is smooth" based solely on reading code.

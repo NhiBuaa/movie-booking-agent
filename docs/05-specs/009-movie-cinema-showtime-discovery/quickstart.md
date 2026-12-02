@@ -30,7 +30,7 @@ $env:DEV_IDENTITY_PORT = '4310'
 $env:DEV_POSTGRES_PORT = '5439'
 $env:DEV_REDIS_PORT = '6389'
 $env:DEV_TRUSTED_WEB_ORIGINS = 'http://localhost:4300,http://127.0.0.1:4300'
-docker compose -p d01-qa -f docker-compose.dev.yml up -d --wait customer-web
+docker compose -p d01-qa -f docker-compose.dev.yml up -d --wait caddy
 $env:PLAYWRIGHT_BASE_URL = 'http://127.0.0.1:4300'
 npm run test:e2e --workspace=apps/customer-web
 ```
@@ -54,7 +54,7 @@ $env:DEV_CINEMA_CORE_URL = 'http://cinema-core:4022'
 $env:DEV_COMMUNITY_SERVICE_URL = 'http://community-service:4023'
 $env:DEV_DISCOVERY_STRICT_OWNERS = 'true'
 docker compose -p d01-qa -f docker-compose.dev.yml --profile d01 config --quiet
-docker compose -p d01-qa -f docker-compose.dev.yml --profile d01 up -d --build --wait customer-web catalog-service cinema-core community-service d01-debezium-init
+docker compose -p d01-qa -f docker-compose.dev.yml --profile d01 up -d --build --wait caddy catalog-service cinema-core community-service d01-debezium-init
 
 # 3. Kiểm tích hợp owner (Testcontainers + schema/seed + hợp đồng đọc/chẩn đoán/cá nhân hóa)
 npm run test:discovery:integration

@@ -596,6 +596,7 @@
   height: 16px;
   color: var(--color-fumo);
   pointer-events: none;
+  z-index: 2;
 }
 
 .inputField {
@@ -740,6 +741,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  z-index: 2;
 }
 
 .eyeBtn {
@@ -759,6 +761,12 @@
 
 .eyeBtn:hover {
   color: var(--color-bianco-ferrari);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .eyeBtn[data-sakuga-pressing] {
+    will-change: transform;
+  }
 }
 
 /* Password Strength Meter */
@@ -854,7 +862,6 @@
   border-radius: var(--radius-sharp);
   background-color: #161616;
   transition: background-color var(--transition-fast), border-color var(--transition-fast);
-  will-change: transform;
 }
 
 .sakugaCheckboxBox svg {
@@ -901,7 +908,6 @@
   .sakugaCheckboxBox,
   .sakugaCheckboxBox svg {
     transition: none;
-    will-change: auto;
   }
 }
 
@@ -945,7 +951,7 @@
   border-color: #b71c1c;
 }
 
-.submitBtn:active {
+.submitBtn:not([data-sakuga-primary-pressing]):not(:disabled):active {
   transform: var(--active-press-scale);
 }
 
@@ -1039,14 +1045,14 @@
 }
 
 .switchAuthLink {
-  color: #f0483e;
+  color: #ff6158;
   font-weight: 700;
   text-decoration: none;
   transition: color var(--transition-fast);
 }
 
 .switchAuthLink:hover {
-  color: #ff6961;
+  color: #ff857d;
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -1104,8 +1110,10 @@
 
 .timerRow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 8px 12px;
   font-size: 12px;
   color: var(--color-fumo);
   margin-bottom: 20px;
@@ -1120,18 +1128,45 @@
 }
 
 .resendBtn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   color: var(--color-bianco-ferrari);
   text-decoration: underline;
+  text-underline-offset: 3px;
   cursor: pointer;
   background: none;
   border: none;
   font-size: 12px;
+  transition: color var(--transition-fast);
+}
+
+.resendBtn:not(:disabled):hover {
+  color: #ff6961;
+}
+
+.resendBtn:disabled {
+  color: var(--color-piombo);
+  cursor: not-allowed;
+  text-decoration: none;
 }
 
 .resendBtnDisabled {
   color: var(--color-piombo);
   cursor: not-allowed;
   text-decoration: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .resendBtn:not([data-sakuga-pressing]):not(:disabled):active {
+    transform: var(--active-press-scale);
+  }
+
+  .resendBtn[data-sakuga-pressing] {
+    will-change: transform;
+  }
 }
 
 .supportHotlineBox {
@@ -1223,7 +1258,7 @@
   padding: 4px 10px;
   background-color: rgba(218, 41, 28, 0.16);
   border: 1px solid var(--color-rosso-corsa);
-  color: var(--color-rosso-corsa);
+  color: #ff857d;
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.05em;
@@ -1380,6 +1415,15 @@
   color: var(--color-bianco-ferrari);
 }
 
+.successTitle:focus {
+  outline: none;
+}
+
+.successTitle:focus-visible {
+  outline: 2px solid var(--color-bianco-ferrari);
+  outline-offset: 4px;
+}
+
 .successBody {
   margin: 0;
   font-size: 13.5px;
@@ -1480,6 +1524,8 @@
 .switcherTab:focus-visible,
 .socialBtn:focus-visible,
 .inputField:focus-visible,
+.otpBox:focus-visible,
+.resendBtn:focus-visible,
 .eyeBtn:focus-visible,
 .sakugaCheckboxInput:focus-visible + .sakugaCheckboxBox,
 .submitBtn:focus-visible,
@@ -1489,6 +1535,7 @@
 .termsInlineLink:focus-visible,
 .secondaryActionLink:focus-visible,
 .secondaryActionBtn:focus-visible,
+.resendBtn:focus-visible,
 .termsText a:focus-visible {
   outline: 2px solid var(--color-bianco-ferrari);
   outline-offset: 2px;
@@ -1573,6 +1620,28 @@
     align-items: flex-start;
     padding: 16px;
     gap: 12px;
+  }
+}
+
+@media (max-width: 400px) {
+  .mainContainer {
+    padding: 14px 12px 24px;
+  }
+  .authCard {
+    padding: 20px 14px;
+  }
+  .otpGrid {
+    gap: 5px;
+  }
+  .otpBox {
+    height: 46px;
+    font-size: 18px;
+    padding: 0;
+  }
+  .timerRow {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
   }
 }
 

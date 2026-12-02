@@ -416,6 +416,9 @@ describe('A-01 (007) Customer registration integration (PG 4-table tx, Redis rat
     });
     const rollbackResponse = await failingTxHandler({
       request: new Request('http://127.0.0.1:4010/api/v1/identity/register', { method: 'POST' }),
+      rawReq: {} as never,
+      pathname: '/api/v1/identity/register',
+      searchParams: new URLSearchParams(),
       bodyBuffer: Buffer.from(
         JSON.stringify({
           fullName: 'Rollback Check',
@@ -446,6 +449,9 @@ describe('A-01 (007) Customer registration integration (PG 4-table tx, Redis rat
     });
     const outageResponse = await blocklistDownHandler({
       request: new Request('http://127.0.0.1:4010/api/v1/identity/register', { method: 'POST' }),
+      rawReq: {} as never,
+      pathname: '/api/v1/identity/register',
+      searchParams: new URLSearchParams(),
       bodyBuffer: Buffer.from(
         JSON.stringify({
           fullName: 'Blocklist Outage',

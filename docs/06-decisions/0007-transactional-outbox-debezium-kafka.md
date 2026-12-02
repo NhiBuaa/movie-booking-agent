@@ -81,6 +81,21 @@ Luồng mục tiêu: **Core → PostgreSQL (nghiệp vụ + outbox cùng transac
 - Chưa pin phiên bản PostgreSQL, Debezium, Kafka/Connect, Java hoặc client Kafka cho NestJS.
   Cần kiểm tra ma trận tương thích trước triển khai; chưa chọn provider hay tạo tài nguyên trả phí.
 
+### Vận hành replication slot Identity
+
+- PostgreSQL Identity công bố sự kiện qua `identity_outbox_pub`. Connector dùng vai trò `identity_cdc` riêng với quyền replication và `SELECT` cho bảng Outbox. Quyền `SELECT` áp dụng cho cả các hàng `customer` cũ. Publication và truy vấn snapshot chỉ chuyển hàng `notification` sang Kafka. Giữ duy nhất publication dự kiến trong cơ sở dữ liệu này. PostgreSQL 16 dùng quyền replication ở mức vai trò và không cấp quyền riêng theo publication.
+- Trên production, đặt `IDENTITY_CDC_MAX_SLOT_WAL_KEEP_SIZE` theo dung lượng trống dành cho WAL và thời gian gián đoạn cho phép. Cấu hình khởi điểm là `2GB`. Theo dõi dung lượng trống, khoảng cách từ `restart_lsn` đến WAL hiện tại, `safe_wal_size`, `wal_status` và thời gian slot không hoạt động. Cảnh báo trước khi slot chạm giới hạn hoặc ổ đĩa thiếu chỗ. PostgreSQL kiểm giới hạn WAL giữ lại tại checkpoint.
+
+```sql
+SELECT slot_name, active, wal_status, safe_wal_size,
+       pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) AS retained_wal_bytes
+FROM pg_replication_slots
+WHERE slot_name = 'debezium_identity_outbox_slot';
+```
+
+- Nếu slot còn tiếp tục được, khôi phục connector rồi kiểm `confirmed_flush_lsn` tiến lên và hàng chờ Notification giảm. Nếu slot báo `lost`, dừng connector và ghi lại offset cùng các ID sự kiện chưa đối soát. Thử tái tạo slot và snapshot lọc Outbox trong môi trường cô lập. Đối soát sự kiện với bảng chống trùng và các OTP còn hiệu lực trước khi Ops áp dụng quy trình khôi phục production. Ghi nhận phần dữ liệu thiếu nếu Outbox đã hết hạn. Tránh xóa slot hoặc reset offset đang dùng khi chưa có kế hoạch phục hồi được duyệt.
+- Khi đổi mật khẩu CDC, cập nhật biến môi trường, chạy lại job cấp quyền và nạp lại tiến trình Connect để dùng giá trị mới. Kiểm task chạy lại và offset tiếp tục tiến từ mốc cũ.
+
 ### Chi phí
 
 Apache Kafka/Kafka Connect và Debezium mã nguồn mở dùng giấy phép Apache 2.0, không thu phí

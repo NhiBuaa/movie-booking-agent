@@ -8,13 +8,17 @@ import type {
   MovieSummaryDto,
 } from '@platform/contracts';
 import { MovieAgeRating, MovieFormat } from '@platform/contracts';
-import { MOVIES_FIXTURE } from '../features/discovery/model/discovery-fixtures.ts';
-import { CHUYEN_TAU_CUOI_HE_FIXTURE } from '../features/movie-details/model/movie-fixtures.ts';
+import { CINEMAS_FIXTURE, MOVIES_FIXTURE } from '../features/discovery/model/discovery-fixtures.ts';
+import { ALL_MOVIE_DETAILS, CHUYEN_TAU_CUOI_HE_FIXTURE } from '../features/movie-details/model/movie-fixtures.ts';
+import type { DaySchedule } from '../features/movie-details/model/types.ts';
 import {
   CINEMA_DIRECTORY_FIXTURES,
   CINEMA_DETAIL_FIXTURES,
 } from '../features/cinemas/model/cinema-fixtures.ts';
-import type { CinemaDetail } from '../features/cinemas/model/types.ts';
+import type { CinemaDetail, CinemaScheduleDay, CinemaVenue } from '../features/cinemas/model/types.ts';
+
+const PUBLISHED_SHOWTIME_MOVIES = Array.from(new Set(Object.values(ALL_MOVIE_DETAILS)))
+  .filter((movie) => movie.schedule.length > 0);
 
 export interface ShowtimeSlotDetails {
   showtimeId: string; // Canonical unique inventory ID
@@ -51,6 +55,7 @@ export function resolveCanonicalCinemaId(rawCinemaId?: string | null): string | 
   if (
     norm === 'cgv-dong-khoi' ||
     norm === 'cgv-vincom-dong-khoi' ||
+    norm === 'cinema-dong-khoi' ||
     norm === 'dong-khoi' ||
     norm === 'vincom-dong-khoi'
   ) {
@@ -61,6 +66,7 @@ export function resolveCanonicalCinemaId(rawCinemaId?: string | null): string | 
   if (
     norm === 'cgv-landmark' ||
     norm === 'cgv-vincom-landmark-81' ||
+    norm === 'cinema-landmark-81' ||
     norm === 'landmark' ||
     norm === 'landmark-81'
   ) {
@@ -110,7 +116,10 @@ export function resolveCanonicalShowtime(showtimeId: string): ShowtimeSlotDetail
   // Handle synthetic test alias BK-2026-CHUYENTAU -> maps to slot-dk-04-1 (review requirement)
   const targetLookup = normId === 'bk-2026-chuyentau' ? 'slot-dk-04-1' : normId;
 
-  for (const day of CHUYEN_TAU_CUOI_HE_FIXTURE.schedule) {
+  const publishedDays = PUBLISHED_SHOWTIME_MOVIES.flatMap((movie) =>
+    movie.schedule.map((day) => ({ movie, day }))
+  );
+  for (const { day, movie } of publishedDays) {
     for (const cinema of day.cinemas) {
       const canonicalCinemaId = resolveCanonicalCinemaId(cinema.cinemaId) || cinema.cinemaId.toLowerCase();
 
@@ -140,11 +149,11 @@ export function resolveCanonicalShowtime(showtimeId: string): ShowtimeSlotDetail
           return {
             showtimeId: `${cinema.cinemaId}-${slot.id}`,
             canonicalShowtimeId: `${cinema.cinemaId}-${slot.id}`,
-            movieId: 'chuyen-tau-cuoi-he',
-            movieTitle: CHUYEN_TAU_CUOI_HE_FIXTURE.title,
-            movieSlug: CHUYEN_TAU_CUOI_HE_FIXTURE.slug,
-            posterUrl: CHUYEN_TAU_CUOI_HE_FIXTURE.posterUrl,
-            durationMinutes: CHUYEN_TAU_CUOI_HE_FIXTURE.durationMinutes,
+            movieId: movie.id,
+            movieTitle: movie.title,
+            movieSlug: movie.slug,
+            posterUrl: movie.posterUrl,
+            durationMinutes: movie.durationMinutes,
             format,
             cinemaId: cinema.cinemaId,
             cinemaName: cinema.cinemaName,
@@ -243,38 +252,12 @@ export function listMovies(query?: MovieFilterQuery): MovieSummaryDto[] {
     items = items.filter((m) => m.status === query.status);
   }
 
-  // Relational filter: Cinema showtime availability
-  if (query?.cinemaId) {
-    const canonicalFilterCinema = resolveCanonicalCinemaId(query.cinemaId);
-    if (!canonicalFilterCinema) {
-      items = [];
-    } else {
-      items = items.filter((m) => {
-        // In current fixtures, only chuyen-tau-cuoi-he has scheduled showtimes at known cinemas
-        if (m.slug === 'chuyen-tau-cuoi-he') {
-          return CHUYEN_TAU_CUOI_HE_FIXTURE.schedule.some((day) =>
-            day.cinemas.some((c) => {
-              const cCanonical = resolveCanonicalCinemaId(c.cinemaId);
-              return cCanonical === canonicalFilterCinema;
-            })
-          );
-        }
-        return false;
-      });
-    }
-  }
-
-  // Relational filter: Date showtime availability (strict exact match, no substring matching)
-  if (query?.date) {
-    const targetDate = query.date.trim();
-    items = items.filter((m) => {
-      if (m.slug === 'chuyen-tau-cuoi-he') {
-        return CHUYEN_TAU_CUOI_HE_FIXTURE.schedule.some(
-          (day) => day.date === targetDate
-        );
-      }
-      return false;
-    });
+  if (query?.cinemaId || query?.date) {
+    items = items.filter((movie) => getShowtimes({
+      movieId: movie.slug,
+      cinemaId: query.cinemaId,
+      date: query.date,
+    }).length > 0);
   }
 
   if (query?.page && query?.limit) {
@@ -311,7 +294,7 @@ export function getMovieByIdOrSlug(idOrSlug: string): MovieDetailDto | null {
       status: 'NOW_SHOWING',
       createdAt: '2026-11-01T00:00:00.000Z',
       updatedAt: '2026-11-04T00:00:00.000Z',
-      totalShowtimesCount: 18,
+      totalShowtimesCount: raw.schedule.flatMap((day) => day.cinemas.flatMap((cinema) => cinema.slots)).length,
     };
   }
 
@@ -321,6 +304,7 @@ export function getMovieByIdOrSlug(idOrSlug: string): MovieDetailDto | null {
 
   if (!summary) return null;
 
+  const schedule = getShowtimes({ movieId: norm });
   return {
     ...summary,
     director: 'Đạo diễn Minh An',
@@ -328,7 +312,7 @@ export function getMovieByIdOrSlug(idOrSlug: string): MovieDetailDto | null {
     synopsis: `Mô tả tóm tắt cho bộ phim ${summary.title}.`,
     createdAt: '2026-11-01T00:00:00.000Z',
     updatedAt: '2026-11-04T00:00:00.000Z',
-    totalShowtimesCount: 6,
+    totalShowtimesCount: schedule.flatMap((day) => day.cinemas.flatMap((cinema) => cinema.slots)).length,
   };
 }
 
@@ -430,23 +414,30 @@ export function getShowtimes(query?: {
   format?: MovieFormat;
   status?: string;
 }): DayScheduleDto[] {
-  // If movieId specified and doesn't match chuyen-tau-cuoi-he, return empty array
-  if (query?.movieId) {
-    const mId = query.movieId.trim().toLowerCase();
-    if (mId !== 'chuyen-tau-cuoi-he' && mId !== 'movie-1') {
-      return [];
+  const movieKey = query?.movieId?.trim().toLowerCase();
+  const movies = movieKey
+    ? PUBLISHED_SHOWTIME_MOVIES.filter((movie) =>
+        Object.hasOwn(ALL_MOVIE_DETAILS, movieKey) && ALL_MOVIE_DETAILS[movieKey] === movie)
+    : PUBLISHED_SHOWTIME_MOVIES;
+  const days = new Map<string, DaySchedule>();
+  for (const movie of movies) {
+    for (const day of movie.schedule) {
+      // Strict exact date match (e.g. "04/11", no substring matching like "2099-04/11").
+      if (query?.date && day.date !== query.date.trim()) continue;
+      const merged = days.get(day.date) ?? { ...day, cinemas: [] };
+      for (const cinema of day.cinemas) {
+        const existing = merged.cinemas.find((group) => group.cinemaId === cinema.cinemaId);
+        if (existing) {
+          existing.slots.push(...cinema.slots);
+        } else {
+          merged.cinemas.push({ ...cinema, slots: [...cinema.slots] });
+        }
+      }
+      days.set(day.date, merged);
     }
   }
 
-  let rawSchedule = CHUYEN_TAU_CUOI_HE_FIXTURE.schedule;
-
-  if (query?.date) {
-    const qDate = query.date.trim();
-    // Strict exact date match (e.g. "04/11", no substring matching like "2099-04/11")
-    rawSchedule = rawSchedule.filter((d) => d.date === qDate);
-  }
-
-  return rawSchedule
+  return Array.from(days.values())
     .map((day) => {
       let cinemas = day.cinemas;
       if (query?.cinemaId) {
@@ -516,4 +507,67 @@ export function getShowtimes(query?: {
       };
     })
     .filter((day) => day.cinemas.length > 0);
+}
+
+export function getQuickBookingShowtimes() {
+  return PUBLISHED_SHOWTIME_MOVIES.flatMap((movie) =>
+    getShowtimes({ movieId: movie.id }).flatMap((day) =>
+      day.cinemas.flatMap((cinema) => cinema.slots
+        .filter((slot) => slot.status !== 'sold_out')
+        .map((slot) => ({
+          id: slot.showtimeId,
+          label: `${slot.time} · ${slot.format}`,
+          time: slot.time,
+          movieId: movie.id,
+          movieName: movie.title,
+          cinemaId: cinema.cinemaId,
+          cinemaName: cinema.cinemaName,
+          date: day.date,
+          dateLabel: `${day.dayOfWeek} · ${day.date}`,
+        }))
+      )
+    )
+  );
+}
+
+export function getCinemaVenue(idOrSlug: string): CinemaVenue | null {
+  const details = getCinemaByIdOrSlug(idOrSlug);
+  if (details) {
+    return {
+      ...details,
+      billboardImageUrl: details.billboardImageUrl ?? details.imageUrl,
+      billboardTag: CINEMA_DETAIL_FIXTURES[details.id]?.billboardTag,
+    };
+  }
+
+  const cinemaId = resolveCanonicalCinemaId(idOrSlug);
+  const publishedCinema = cinemaId ? getShowtimes({ cinemaId })[0]?.cinemas[0] : undefined;
+  if (publishedCinema) {
+    const { cinemaId: id, cinemaName: name, address } = publishedCinema;
+    return { id, name, address };
+  }
+
+  const featured = CINEMAS_FIXTURE.find(({ id }) => id === idOrSlug);
+  return featured ? { id: featured.id, name: featured.name, address: featured.address } : null;
+}
+
+export function getCinemaSchedule(cinemaId: string): CinemaScheduleDay[] {
+  const days = new Map<string, CinemaScheduleDay>();
+  for (const { id, title, slug, posterUrl, ageRating, durationMinutes, genres, director } of PUBLISHED_SHOWTIME_MOVIES) {
+    for (const day of getShowtimes({ cinemaId, movieId: id })) {
+      const schedule = days.get(day.date) ?? {
+        date: day.date,
+        label: `${day.dayOfWeek} · ${day.date}`,
+        movies: [],
+      };
+      const slots = day.cinemas.flatMap((cinema) => cinema.slots);
+      const groups = Array.from(
+        Map.groupBy(slots, (slot) => `${slot.format} · ${slot.auditoriumName}`),
+        ([label, slots]) => ({ label, slots })
+      );
+      schedule.movies.push({ id, title, slug, posterUrl, ageRating, durationMinutes, genres, director, groups });
+      days.set(day.date, schedule);
+    }
+  }
+  return Array.from(days.values());
 }

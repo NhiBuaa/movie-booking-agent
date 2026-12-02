@@ -52,6 +52,9 @@ export function VerifiedSelectionGateView({ data }: VerifiedSelectionGateViewPro
     );
   }
 
+  const verificationHref = data.returnToPath
+    ? `/auth/verify-email?returnTo=${encodeURIComponent(data.returnToPath)}`
+    : '/auth/verify-email';
   const sel = data.selectionResult;
   if (data.mode === 'VERIFIED_HANDOFF' && sel?.eligibleForBooking) {
     return (
@@ -109,6 +112,11 @@ export function VerifiedSelectionGateView({ data }: VerifiedSelectionGateViewPro
           </div>
 
           <div className={styles.actionRow}>
+            {data.requiresEmailVerification && (
+              <Link href={verificationHref} className={styles.btnSecondary}>
+                Xác minh email
+              </Link>
+            )}
             {sel.movie && (
               <Link
                 href={`/movies/${encodeURIComponent(sel.movie.slug)}`}
@@ -137,6 +145,7 @@ export function VerifiedSelectionGateView({ data }: VerifiedSelectionGateViewPro
   const loginHref = data.returnToPath
     ? `/auth/login?next=${encodeURIComponent(data.returnToPath)}`
     : '/auth/login';
+  const needsVerification = data.issues.includes('EMAIL_VERIFICATION_REQUIRED');
 
   return (
     <main className={styles.pageContainerNarrow}>
@@ -154,8 +163,8 @@ export function VerifiedSelectionGateView({ data }: VerifiedSelectionGateViewPro
         )}
         <div className={styles.actionRow}>
           {needsAuthOrVerification && (
-            <Link href={loginHref} className={styles.btnPrimary}>
-              Đăng nhập / Xác minh tài khoản (A-02)
+            <Link href={needsVerification ? verificationHref : loginHref} className={styles.btnPrimary}>
+              {needsVerification ? 'Xác minh email' : 'Đăng nhập'}
             </Link>
           )}
           <Link href="/" className={needsAuthOrVerification ? styles.btnSecondary : styles.btnPrimary}>

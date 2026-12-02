@@ -330,7 +330,7 @@ Xem [chuẩn chuyển động](docs/04-standards/motion-design.md) để chọn 
 | **S17 / S18 — Cinema Directory & Details** (`/cinemas`, `/cinemas/:id`) | Kiến trúc sảnh rạp sang trọng | Ảnh phòng chiếu IMAX màn hình vòm, danh sách phòng và tiện ích | **Restrained:** Ảnh phóng nhẹ khi hover. Ở S18, phần giới thiệu và cụm ảnh hé lộ khi cuộn | Bản đồ và danh sách phòng chiếu dễ tra cứu. Lịch chiếu và điều hướng đặt vé sẵn sàng ngay |
 | **S22A / S22B — Trailers & Gallery** | Mosaic 5 cột bất đối xứng | Ảnh tĩnh 16:9 sắc cạnh, video player tối giản viền chrome | **Expressive:** Mở rộng ảnh mượt trong không gian phẳng | Không gây sụt giảm khung hình khi lướt qua 15 ảnh lớn |
 | **S27 — Profile & Preferences** (`/profile`) | Form quản trị cá nhân sắc gọn | Các chip chọn sở thích (IMAX, Sweetbox...), thông tin CineGold VIP | **Restrained:** Phản hồi lưu tức thì | Tùy chọn lưu chuẩn xác làm dữ liệu cho Buaa AI |
-| **S30 / S31 — Authentication** (`/auth/login`) | Phân đôi màn hình: Trái ảnh, Phải form | Nửa trái: Backdrop điện ảnh tĩnh; Nửa phải: Form đăng nhập tối giản | **Minimal:** Trường nhập liệu và OTP sắc bén, bảo mật | Hỗ trợ điều hướng bàn phím hoàn hảo |
+| **S30 / S31 — Authentication** (`/auth/login`, `/auth/register`, `/auth/forgot-password`) | Phân đôi màn hình: Trái ảnh, Phải form | Nửa trái: Backdrop điện ảnh tĩnh (đăng nhập/đăng ký) hoặc hướng dẫn 3 bước tập trung (`/auth/forgot-password`); Nửa phải: Form xác thực tối giản | **Minimal + Sakuga VFX:** Sakuga `Input` cho các ô nhập & 6 ô OTP, `Button – Primary` cho CTA chính, `Button – Secondary` cho nút phụ/ẩn-hiện mật khẩu, `Tabs` & `Checkbox` ([ADR-0037](docs/06-decisions/0037-sakuga-vfx-for-interface-motion.md)) | Hỗ trợ điều hướng bàn phím hoàn hảo |
 | **Organizer Web & Mobile** | Mật độ thông tin cao (High Density) | Bảng biểu sắc gọn, thanh trạng thái phòng chiếu, camera quét QR | **Minimal:** Không hiệu ứng thừa; tối ưu 100% cho tốc độ quét vé | Quản lý suất chiếu và soát vé thời gian thực |
 | **Customer Mobile Native** | Trải nghiệm Native iOS/Android | Thao tác chạm vuốt mượt mà, lưu vé offline vào bộ nhớ mã hóa | **Restrained:** Cử chỉ bản địa (swipe back, pull to refresh) | Xuất trình vé QR offline mượt mà không cần mạng |
 
@@ -346,7 +346,7 @@ Tạo component thẻ phim theo chuẩn Ferrari Dark Cinema (Cinematic Kinetic E
 - Khung thẻ: Nền #181818, border-radius 0px, viền hairline 1px solid #303030.
 - Hình ảnh: Poster phim tỷ lệ chuẩn 2:3 sắc cạnh, không bo góc, tràn sát mép trên thẻ.
 - Typography: Tiêu đề phim 16px Inter weight 600 Title Case màu #ffffff. Nhãn thể loại và thời lượng 11px uppercase tracking 0.08em màu #8f8f8f. Điểm CineScore hiển thị kèm icon ngôi sao nhỏ màu #ffffff.
-- Hiệu ứng tương tác: Khi hover, thẻ tăng nhẹ scale(1.025), viền hairline chuyển sang màu đỏ #da291c trong 180ms cubic-bezier(0.2, 0, 0, 1). Active press co nhẹ scale(0.98) trong 80ms.
+- Hiệu ứng tương tác: Khi hover, thẻ tăng nhẹ scale(1.025), viền hairline chuyển sang màu đỏ #da291c trong 180ms cubic-bezier(0.2, 0, 0, 1). Active press co nhẹ scale(0.98) trong 120ms (`--motion-duration-micro`, `--active-press-scale`).
 ```
 
 ### Prompt 02 — Hero Banner Điện Ảnh Tràn Viền (Full-Bleed Hero Panel)
