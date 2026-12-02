@@ -16,6 +16,8 @@ COPY --chown=node:node packages/ui/package.json ./packages/ui/package.json
 COPY --chown=node:node services/cinema-core/package.json ./services/cinema-core/package.json
 COPY --chown=node:node services/edge-signer/package.json ./services/edge-signer/package.json
 COPY --chown=node:node services/identity-service/package.json ./services/identity-service/package.json
+COPY --chown=node:node services/catalog-service/package.json ./services/catalog-service/package.json
+COPY --chown=node:node services/community-service/package.json ./services/community-service/package.json
 COPY --chown=node:node services/notification-service/package.json ./services/notification-service/package.json
 RUN npm ci --ignore-scripts
 COPY --chown=node:node services/identity-service/tests/helpers/tls-certificate.ts ./services/identity-service/tests/helpers/tls-certificate.ts

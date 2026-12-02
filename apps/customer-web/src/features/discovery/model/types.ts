@@ -38,6 +38,7 @@ export interface ReviewItem {
   rating: string;
   sentiment: string;
   quote: string;
+  movieSlug?: string;
 }
 
 export interface QuickBookingSelection {

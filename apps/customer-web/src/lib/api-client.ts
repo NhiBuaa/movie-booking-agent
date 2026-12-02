@@ -63,9 +63,22 @@ async function requestJson<T>(
 
 export const apiClient = {
   movies: {
-    list: (query?: MovieFilterQuery) => {
+    list: async (query?: MovieFilterQuery): Promise<MovieSummaryDto[]> => {
+      if (query?.q) {
+        const page = await requestJson<{ items?: MovieSummaryDto[] }>('/api/discovery/search', {
+          method: 'POST',
+          body: JSON.stringify({
+            query: query.q,
+            ...(query.genre ? { genres: [query.genre] } : {}),
+            ...(query.cinemaId ? { cinemaIds: [query.cinemaId] } : {}),
+            ...(query.format ? { formats: [query.format] } : {}),
+            ...(query.date ? { localDate: query.date } : {}),
+            ...(query.limit ? { limit: query.limit } : {}),
+          }),
+        });
+        return page.items ?? [];
+      }
       const sp = new URLSearchParams();
-      if (query?.q) sp.set('q', query.q);
       if (query?.genre) sp.set('genre', query.genre);
       if (query?.cinemaId) sp.set('cinemaId', query.cinemaId);
       if (query?.format) sp.set('format', query.format);

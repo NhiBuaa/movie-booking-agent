@@ -157,6 +157,9 @@ export async function startRealAuthE2EStack(): Promise<RealE2EStack> {
       env: {
         ...process.env,
         NODE_ENV: 'production',
+        DISCOVERY_STRICT_OWNERS: 'false',
+        CATALOG_SERVICE_URL: '',
+        CINEMA_CORE_URL: '',
         IDENTITY_SERVICE_URL: readyInfo.identityBaseUrl,
         IDENTITY_MTLS_REQUIRED: 'true',
         IDENTITY_MTLS_CERT_PEM: '',
@@ -181,7 +184,7 @@ export async function startRealAuthE2EStack(): Promise<RealE2EStack> {
   );
 
   try {
-    await waitForHttpReady(`http://127.0.0.1:${nextPort}/api/movies`, 25_000);
+    await waitForHttpReady(`http://127.0.0.1:${nextPort}/auth/login`, 25_000);
   } catch (err) {
     nextProc.kill('SIGKILL');
     await fetch(`${readyInfo.controlUrl}/shutdown`, { method: 'POST' }).catch(() => undefined);

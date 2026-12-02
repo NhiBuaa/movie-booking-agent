@@ -232,7 +232,7 @@ export const ForgotPasswordStepOtp: React.FC<ForgotPasswordStepOtpProps> = ({
         <p className={styles.guestRecoveryTitle}>
           Chưa truy cập được hộp thư ngay lúc này? Bạn có thể tiếp tục xem lịch chiếu.
         </p>
-        <Link href="/movies" className={styles.guestBtn} style={{ minHeight: 44 }} data-testid="recovery-guest-discovery-btn">
+        <Link href="/" className={styles.guestBtn} style={{ minHeight: 44 }} data-testid="recovery-guest-discovery-btn">
           Khám phá phim với tư cách Khách
         </Link>
       </div>

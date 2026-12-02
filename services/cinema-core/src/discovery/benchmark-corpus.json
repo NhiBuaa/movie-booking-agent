@@ -1,0 +1,59 @@
+[
+  {
+    "id": "bench_01",
+    "category": "exact_title",
+    "query": "Chuyến tàu cuối hè",
+    "expectedMovieIds": ["mov_chuyen_tau_cuoi_he"],
+    "forbiddenMovieIds": ["mov_phim_tam_ngung"]
+  },
+  {
+    "id": "bench_02",
+    "category": "alias_no_diacritics",
+    "query": "Chuyen tau dem",
+    "expectedMovieIds": ["mov_chuyen_tau_cuoi_he"],
+    "forbiddenMovieIds": ["mov_phim_tam_ngung"]
+  },
+  {
+    "id": "bench_03",
+    "category": "typo_title",
+    "query": "Thanh pho khong ngu",
+    "expectedMovieIds": ["mov_thanh_pho_khong_ngu"],
+    "forbiddenMovieIds": ["mov_phim_tam_ngung"]
+  },
+  {
+    "id": "bench_04",
+    "category": "mood_semantic",
+    "query": "phim nhạc công ký ức trên tàu đêm ven biển",
+    "expectedMovieIds": ["mov_chuyen_tau_cuoi_he"],
+    "forbiddenMovieIds": ["mov_phim_tam_ngung"]
+  },
+  {
+    "id": "bench_05",
+    "category": "mood_semantic",
+    "query": "phim trinh thám mật mã đèn neon ban đêm Sài Gòn",
+    "expectedMovieIds": ["mov_thanh_pho_khong_ngu"],
+    "forbiddenMovieIds": ["mov_phim_tam_ngung"]
+  },
+  {
+    "id": "bench_06",
+    "category": "mood_semantic",
+    "query": "phim tình cảm nhẹ nhàng sương mù đồi thông",
+    "expectedMovieIds": ["mov_mot_ngay_o_da_lat"],
+    "forbiddenMovieIds": ["mov_phim_tam_ngung"]
+  },
+  {
+    "id": "bench_07",
+    "category": "facet_filter",
+    "query": "IMAX",
+    "localDate": "2026-12-05",
+    "expectedMovieIds": ["mov_chuyen_tau_cuoi_he", "mov_thanh_pho_khong_ngu", "mov_ben_kia_bau_troi"],
+    "forbiddenMovieIds": ["mov_phim_tam_ngung"]
+  },
+  {
+    "id": "bench_08",
+    "category": "unpublished_negative",
+    "query": "Phim tam ngung",
+    "expectedMovieIds": [],
+    "forbiddenMovieIds": ["mov_phim_tam_ngung"]
+  }
+]

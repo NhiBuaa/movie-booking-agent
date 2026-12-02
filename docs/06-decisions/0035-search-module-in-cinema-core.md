@@ -49,7 +49,7 @@ chứng minh cần thêm Search Service độc lập ở bản đầu.
 ## Consequences
 
 - Chưa triển khai API, consumer/job hoặc profile/ranker. Cần đặc tả schema, quyền sở hữu profile/tín hiệu,
-  data policy, contracts, pool/queue limits, quota/cache/deadline và chính sách phục hồi.
+  cơ chế thực thi chính sách dữ liệu, contracts, pool/queue limits, quota/cache/deadline và cơ chế phục hồi. Hành vi dự phòng đã duyệt khi chỉ mục gián đoạn và giới hạn dữ liệu D-01 được ghi tại [Clarifications 2026-11-30](../05-specs/009-movie-cinema-showtime-discovery/spec.md#clarifications).
 - Kiểm correctness bộ lọc/visibility, nguyên tắc query-first, event trùng/đảo thứ tự, job cũ/unpublish,
   indexing lag, lexical fallback, cache identity isolation và tác động tải search lên giao dịch.
   Chưa đo relevance/latency/tài nguyên hoặc xác nhận tích hợp runtime.

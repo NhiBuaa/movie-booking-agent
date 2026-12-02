@@ -230,6 +230,12 @@ services:
       INTERNAL_SERVICE_KEY: ${DEV_INTERNAL_SERVICE_KEY:-dev_only_internal_service_key_32_characters_ok}
       CINEMA_CORE_WEBHOOK_SECRET: ${DEV_CINEMA_CORE_WEBHOOK_SECRET:-dev_only_cinema_core_webhook_secret_32_chars}
       CINEMA_CORE_TICKET_SECRET: ${DEV_CINEMA_CORE_TICKET_SECRET:-dev_only_cinema_core_ticket_secret_32_chars_ok}
+      CATALOG_SERVICE_URL: ${DEV_CATALOG_SERVICE_URL:-}
+      CINEMA_CORE_URL: ${DEV_CINEMA_CORE_URL:-}
+      COMMUNITY_SERVICE_URL: ${DEV_COMMUNITY_SERVICE_URL:-}
+      DISCOVERY_STRICT_OWNERS: ${DEV_DISCOVERY_STRICT_OWNERS:-false}
+      DISCOVERY_LEASE_SIGNING_SECRET: ${DEV_DISCOVERY_LEASE_SIGNING_SECRET:-dev_only_discovery_lease_signing_secret_32_chars}
+      DIAGNOSTIC_EXPORT_TOKEN: ${DEV_DIAGNOSTIC_EXPORT_TOKEN:-}
     volumes:
       - ./apps/customer-web/src:/app/apps/customer-web/src
       - ./apps/customer-web/public:/app/apps/customer-web/public:ro
@@ -405,6 +411,329 @@ services:
       identity-cdc-provision:
         condition: service_completed_successfully
 
+  d01-postgres:
+    image: postgres:16-alpine
+    profiles: ["d01"]
+    command:
+      - "postgres"
+      - "-c"
+      - "wal_level=logical"
+      - "-c"
+      - "max_wal_senders=6"
+      - "-c"
+      - "max_replication_slots=6"
+    environment:
+      POSTGRES_USER: ${DEV_D01_PG_ADMIN_USER:-d01_admin}
+      POSTGRES_PASSWORD: ${DEV_D01_PG_ADMIN_PASS:-d01_admin_local_pass}
+      POSTGRES_DB: postgres
+    ports:
+      - "127.0.0.1:${DEV_D01_POSTGRES_PORT:-5441}:5432"
+    volumes:
+      - ./infra/d01/postgres/init:/docker-entrypoint-initdb.d:ro
+      - d01_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DEV_D01_PG_ADMIN_USER:-d01_admin} -d catalog_dev"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  d01-fence-postgres:
+    image: postgres:16-alpine
+    profiles: ["d01"]
+    environment:
+      POSTGRES_USER: ${DEV_D01_FENCE_ADMIN_USER:-d01_fence_admin}
+      POSTGRES_PASSWORD: ${DEV_D01_FENCE_ADMIN_PASS:-d01_fence_admin_local_pass}
+      POSTGRES_DB: postgres
+    ports:
+      - "127.0.0.1:${DEV_D01_FENCE_POSTGRES_PORT:-5442}:5432"
+    volumes:
+      - ./infra/d01/fence-postgres/init:/docker-entrypoint-initdb.d:ro
+      - d01_fence_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DEV_D01_FENCE_ADMIN_USER:-d01_fence_admin} -d discovery_fence_dev"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  d01-redis:
+    image: redis:7-alpine
+    profiles: ["d01"]
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${DEV_D01_REDIS_PORT:-6391}:6379"
+    volumes:
+      - d01_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  typesense:
+    image: typesense/typesense:27.1
+    profiles: ["d01"]
+    environment:
+      TYPESENSE_API_KEY: ${DEV_TYPESENSE_API_KEY:-dev_only_typesense_api_key_d01_local}
+      TYPESENSE_DATA_DIR: /data
+      TYPESENSE_ENABLE_CORS: "false"
+    ports:
+      - "127.0.0.1:${DEV_TYPESENSE_PORT:-8118}:8108"
+    volumes:
+      - d01_typesense_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c \"exec 3<>/dev/tcp/127.0.0.1/8108 && printf 'GET /health HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q 'true' <&3\""]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 10
+
+  d01-kafka:
+    image: apache/kafka:3.9.0
+    profiles: ["d01"]
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: "broker,controller"
+      KAFKA_LISTENERS: "PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094"
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://d01-kafka:9092,EXTERNAL://localhost:${DEV_D01_KAFKA_PORT:-9094}"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT"
+      KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_INTER_BROKER_LISTENER_NAME: "PLAINTEXT"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@d01-kafka:9093"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+    ports:
+      - "127.0.0.1:${DEV_D01_KAFKA_PORT:-9094}:9094"
+    volumes:
+      - d01_kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 15s
+      retries: 10
+
+  d01-kafka-init:
+    image: apache/kafka:3.9.0
+    profiles: ["d01"]
+    depends_on:
+      d01-kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: d01-kafka:9092
+      KAFKA_TOPIC_PREFIX: ${D01_KAFKA_TOPIC_PREFIX:-d01}
+    volumes:
+      - ./infra/d01/kafka/create-topics.sh:/scripts/create-topics.sh:ro
+    entrypoint: ["/bin/sh", "/scripts/create-topics.sh"]
+    restart: "no"
+
+  d01-debezium:
+    image: quay.io/debezium/connect:3.0
+    profiles: ["d01"]
+    depends_on:
+      d01-postgres:
+        condition: service_healthy
+      d01-kafka:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${DEV_D01_DEBEZIUM_PORT:-8084}:8083"
+    environment:
+      BOOTSTRAP_SERVERS: d01-kafka:9092
+      GROUP_ID: ${D01_KAFKA_TOPIC_PREFIX:-d01}-debezium-connect
+      CONFIG_STORAGE_TOPIC: ${D01_KAFKA_TOPIC_PREFIX:-d01}.debezium.configs
+      OFFSET_STORAGE_TOPIC: ${D01_KAFKA_TOPIC_PREFIX:-d01}.debezium.offsets
+      STATUS_STORAGE_TOPIC: ${D01_KAFKA_TOPIC_PREFIX:-d01}.debezium.statuses
+      CONFIG_STORAGE_REPLICATION_FACTOR: "1"
+      OFFSET_STORAGE_REPLICATION_FACTOR: "1"
+      STATUS_STORAGE_REPLICATION_FACTOR: "1"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8083/connectors || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 12
+
+  catalog-migrate:
+    build:
+      context: .
+      dockerfile: services/catalog-service/Dockerfile
+      target: dev
+    profiles: ["d01"]
+    environment:
+      NODE_ENV: development
+      CATALOG_DATABASE_URL: ${DEV_CATALOG_DATABASE_URL:-postgresql://catalog_owner:catalog_dev_local_pass@d01-postgres:5432/catalog_dev}
+      SEED_D01_FIXTURES: ${D01_AUTO_SEED:-true}
+    command: ["npx", "tsx", "src/db/migrate.ts"]
+    depends_on:
+      d01-postgres:
+        condition: service_healthy
+    restart: "no"
+
+  d01-debezium-init:
+    image: node:24.19.0-slim
+    profiles: ["d01"]
+    depends_on:
+      d01-debezium:
+        condition: service_healthy
+      d01-kafka-init:
+        condition: service_completed_successfully
+      catalog-migrate:
+        condition: service_completed_successfully
+    environment:
+      DEBEZIUM_CONNECT_URL: http://d01-debezium:8083
+      KAFKA_TOPIC_PREFIX: ${D01_KAFKA_TOPIC_PREFIX:-d01}
+      CATALOG_PG_HOST: d01-postgres
+      CATALOG_PG_PORT: "5432"
+      CATALOG_PG_DB: catalog_dev
+      DEBEZIUM_PG_USER: debezium_cdc
+      DEBEZIUM_PG_PASSWORD: ${DEV_DEBEZIUM_PG_PASSWORD:-debezium_cdc_local_pass}
+    volumes:
+      - ./infra/d01/debezium/register-connector.sh:/scripts/register-connector.sh:ro
+    entrypoint: ["/bin/sh", "/scripts/register-connector.sh"]
+    restart: "no"
+
+  catalog-service:
+    build:
+      context: .
+      dockerfile: services/catalog-service/Dockerfile
+      target: dev
+    profiles: ["d01"]
+    environment:
+      NODE_ENV: development
+      PORT: "4021"
+      HOST: "0.0.0.0"
+      CATALOG_DATABASE_URL: ${DEV_CATALOG_DATABASE_URL:-postgresql://catalog_owner:catalog_dev_local_pass@d01-postgres:5432/catalog_dev}
+      INTERNAL_SERVICE_KEY: ${DEV_INTERNAL_SERVICE_KEY:-dev_only_internal_service_key_32_characters_ok}
+    ports:
+      - "127.0.0.1:${DEV_CATALOG_PORT:-4021}:4021"
+    volumes:
+      - ./services/catalog-service/src:/app/services/catalog-service/src:ro
+      - ./packages/contracts/src:/app/packages/contracts/src:ro
+    depends_on:
+      d01-postgres:
+        condition: service_healthy
+      catalog-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4021/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+
+  cinema-core-migrate:
+    build:
+      context: .
+      dockerfile: services/cinema-core/Dockerfile
+      target: dev
+    profiles: ["d01"]
+    environment:
+      NODE_ENV: development
+      CINEMA_CORE_DATABASE_URL: ${DEV_CINEMA_CORE_DATABASE_URL:-postgresql://cinema_core_owner:cinema_core_dev_local_pass@d01-postgres:5432/cinema_core_dev}
+      RECOVERY_FENCE_DATABASE_URL: ${DEV_RECOVERY_FENCE_DATABASE_URL:-postgresql://fence_owner:fence_dev_local_pass@d01-fence-postgres:5432/discovery_fence_dev}
+      SEED_D01_FIXTURES: ${D01_AUTO_SEED:-true}
+    command: ["npx", "tsx", "src/db/migrate.ts"]
+    depends_on:
+      d01-postgres:
+        condition: service_healthy
+      d01-fence-postgres:
+        condition: service_healthy
+    restart: "no"
+
+  cinema-core:
+    build:
+      context: .
+      dockerfile: services/cinema-core/Dockerfile
+      target: dev
+    profiles: ["d01"]
+    environment:
+      NODE_ENV: development
+      PORT: "4022"
+      HOST: "0.0.0.0"
+      CINEMA_CORE_DATABASE_URL: ${DEV_CINEMA_CORE_DATABASE_URL:-postgresql://cinema_core_owner:cinema_core_dev_local_pass@d01-postgres:5432/cinema_core_dev}
+      RECOVERY_FENCE_DATABASE_URL: ${DEV_RECOVERY_FENCE_DATABASE_URL:-postgresql://fence_owner:fence_dev_local_pass@d01-fence-postgres:5432/discovery_fence_dev}
+      DISCOVERY_REDIS_URL: ${DEV_DISCOVERY_REDIS_URL:-redis://d01-redis:6379/0}
+      DISCOVERY_REDIS_GUEST_PREFIX: ${D01_REDIS_GUEST_PREFIX:-d01:guest:}
+      DISCOVERY_REDIS_QUEUE_PREFIX: ${D01_REDIS_QUEUE_PREFIX:-d01:queue:}
+      TYPESENSE_URL: ${DEV_TYPESENSE_URL:-http://typesense:8108}
+      TYPESENSE_API_KEY: ${DEV_TYPESENSE_API_KEY:-dev_only_typesense_api_key_d01_local}
+      TYPESENSE_COLLECTION_PREFIX: ${D01_TYPESENSE_COLLECTION_PREFIX:-d01_dev}
+      KAFKA_BROKERS: ${DEV_KAFKA_BROKERS:-d01-kafka:9092}
+      KAFKA_TOPIC_PREFIX: ${D01_KAFKA_TOPIC_PREFIX:-d01}
+      CATALOG_SERVICE_URL: http://catalog-service:4021
+      COMMUNITY_SERVICE_URL: http://community-service:4023
+      INTERNAL_SERVICE_KEY: ${DEV_INTERNAL_SERVICE_KEY:-dev_only_internal_service_key_32_characters_ok}
+      SEMANTIC_PROVIDER_MODE: ${DEV_SEMANTIC_PROVIDER_MODE:-stub}
+    ports:
+      - "127.0.0.1:${DEV_CORE_PORT:-4022}:4022"
+    volumes:
+      - ./services/cinema-core/src:/app/services/cinema-core/src:ro
+      - ./packages/contracts/src:/app/packages/contracts/src:ro
+    depends_on:
+      d01-postgres:
+        condition: service_healthy
+      d01-fence-postgres:
+        condition: service_healthy
+      d01-redis:
+        condition: service_healthy
+      cinema-core-migrate:
+        condition: service_completed_successfully
+      catalog-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4022/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      start_period: 15s
+      retries: 5
+
+  community-migrate:
+    build:
+      context: .
+      dockerfile: services/community-service/Dockerfile
+      target: dev
+    profiles: ["d01"]
+    environment:
+      NODE_ENV: development
+      COMMUNITY_DATABASE_URL: ${DEV_COMMUNITY_DATABASE_URL:-postgresql://community_owner:community_dev_local_pass@d01-postgres:5432/community_dev}
+      SEED_D01_FIXTURES: ${D01_AUTO_SEED:-true}
+    command: ["npx", "tsx", "src/db/migrate.ts"]
+    depends_on:
+      d01-postgres:
+        condition: service_healthy
+    restart: "no"
+
+  community-service:
+    build:
+      context: .
+      dockerfile: services/community-service/Dockerfile
+      target: dev
+    profiles: ["d01"]
+    environment:
+      NODE_ENV: development
+      PORT: "4023"
+      HOST: "0.0.0.0"
+      COMMUNITY_DATABASE_URL: ${DEV_COMMUNITY_DATABASE_URL:-postgresql://community_owner:community_dev_local_pass@d01-postgres:5432/community_dev}
+      INTERNAL_SERVICE_KEY: ${DEV_INTERNAL_SERVICE_KEY:-dev_only_internal_service_key_32_characters_ok}
+    ports:
+      - "127.0.0.1:${DEV_COMMUNITY_PORT:-4023}:4023"
+    volumes:
+      - ./services/community-service/src:/app/services/community-service/src:ro
+      - ./packages/contracts/src:/app/packages/contracts/src:ro
+    depends_on:
+      d01-postgres:
+        condition: service_healthy
+      community-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4023/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+
 networks:
   edge_ingress:
     internal: true
@@ -417,3 +746,8 @@ volumes:
   dev_redis_data:
   dev_notification_pg_data:
   dev_kafka_data:
+  d01_postgres_data:
+  d01_fence_data:
+  d01_redis_data:
+  d01_typesense_data:
+  d01_kafka_data:

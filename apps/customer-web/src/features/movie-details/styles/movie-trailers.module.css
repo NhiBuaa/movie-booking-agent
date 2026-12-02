@@ -93,7 +93,7 @@
 
 .movieMetaRow2 {
   font-size: 11px;
-  color: #666666;
+  color: #8F8F8F;
   margin: 0;
 }
 
@@ -215,7 +215,7 @@
 }
 
 .autoplayBadgeOn {
-  color: #da291c;
+  color: #ff6b60;
   font-weight: 700;
 }
 
@@ -305,10 +305,10 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: #da291c;
+  color: #ff6b60;
   font-weight: 700;
   letter-spacing: 0.05em;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .sidebarFooterLink {
@@ -384,7 +384,6 @@
   justify-content: center;
   cursor: pointer;
   transition: transform 150ms ease-out, background-color 150ms ease-out;
-  box-shadow: 0 4px 20px rgba(218, 41, 28, 0.5);
 }
 
 .bigPlayBtn:hover {
@@ -453,7 +452,6 @@
   border: 2px solid #da291c;
   transform: translate(-50%, -50%);
   pointer-events: none;
-  box-shadow: 0 0 6px rgba(218, 41, 28, 0.6);
 }
 
 .controlsRow {
@@ -611,4 +609,30 @@
 
 .actionBookBtn:active {
   transform: scale(0.98);
+}
+
+@media (max-width: 1024px) {
+  .mainLayout {
+    flex-direction: column;
+  }
+  .sidebarPlaylist {
+    width: 100%;
+  }
+}
+
+@media (max-width: 768px) {
+  .subHeader {
+    height: auto;
+    padding: 12px 0;
+  }
+  .subHeaderInner,
+  .synopsisCtaBar {
+    flex-direction: column;
+    align-items: flex-start;
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+  .mainLayout {
+    padding: 20px 16px 36px;
+  }
 }

@@ -3,29 +3,35 @@
 import React, { useState, useRef, useEffect } from 'react';
 import Link from 'next/link';
 import { ArrowLeft, X, Search } from 'lucide-react';
-import { SEARCH_SUGGESTIONS } from '../model/search-fixtures.ts';
 import styles from '../styles/search-hero-nav.module.css';
+
+const PUBLIC_DISCOVERY_HINTS: readonly string[] = [
+  'Chuyến tàu cuối hè',
+  'Thành phố không ngủ',
+  'Một ngày ở Đà Lạt',
+  'IMAX Laser',
+  'Tâm lý',
+];
 
 interface SearchHeroNavProps {
   query: string;
-  onQueryChange: (val: string) => void;
-  onSubmit: () => void;
-  onSelectSuggestion: (val: string) => void;
+  onQueryChange: (value: string) => void;
+  onSearchSubmit: (submittedQuery?: string) => void;
+  onClearQuery: () => void;
 }
 
 export function SearchHeroNav({
   query,
   onQueryChange,
-  onSubmit,
-  onSelectSuggestion,
+  onSearchSubmit,
+  onClearQuery,
 }: SearchHeroNavProps) {
   const [showSuggestions, setShowSuggestions] = useState(false);
   const wrapperRef = useRef<HTMLDivElement>(null);
 
-  // Click outside to close suggestions
   useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
-      if (wrapperRef.current && !wrapperRef.current.contains(event.target as Node)) {
+    function handleClickOutside(e: MouseEvent) {
+      if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
         setShowSuggestions(false);
       }
     }
@@ -33,99 +39,81 @@ export function SearchHeroNav({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter') {
-      setShowSuggestions(false);
-      onSubmit();
-    } else if (e.key === 'Escape') {
-      setShowSuggestions(false);
-    }
+  const handleFormSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setShowSuggestions(false);
+    onSearchSubmit();
   };
 
   return (
     <div className={styles.searchNavRow} data-name="Search and back navigation">
-      {/* 1. Home / Back Button */}
       <Link href="/" className={styles.homeButton} aria-label="Về trang chủ">
         <ArrowLeft size={16} aria-hidden="true" />
         <span>Trang chủ</span>
       </Link>
 
-      {/* 2. Search Input with Suggestions */}
-      <div className={styles.inputWrapper} ref={wrapperRef}>
-        <input
-          type="text"
-          className={styles.searchInput}
-          placeholder="Nhập tên phim, thể loại hoặc rạp chiếu..."
-          value={query}
-          onChange={(e) => {
-            onQueryChange(e.target.value);
-            setShowSuggestions(true);
-          }}
-          onFocus={() => setShowSuggestions(true)}
-          onKeyDown={handleKeyDown}
-          aria-label="Tìm kiếm phim, thể loại hoặc rạp"
-          role="combobox"
-          aria-expanded={showSuggestions}
-          aria-autocomplete="list"
-        />
-
-        {query.length > 0 && (
-          <button
-            type="button"
-            className={styles.clearInputButton}
-            onClick={() => {
-              onQueryChange('');
-              setShowSuggestions(false);
-            }}
-            aria-label="Xóa từ khóa tìm kiếm"
-          >
-            <X size={16} aria-hidden="true" />
-          </button>
-        )}
-
-        {/* Suggestion Popover */}
-        {showSuggestions && (
-          <div className={styles.suggestionsPopover} role="listbox">
-            {SEARCH_SUGGESTIONS.map((item) => (
-              <button
-                key={item}
-                type="button"
-                className={styles.suggestionItem}
-                onClick={() => {
-                  onSelectSuggestion(item);
-                  setShowSuggestions(false);
-                }}
-                role="option"
-                aria-selected={query.toLowerCase() === item.toLowerCase()}
-              >
-                <span>Tìm phim: <strong>{item}</strong></span>
-                <span style={{ fontSize: '12px', color: '#8f8f8f' }}>Gợi ý</span>
-              </button>
-            ))}
+      <form
+        className={styles.searchForm}
+        onSubmit={handleFormSubmit}
+      >
+        <div className={styles.inputWrapper} ref={wrapperRef}>
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => onQueryChange(e.target.value)}
+            onFocus={() => setShowSuggestions(true)}
+            placeholder="Tìm phim theo tên, diễn viên, mô tả hoặc định dạng..."
+            aria-label="Tìm kiếm phim"
+            className={styles.searchInput}
+          />
+          {query && (
             <button
               type="button"
-              className={`${styles.suggestionItem} ${styles.suggestionCloseItem}`}
-              onClick={() => setShowSuggestions(false)}
+              onClick={() => {
+                onClearQuery();
+                setShowSuggestions(false);
+              }}
+              className={styles.clearInputButton}
+              aria-label="Xóa từ khóa"
             >
-              Đóng gợi ý (ESC)
+              <X size={16} aria-hidden="true" />
             </button>
-          </div>
-        )}
-      </div>
+          )}
 
-      {/* 3. Search Submit Button */}
-      <button
-        type="button"
-        className={styles.searchSubmitButton}
-        onClick={() => {
-          setShowSuggestions(false);
-          onSubmit();
-        }}
-        aria-label="Thực hiện tìm kiếm"
-      >
-        <Search size={16} color="#000000" aria-hidden="true" />
-        <span>Tìm phim</span>
-      </button>
+          {showSuggestions && (
+            <div className={styles.suggestionsPopover} role="listbox" aria-label="Gợi ý tìm kiếm">
+              {PUBLIC_DISCOVERY_HINTS.map((hint) => (
+                <button
+                  key={hint}
+                  type="button"
+                  role="option"
+                  aria-selected={query === hint}
+                  className={styles.suggestionItem}
+                  onClick={() => {
+                    onQueryChange(hint);
+                    setShowSuggestions(false);
+                    onSearchSubmit(hint);
+                  }}
+                >
+                  {hint}
+                </button>
+              ))}
+              <button
+                type="button"
+                className={`${styles.suggestionItem} ${styles.suggestionCloseItem}`}
+                onClick={() => setShowSuggestions(false)}
+              >
+                Đóng gợi ý
+              </button>
+            </div>
+          )}
+        </div>
+
+        <button type="submit" className={styles.searchSubmitButton}>
+          <Search size={16} aria-hidden="true" />
+          <span>Tìm phim</span>
+        </button>
+      </form>
     </div>
   );
 }

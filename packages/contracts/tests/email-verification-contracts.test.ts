@@ -138,6 +138,12 @@ describe('A-02 Email Verification contracts & normalizers', () => {
     expect(sanitizeInternalReturnPath('/showtimes/st-2/seats?movie=dune-2&cinema=cgv-vincom&time=21%3A00&showtimeId=ignored')).toBe(
       '/showtimes/st-2/seats?movie=dune-2&cinema=cgv-vincom&time=21%3A00'
     );
+    expect(sanitizeInternalReturnPath('/showtimes/st-2/seats?movieId=dune-2&cinemaId=cgv-vincom&token=discarded')).toBe(
+      '/showtimes/st-2/seats?movieId=dune-2&cinemaId=cgv-vincom'
+    );
+    expect(sanitizeInternalReturnPath('/showtimes/st-2/seats?movieId=a&movieId=b&cinemaId=invalid%20value')).toBe(
+      '/showtimes/st-2/seats'
+    );
     expect(sanitizeInternalReturnPath('/booking/dune-2/seats?showtimeId=s1&showtimeId=s2&time=99:99&cinema=bad%20value&note=private')).toBe(
       '/booking/dune-2/seats'
     );

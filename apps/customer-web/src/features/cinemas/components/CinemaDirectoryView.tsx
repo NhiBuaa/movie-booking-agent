@@ -5,6 +5,7 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { Search, ChevronDown, ChevronRight, MapPin } from 'lucide-react';
 import type { CinemaSummary } from '../model/types.ts';
+import panelStyles from '../../discovery/styles/discovery-panels.module.css';
 import styles from '../styles/cinema-directory.module.css';
 
 interface CinemaDirectoryViewProps {
@@ -13,8 +14,13 @@ interface CinemaDirectoryViewProps {
 
 export const CinemaDirectoryView: React.FC<CinemaDirectoryViewProps> = ({ initialCinemas }) => {
   const [searchQuery, setSearchQuery] = useState('');
+  const [selectedCity, setSelectedCity] = useState('ALL');
   const [selectedTech, setSelectedTech] = useState('ALL');
   const [viewMode, setViewMode] = useState<'list' | 'map'>('list');
+
+  const cities = Array.from(
+    new Set(initialCinemas.map((c) => c.city).filter((v): v is string => Boolean(v))),
+  );
 
   const filteredCinemas = initialCinemas.filter((cinema) => {
     const matchesSearch =
@@ -22,6 +28,7 @@ export const CinemaDirectoryView: React.FC<CinemaDirectoryViewProps> = ({ initia
       cinema.address.toLowerCase().includes(searchQuery.toLowerCase());
 
     if (!matchesSearch) return false;
+    if (selectedCity !== 'ALL' && cinema.city && cinema.city !== selectedCity) return false;
 
     if (selectedTech === 'IMAX') {
       return cinema.formats.some((f) => f.includes('IMAX'));
@@ -77,9 +84,21 @@ export const CinemaDirectoryView: React.FC<CinemaDirectoryViewProps> = ({ initia
         {/* 04. Filters & View toggles */}
         <div className={styles.filterRow}>
           <div className={styles.filterPillsGroup}>
-            <button type="button" className={styles.regionSelectBtn} aria-label="Chọn khu vực">
+            <button
+              type="button"
+              className={styles.regionSelectBtn}
+              title="Đổi bộ lọc khu vực"
+              onClick={() => {
+                if (cities.length === 0) return;
+                const cycle = ['ALL', ...cities];
+                const nextIdx = (cycle.indexOf(selectedCity) + 1) % cycle.length;
+                setSelectedCity(cycle[nextIdx] ?? 'ALL');
+              }}
+            >
               <MapPin size={14} color="#da291c" aria-hidden="true" />
-              <span>Khu vực: TP. Hồ Chí Minh</span>
+              <span>
+                Khu vực: {selectedCity === 'ALL' ? (cities[0] ?? 'Tất cả') : selectedCity}
+              </span>
               <ChevronDown size={14} aria-hidden="true" />
             </button>
 
@@ -139,6 +158,34 @@ export const CinemaDirectoryView: React.FC<CinemaDirectoryViewProps> = ({ initia
             <p style={{ color: '#8f8f8f', padding: '40px 0', textAlign: 'center' }}>
               Không tìm thấy cụm rạp phù hợp với từ khóa &ldquo;{searchQuery}&rdquo;.
             </p>
+          ) : viewMode === 'map' ? (
+            filteredCinemas.map((cinema, idx) => (
+              <React.Fragment key={cinema.id}>
+                {idx > 0 && <div className={styles.cardDivider} aria-hidden="true" />}
+                <div className={styles.cinemaCard}>
+                  <div className={styles.cinemaInfo}>
+                    <div className={styles.cinemaTitleRow}>
+                      <h2 className={styles.cinemaName}>{cinema.name}</h2>
+                      <span className={styles.cinemaStatus}>[ {cinema.city ?? 'Rạp đối tác'} ]</span>
+                    </div>
+                    <p className={styles.cinemaAddress}>{cinema.address}</p>
+                    <div className={styles.cinemaTagsRow}>
+                      <a
+                        href={`https://maps.google.com/?q=${encodeURIComponent(`${cinema.name} ${cinema.address}`)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={styles.detailLinkPrompt}
+                      >
+                        Mở vị trí trên Google Maps →
+                      </a>
+                      <Link href={`/cinemas/${cinema.slug}`} className={styles.detailLinkPrompt}>
+                        Xem lịch chiếu tại rạp →
+                      </Link>
+                    </div>
+                  </div>
+                </div>
+              </React.Fragment>
+            ))
           ) : (
             filteredCinemas.map((cinema, idx) => (
               <React.Fragment key={cinema.id}>
@@ -149,13 +196,17 @@ export const CinemaDirectoryView: React.FC<CinemaDirectoryViewProps> = ({ initia
                   title={`Xem lịch chiếu tại ${cinema.name}`}
                 >
                   <div className={styles.cinemaThumbWrapper}>
-                    <Image
-                      src={cinema.imageUrl}
-                      alt={cinema.name}
-                      fill
-                      className={styles.cinemaThumb}
-                      sizes="180px"
-                    />
+                    {cinema.imageUrl ? (
+                      <Image
+                        src={cinema.imageUrl}
+                        alt={cinema.name}
+                        fill
+                        className={styles.cinemaThumb}
+                        sizes="180px"
+                      />
+                    ) : (
+                      <div className={panelStyles.mediaPlaceholder}>{cinema.name}</div>
+                    )}
                   </div>
 
                   <div className={styles.cinemaInfo}>
@@ -165,7 +216,8 @@ export const CinemaDirectoryView: React.FC<CinemaDirectoryViewProps> = ({ initia
                     </div>
 
                     <p className={styles.cinemaAddress}>
-                      {cinema.address} · Cách bạn {cinema.distanceKm} km
+                      {cinema.address}
+                      {cinema.distanceKm !== undefined ? ` · Cách bạn ${cinema.distanceKm} km` : ''}
                     </p>
 
                     <div className={styles.cinemaTagsRow}>
@@ -189,10 +241,10 @@ export const CinemaDirectoryView: React.FC<CinemaDirectoryViewProps> = ({ initia
         {/* 06. Location and transition notes */}
         <div className={styles.locationNotes}>
           <p className={styles.locationDisclosure}>
-            Dữ liệu vị trí và khoảng cách được tính toán dựa trên định vị trình duyệt của bạn.
+            Danh bạ cụm rạp và định dạng chiếu được đồng bộ từ nguồn Cinema Core.
           </p>
           <p className={styles.transitionNote}>
-            Minh họa định hướng thị giác · Chuẩn Wireframe Monochrome Light Mode · Chuyển tiếp tương tác sang S18
+            Lịch chiếu và tình trạng ghế được đối chiếu trực tiếp từ hệ thống rạp tại thời điểm chọn.
           </p>
         </div>
       </div>

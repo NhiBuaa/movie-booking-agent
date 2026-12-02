@@ -14,3 +14,4 @@ export * from './inventory/index.ts';
 export * from './orders/index.ts';
 export * from './tickets/index.ts';
 export * from './agent/index.ts';
+export * from './discovery/index.ts';

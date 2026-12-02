@@ -1,21 +1,43 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { ChevronLeft, ChevronRight, Ticket, ArrowRight } from 'lucide-react';
+import {
+  sendDiscoverySignalIfActive,
+  type SignalPersonalizationSnapshot,
+} from '../../discovery/model/personalization-context.ts';
 import type { MovieDetailData } from '../model/types.ts';
 import { MovieHero } from './MovieHero.tsx';
+import { ShowtimeSelector } from './ShowtimeSelector.tsx';
+import { MovieCommunityReviewsSection } from './MovieCommunityReviewsSection.tsx';
 import { TrailerModal } from './TrailerModal.tsx';
+import panelStyles from '../../discovery/styles/discovery-panels.module.css';
 import styles from '../styles/movie-details.module.css';
 
 interface MovieDetailsViewProps {
   movie: MovieDetailData;
+  personalization?: SignalPersonalizationSnapshot | null;
+  communityStatus?: 'OK' | 'UNCONFIGURED' | 'DEGRADED';
 }
 
-export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({ movie }) => {
+export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
+  movie,
+  personalization,
+  communityStatus = 'OK',
+}) => {
   const [isTrailerOpen, setIsTrailerOpen] = useState(false);
   const [carouselOffset, setCarouselOffset] = useState(0);
+
+  useEffect(() => {
+    void sendDiscoverySignalIfActive({
+      personalization,
+      signalType: 'MOVIE_VIEW',
+      movieId: movie.id,
+      genre: movie.genres[0],
+    });
+  }, [movie.id, movie.genres, personalization]);
 
   // Carousel navigation (5 items total)
   const maxOffset = Math.max(0, movie.relatedMovies.length - 5);
@@ -34,6 +56,16 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({ movie }) => 
       <MovieHero
         movie={movie}
         onOpenTrailer={() => setIsTrailerOpen(true)}
+        communityStatus={communityStatus}
+      />
+
+      <ShowtimeSelector schedule={movie.schedule} movieId={movie.id} />
+
+      <MovieCommunityReviewsSection
+        reviews={movie.reviews}
+        cineScore={movie.cineScore}
+        reviewsCount={movie.reviewsCount}
+        communityStatus={communityStatus}
       />
 
       {/* 03. Same Genre Carousel (Figma Node 471:310: PHIM ĐANG CHIẾU CÙNG THỂ LOẠI) */}
@@ -78,13 +110,17 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({ movie }) => 
                   className={styles.relatedCard}
                 >
                   <div className={styles.posterContainer}>
-                    <Image
-                      src={item.posterUrl}
-                      alt={`Poster ${item.title}`}
-                      fill
-                      sizes="248px"
-                      className={styles.posterImg}
-                    />
+                    {item.posterUrl ? (
+                      <Image
+                        src={item.posterUrl}
+                        alt={`Poster ${item.title}`}
+                        fill
+                        sizes="248px"
+                        className={styles.posterImg}
+                      />
+                    ) : (
+                      <div className={panelStyles.mediaPlaceholder}>{item.title}</div>
+                    )}
                   </div>
                   <div className={styles.cardCopy}>
                     <p className={styles.relatedMovieTitle}>{item.title}</p>

@@ -11,8 +11,8 @@ export interface MovieSearchResult {
   durationMinutes: number;
   durationLabel: string;
   posterUrl: string;
-  formats: ('2D Standard' | 'IMAX')[];
-  cinemas: ('CINORA Đồng Khởi' | 'CINORA Landmark')[];
+  formats: string[];
+  cinemas: string[];
   dates: string[]; // e.g. ['04/11', '05/11']
   rating?: string;
   cineScore?: string;

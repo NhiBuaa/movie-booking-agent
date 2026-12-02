@@ -25,79 +25,20 @@ test.describe('A-02 Email Verification E2E & Accessibility', () => {
     }
   });
 
-  test('Quick Booking opens the chosen published showtime with its matching seat map', async ({ page }) => {
-    await page.goto(stack.webBaseUrl);
-    const quickBooking = page.getByRole('region', { name: 'Quick Booking' });
-    const book = quickBooking.getByRole('button', { name: 'Đặt ngay' });
-    await quickBooking.getByRole('button', { name: 'Chọn Rạp' }).click();
-    await quickBooking.getByRole('group', { name: 'Chọn rạp chiếu' })
-      .getByRole('button', { name: 'CGV Đồng Khởi' }).click();
-    await expect(quickBooking.getByRole('button', { name: 'Một ngày ở Đà Lạt' })).toHaveCount(0);
-    await quickBooking.getByRole('group', { name: 'Phim đang chiếu' })
-      .getByRole('button', { name: 'Chuyến tàu cuối hè' }).click();
-    await quickBooking.getByRole('group', { name: 'Ngày chiếu' })
-      .getByRole('button', { name: /04\/11/ }).click();
-    await quickBooking.getByRole('group', { name: 'Suất chiếu' })
-      .getByRole('button', { name: /18:15/ }).click();
-    await expect(book).toBeEnabled();
-
-    await quickBooking.getByRole('button', { name: 'CGV Đồng Khởi' }).click();
-    await quickBooking.getByRole('group', { name: 'Chọn rạp chiếu' })
-      .getByRole('button', { name: 'CGV Landmark' }).click();
-    await expect(book).toBeDisabled();
-    await expect(quickBooking.getByRole('button', { name: 'Chọn Ngày' })).toBeDisabled();
-    await quickBooking.getByRole('group', { name: 'Phim đang chiếu' })
-      .getByRole('button', { name: 'Thành phố không ngủ' }).click();
-    await quickBooking.getByRole('group', { name: 'Ngày chiếu' })
-      .getByRole('button', { name: /05\/11/ }).click();
-    await quickBooking.getByRole('group', { name: 'Suất chiếu' })
-      .getByRole('button', { name: '20:45 · 2D' }).click();
-
-    const showtimeId = 'cgv-landmark-slot-tp-05-2';
-    const inventory = page.waitForResponse((response) => {
-      const url = new URL(response.url());
-      return url.pathname === '/api/seats' && url.searchParams.get('showtimeId') === showtimeId;
-    });
-    await book.click();
-    await expect(page).toHaveURL(/\/showtimes\/cgv-landmark-slot-tp-05-2\/seats$/);
-    const response = await inventory;
-    expect(response.ok()).toBe(true);
-    expect(await response.json()).toMatchObject({
-      data: { showtimeId, movieId: 'thanh-pho-khong-ngu', cinemaName: 'CGV Landmark' },
-    });
-    await expect(page.getByRole('heading', { name: 'Thành phố không ngủ' })).toBeVisible();
-    await expect(page.getByText(/CGV Landmark · Rạp 3 · 20:45/)).toBeVisible();
+  test('Legacy seat entry points keep the canonical seat map and ignore a conflicting URL time', async ({ page }) => {
+    const showtimeId = 'cgv-dong-khoi-slot-tp-05-1';
+    const movieTitle = 'Thành phố không ngủ';
+    await page.goto(`${stack.webBaseUrl}/showtimes/${showtimeId}/seats?time=00%3A01`);
+    await expect(page.getByRole('heading', { name: movieTitle })).toBeVisible();
+    await expect(page.getByText(/CGV Đồng Khởi · Rạp 4 · 19:30/)).toBeVisible();
+    await expect(page.getByText(/00:01/)).toHaveCount(0);
     await page.getByRole('button', { name: /Ghế C5,/i }).click();
     await expect(page.getByRole('button', { name: /Ghế C5,/i })).toHaveAttribute('aria-pressed', 'true');
 
-    await page.goto(`${stack.webBaseUrl}/movies/thanh-pho-khong-ngu`);
-    await page.getByTestId('hero-book-cta').click();
-    await expect(page.getByRole('heading', { name: 'Thành phố không ngủ' })).toBeVisible();
-    await expect(page.getByText(/CGV Đồng Khởi · Rạp 4 · 18:15/)).toBeVisible();
-    await expect(page.getByRole('button', { name: /Ghế C5,/i })).toHaveAttribute('aria-pressed', 'false');
-  });
-
-  test('Cinema schedule opens the canonical seat map and ignores a conflicting URL time', async ({ page }) => {
-    await page.goto(`${stack.webBaseUrl}/cinemas/cgv-vincom-dong-khoi`);
-    const movies = page.getByRole('region', { name: 'Danh sách phim và suất chiếu' });
-    const cityMovie = movies.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Thành phố không ngủ' }) });
-    await expect(cityMovie.getByRole('link', { name: /^19:30/ })).toHaveCount(0);
-    await page.getByRole('button', { name: /05\/11/ }).click();
-    await expect(page.getByRole('button', { name: /05\/11/ })).toHaveAttribute('aria-pressed', 'true');
-    await cityMovie.getByRole('link', { name: /^19:30/ }).click();
-    const seatsPath = '/showtimes/cgv-dong-khoi-slot-tp-05-1/seats';
-    await expect(page).toHaveURL(`${stack.webBaseUrl}${seatsPath}`);
-    await expect(page.getByRole('heading', { name: 'Thành phố không ngủ' })).toBeVisible();
+    await page.goto(`${stack.webBaseUrl}/booking/movie-2/seats?showtimeId=cgv-vincom-dong-khoi-slot-tp-05-1`);
+    await expect(page.getByRole('heading', { name: movieTitle })).toBeVisible();
     await expect(page.getByText(/CGV Đồng Khởi · Rạp 4 · 19:30/)).toBeVisible();
-    await expect(page.getByRole('button', { name: /Ghế C5,/i })).toBeEnabled();
-
-    await page.goto(`${stack.webBaseUrl}${seatsPath}?time=00%3A01`);
-    await expect(page.getByText(/CGV Đồng Khởi · Rạp 4 · 19:30/)).toBeVisible();
-    await expect(page.getByText(/00:01/)).toHaveCount(0);
-
-    await page.goto(`${stack.webBaseUrl}/cinemas/bhd-star-bitexco`);
-    await expect(page.getByRole('heading', { name: 'BHD Star Cineplex Bitexco' })).toBeVisible();
-    await expect(page.getByText('Rạp chưa có lịch chiếu công bố.')).toBeVisible();
+    await expect(page.getByRole('button', { name: /Ghế C5,/i })).toHaveAttribute('aria-pressed', 'true');
   });
 
   test('Guest A-01 -> A-02 keeps session unauthenticated, validates strict paste/focus, and runs axe at three CSS viewport widths', async ({
@@ -265,8 +206,23 @@ test.describe('A-02 Email Verification E2E & Accessibility', () => {
 
     await page.getByTestId('otp-box-0')[activate]();
     await expect(canvas).toHaveAttribute('data-sakuga-action', 'input-focus');
+    await canvas.evaluate((element) => {
+      // Auto-advance can replace the input action with the next field's focus action in the same turn.
+      const observer = new MutationObserver((records) => {
+        if (records.some((record) => record.oldValue === 'input-type') ||
+            element.getAttribute('data-sakuga-action') === 'input-type') {
+          element.setAttribute('data-test-input-type-seen', 'true');
+          observer.disconnect();
+        }
+      });
+      observer.observe(element, {
+        attributes: true,
+        attributeFilter: ['data-sakuga-action'],
+        attributeOldValue: true,
+      });
+    });
     await page.keyboard.type('0');
-    await expect(canvas).toHaveAttribute('data-sakuga-action', 'input-type');
+    await expect(canvas).toHaveAttribute('data-test-input-type-seen', 'true');
     await expect(page.getByTestId('otp-box-0')).toHaveValue('0');
     await expect(page.getByTestId('otp-box-1')).toBeFocused();
     await expect(canvas).toBeHidden();

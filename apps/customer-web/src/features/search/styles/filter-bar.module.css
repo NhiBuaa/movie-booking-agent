@@ -86,7 +86,6 @@
   min-width: 280px;
   background-color: var(--color-notte-profonda, #181818);
   border: 1px solid var(--color-grafite, #303030);
-  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.9);
   z-index: 120;
   padding: 4px;
   transform-origin: top center;

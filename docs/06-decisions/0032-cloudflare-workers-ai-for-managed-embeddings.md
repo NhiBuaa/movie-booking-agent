@@ -36,8 +36,7 @@ tự thay ranker. Cần chọn nơi tạo vector trước khi pin encoder, dimen
   Thay model cần đánh giá và re-embed/reindex có kiểm soát theo ADR-0030.
 - Giữ đường lexical/filter/catalogue khi embedding/provider hết quota hoặc lỗi; không tạo vector giả,
   không hứa semantic branch luôn sẵn sàng. Không chặn giao dịch Core hoặc đồng nhất embedding với xác nhận vé.
-- Chỉ gửi dữ liệu cần cho tác vụ theo chính sách sẽ đặc tả; không tự xuất toàn bộ hồ sơ người dùng,
-  lịch sử chat, thông tin thanh toán hoặc credential sang model. Data policy/log/trace cần đối chiếu riêng.
+- Phạm vi dữ liệu D-01 gửi cho tác vụ embedding và nhật ký chẩn đoán tuân [Clarifications 2026-11-30](../05-specs/009-movie-cinema-showtime-discovery/spec.md#clarifications). Chi tiết lọc và kiểm chứng nơi nhận còn cần thiết kế.
 
 ## Alternatives Considered
 
@@ -55,7 +54,7 @@ tự thay ranker. Cần chọn nơi tạo vector trước khi pin encoder, dimen
   đo embedding+retrieval+rerank latency, neurons/tokens, indexing lag và hành vi 429/outage.
   Chưa chạy benchmark hoặc API; chưa pin SDK/adapter hay số concurrency/token giới hạn.
 - Giữ provider tách khỏi model: ADR-0033 sở hữu lựa chọn encoder; không tự thêm local fallback,
-  dịch vụ managed khác hoặc nguồn dữ liệu mới. Hosting/CD vẫn hoãn, chính sách dữ liệu còn OPEN-11.
+  dịch vụ managed khác hoặc nguồn dữ liệu mới. Hosting/CD vẫn hoãn. OPEN-11 giữ phần kiểm chứng và chi tiết chưa chốt.
 
 ### Chi phí
 
