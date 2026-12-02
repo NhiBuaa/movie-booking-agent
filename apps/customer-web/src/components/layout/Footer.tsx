@@ -23,7 +23,7 @@ export const Footer: React.FC<FooterProps> = ({ variant = 'full' }) => {
               </div>
               <div className={styles.trustItem}>
                 <Clock size={16} color="#ffffff" className={styles.trustIcon} aria-hidden="true" />
-                <span>GIỮ VÉ 10 PHÚT KHÔNG TRANH CHẤP</span>
+                <span>GIỮ VÉ 5 PHÚT KHÔNG TRANH CHẤP</span>
               </div>
               <div className={styles.trustItem}>
                 <RotateCcw size={16} color="#ffffff" className={styles.trustIcon} aria-hidden="true" />
@@ -65,7 +65,7 @@ export const Footer: React.FC<FooterProps> = ({ variant = 'full' }) => {
               <ul className={styles.linkList}>
                 <li className={styles.linkItem}><Link href="/#movies">Phim đang chiếu</Link></li>
                 <li className={styles.linkItem}><Link href="/cinemas">Danh bạ cụm rạp</Link></li>
-                <li className={styles.linkItem}><Link href="/showtimes">Lịch chiếu theo rạp</Link></li>
+                <li className={styles.linkItem}><Link href="/search">Tìm kiếm & Lọc lịch chiếu</Link></li>
                 <li className={styles.linkItem}><Link href="/vouchers">Khuyến mãi & Voucher</Link></li>
               </ul>
             </div>
@@ -75,8 +75,8 @@ export const Footer: React.FC<FooterProps> = ({ variant = 'full' }) => {
               <h4 className={styles.colHeading}>CHĂM SÓC KHÁCH HÀNG</h4>
               <ul className={styles.linkList}>
                 <li className={styles.linkItem}><Link href="/help">Trung tâm trợ giúp</Link></li>
-                <li className={styles.linkItem}><Link href="/refund-policy">Chính sách hoàn vé</Link></li>
-                <li className={styles.linkItem}><Link href="/reviews">Đánh giá cộng đồng</Link></li>
+                <li className={styles.linkItem}><Link href="/help#refund">Chính sách hoàn vé</Link></li>
+                <li className={styles.linkItem}><Link href="/search">Đánh giá & Chọn phim</Link></li>
                 <li className={styles.linkItem}><Link href="/membership">Quy chế thành viên</Link></li>
               </ul>
             </div>

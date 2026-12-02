@@ -1,8 +1,12 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["esnext"],
-    "types": ["node"],
+    "lib": [
+      "esnext"
+    ],
+    "types": [
+      "node"
+    ],
     "strict": true,
     "noEmit": true,
     "esModuleInterop": true,
@@ -12,15 +16,27 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
-    "erasableSyntaxOnly": true,
-    "experimentalDecorators": true,
     "skipLibCheck": true,
     "paths": {
-      "@platform/contracts": ["../../packages/contracts/src/index.ts"],
-      "@platform/contracts/*": ["../../packages/contracts/src/*"],
-      "@platform/test-harness": ["../../packages/test-harness/src/index.ts"]
-    }
+      "@platform/contracts": [
+        "../../packages/contracts/src/index.ts"
+      ],
+      "@platform/contracts/*": [
+        "../../packages/contracts/src/*"
+      ],
+      "@platform/test-harness": [
+        "../../packages/test-harness/src/index.ts"
+      ]
+    },
+    "experimentalDecorators": true,
+    "emitDecoratorMetadata": true
   },
-  "include": ["src/**/*.ts", "tests/**/*.ts", "vitest.config.ts"],
-  "exclude": ["node_modules"]
+  "include": [
+    "src/**/*.ts",
+    "tests/**/*.ts",
+    "vitest.config.ts"
+  ],
+  "exclude": [
+    "node_modules"
+  ]
 }

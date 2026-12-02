@@ -17,6 +17,8 @@ COPY --chown=node:node services/cinema-core/package.json ./services/cinema-core/
 COPY --chown=node:node services/edge-signer/package.json ./services/edge-signer/package.json
 COPY --chown=node:node services/identity-service/package.json ./services/identity-service/package.json
 COPY --chown=node:node services/notification-service/package.json ./services/notification-service/package.json
+COPY --chown=node:node services/catalog-service/package.json ./services/catalog-service/package.json
+COPY --chown=node:node services/community-service/package.json ./services/community-service/package.json
 RUN npm ci --ignore-scripts
 
 FROM base AS prd-deps
@@ -32,6 +34,8 @@ COPY --chown=node:node services/cinema-core/package.json ./services/cinema-core/
 COPY --chown=node:node services/edge-signer/package.json ./services/edge-signer/package.json
 COPY --chown=node:node services/identity-service/package.json ./services/identity-service/package.json
 COPY --chown=node:node services/notification-service/package.json ./services/notification-service/package.json
+COPY --chown=node:node services/catalog-service/package.json ./services/catalog-service/package.json
+COPY --chown=node:node services/community-service/package.json ./services/community-service/package.json
 RUN npm ci --omit=dev --workspace=@platform/notification-service --workspace=@platform/contracts --include-workspace-root --ignore-scripts
 
 FROM deps AS dev

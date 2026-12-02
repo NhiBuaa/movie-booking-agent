@@ -69,11 +69,11 @@ test('T042 — autoComplete semantics, 0-secret in DOM/URL/Storage/Cookie, Hotli
   if (isMobile) await page.getByTestId('recovery-send-otp-btn').tap();
   else await page.getByTestId('recovery-send-otp-btn').click();
 
-  // 3. Step 2 OTP: autoComplete=one-time-code on box 0 only, Guest D-01 link -> /movies,
+  // 3. Step 2 OTP: autoComplete=one-time-code on box 0 only, Guest D-01 link -> home,
   //    Sakuga ONLY on secondary "Thay đổi địa chỉ email" during cooldown (0 on OTP boxes / primary CTA / Guest link)
   await expect(page.getByTestId('recovery-otp-box-0')).toHaveAttribute('autocomplete', 'one-time-code');
   await expect(page.getByTestId('recovery-otp-box-1')).toHaveAttribute('autocomplete', 'off');
-  await expect(page.getByTestId('recovery-guest-discovery-btn')).toHaveAttribute('href', '/movies');
+  await expect(page.getByTestId('recovery-guest-discovery-btn')).toHaveAttribute('href', '/');
   await expect(page.locator('#main-content [data-sakuga-button]')).toHaveCount(1);
   await expect(page.getByTestId('recovery-change-email-btn')).toHaveAttribute('data-sakuga-button', '');
   await expect(page.getByTestId('recovery-verify-otp-btn')).not.toHaveAttribute('data-sakuga-button');
@@ -150,7 +150,7 @@ test('T042 — autoComplete semantics, 0-secret in DOM/URL/Storage/Cookie, Hotli
   expect(doneHtml).not.toContain(PWD_SECRET);
 });
 
-test('T042 — Guest D-01 flow navigates to /movies for browsing while BR-02 blocks anonymous booking holds', async ({
+test('T042 — Guest D-01 flow opens discovery while BR-02 blocks anonymous booking holds', async ({
   page,
   isMobile,
 }) => {
@@ -177,7 +177,8 @@ test('T042 — Guest D-01 flow navigates to /movies for browsing while BR-02 blo
   if (isMobile) await guestBtn.tap();
   else await guestBtn.click();
 
-  await expect(page).toHaveURL(/\/movies$/);
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole('region', { name: 'Quick Booking' })).toBeVisible();
 
   // BR-02: Anonymous guest browsing from D-01 cannot create seat holds (401 Unauthenticated)
   const anonHoldStatus = await page.evaluate(async () => {

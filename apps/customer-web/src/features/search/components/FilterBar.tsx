@@ -2,183 +2,251 @@
 
 import React, { useState, useRef, useEffect } from 'react';
 import { ChevronDown, Check, RotateCcw } from 'lucide-react';
-import type { FilterCategory, FilterOption } from '../model/types.ts';
-import {
-  GENRE_OPTIONS,
-  CINEMA_OPTIONS,
-  FORMAT_OPTIONS,
-  DATE_OPTIONS,
-} from '../model/search-fixtures.ts';
+import panelStyles from '../../discovery/styles/discovery-panels.module.css';
 import styles from '../styles/filter-bar.module.css';
 
-interface FilterBarProps {
+export interface FacetOption {
+  id: string;
+  label: string;
+}
+
+export interface SearchFilterFacetState {
   genre: string;
-  cinema: string;
+  cinemaId: string;
   format: string;
-  date: string;
-  isFilterActive: boolean;
-  onSelectFilter: (category: FilterCategory, value: string) => void;
+  localDate: string;
+  timeFrom: string;
+  timeTo: string;
+}
+
+interface FilterBarProps {
+  filters: SearchFilterFacetState;
+  genres: FacetOption[];
+  cinemas: FacetOption[];
+  formats: FacetOption[];
+  dates: FacetOption[];
+  onFilterChange: (patch: Partial<SearchFilterFacetState>) => void;
   onResetFilters: () => void;
 }
 
+const TIME_SLOTS = [
+  '08:00',
+  '10:00',
+  '12:00',
+  '14:00',
+  '16:00',
+  '18:00',
+  '20:00',
+  '22:00',
+  '23:59',
+];
+
 export function FilterBar({
-  genre,
-  cinema,
-  format,
-  date,
-  isFilterActive,
-  onSelectFilter,
+  filters,
+  genres,
+  cinemas,
+  formats,
+  dates,
+  onFilterChange,
   onResetFilters,
 }: FilterBarProps) {
-  const [openDropdown, setOpenDropdown] = useState<FilterCategory | null>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
+  const [openCategory, setOpenCategory] = useState<'genre' | 'cinema' | 'format' | 'date' | null>(null);
+  const barRef = useRef<HTMLDivElement>(null);
 
-  // Close popover when clicking outside
   useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-        setOpenDropdown(null);
+    function handleOutside(e: MouseEvent) {
+      if (barRef.current && !barRef.current.contains(e.target as Node)) {
+        setOpenCategory(null);
       }
     }
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
 
-  // Close on Escape key
-  useEffect(() => {
-    function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') {
-        setOpenDropdown(null);
-      }
-    }
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  const hasTimeWindow = Boolean(filters.timeFrom || filters.timeTo);
+  const isFilterActive = Boolean(
+    filters.genre ||
+      filters.cinemaId ||
+      filters.format ||
+      filters.localDate ||
+      hasTimeWindow,
+  );
 
-  const toggleDropdown = (category: FilterCategory) => {
-    setOpenDropdown((prev) => (prev === category ? null : category));
-  };
+  const cinemaLabel =
+    cinemas.find((c) => c.id === filters.cinemaId)?.label ?? 'Tất cả cụm rạp';
 
-  const handleSelect = (category: FilterCategory, val: string) => {
-    onSelectFilter(category, val);
-    setOpenDropdown(null);
-  };
-
-  // Helper config for categories
-  const filterConfigs: {
-    category: FilterCategory;
-    labelPrefix: string;
-    currentValue: string;
-    options: FilterOption[];
-  }[] = [
+  const dropdowns: Array<{
+    key: 'genre' | 'cinema' | 'format' | 'date';
+    title: string;
+    activeValue: string;
+    displayLabel: string;
+    options: FacetOption[];
+    onSelect: (id: string) => void;
+  }> = [
     {
-      category: 'genre',
-      labelPrefix: 'Thể loại: ',
-      currentValue: genre,
-      options: GENRE_OPTIONS,
+      key: 'genre',
+      title: 'Thể loại',
+      activeValue: filters.genre,
+      displayLabel: filters.genre || 'Thể loại: Tất cả',
+      options: [{ id: '', label: 'Tất cả thể loại' }, ...genres],
+      onSelect: (id) => onFilterChange({ genre: id }),
     },
     {
-      category: 'cinema',
-      labelPrefix: 'Rạp: ',
-      currentValue: cinema,
-      options: CINEMA_OPTIONS,
+      key: 'cinema',
+      title: 'Rạp chiếu',
+      activeValue: filters.cinemaId,
+      displayLabel: `Rạp: ${cinemaLabel}`,
+      options: [{ id: '', label: 'Tất cả cụm rạp' }, ...cinemas],
+      onSelect: (id) => onFilterChange({ cinemaId: id }),
     },
     {
-      category: 'format',
-      labelPrefix: 'Định dạng: ',
-      currentValue: format,
-      options: FORMAT_OPTIONS,
+      key: 'format',
+      title: 'Định dạng',
+      activeValue: filters.format,
+      displayLabel: filters.format || 'Định dạng: Tất cả',
+      options: [{ id: '', label: 'Tất cả định dạng' }, ...formats],
+      onSelect: (id) => onFilterChange({ format: id }),
     },
     {
-      category: 'date',
-      labelPrefix: 'Ngày chiếu: ',
-      currentValue: date,
-      options: DATE_OPTIONS,
+      key: 'date',
+      title: 'Ngày chiếu',
+      activeValue: filters.localDate,
+      displayLabel: filters.localDate ? `Ngày: ${filters.localDate}` : 'Ngày chiếu: Bất kỳ',
+      options: [{ id: '', label: 'Tất cả các ngày' }, ...dates],
+      onSelect: (id) =>
+        onFilterChange(
+          id
+            ? { localDate: id }
+            : { localDate: '', timeFrom: '', timeTo: '' },
+        ),
     },
   ];
 
+  const hasDate = Boolean(filters.localDate);
+
   return (
-    <div
-      className={styles.filterBarContainer}
-      ref={containerRef}
-      data-name="S02 / Active Filter State"
-    >
-      <div className={styles.dropdownsGroup}>
-        {filterConfigs.map(({ category, labelPrefix, currentValue, options }) => {
-          const selectedOption = options.find((o) => o.value === currentValue);
-          const displayLabel = selectedOption
-            ? `${labelPrefix}${selectedOption.label}`
-            : `${labelPrefix}Tất cả`;
-          const isOpen = openDropdown === category;
-          const isCategoryActive = currentValue !== '';
+    <div className={panelStyles.filterStack} ref={barRef}>
+      <div className={styles.filterBarContainer}>
+        <div className={styles.dropdownsGroup}>
+          {dropdowns.map((item) => {
+            const isOpen = openCategory === item.key;
+            const isCategoryActive = Boolean(item.activeValue);
 
-          return (
-            <div key={category} className={styles.dropdownWrapper}>
-              <button
-                type="button"
-                className={`${styles.filterTrigger} ${
-                  isOpen ? styles.filterTriggerOpen : ''
-                } ${isCategoryActive ? styles.filterTriggerActive : ''}`}
-                onClick={() => toggleDropdown(category)}
-                aria-expanded={isOpen}
-                aria-haspopup="listbox"
-                aria-label={displayLabel}
-              >
-                <span className={styles.triggerLabel}>{displayLabel}</span>
-                <span className={`${styles.chevronIcon} ${isOpen ? styles.chevronIconRotated : ''}`}>
-                  <ChevronDown size={14} aria-hidden="true" />
-                </span>
-              </button>
-
-              {isOpen && (
-                <div
-                  className={styles.dropdownPopover}
-                  role="listbox"
-                  aria-label={`Danh sách tùy chọn ${labelPrefix}`}
+            return (
+              <div key={item.key} className={styles.dropdownWrapper}>
+                <button
+                  type="button"
+                  aria-expanded={isOpen}
+                  className={`${styles.filterTrigger} ${
+                    isOpen ? styles.filterTriggerOpen : ''
+                  } ${isCategoryActive ? styles.filterTriggerActive : ''}`}
+                  onClick={() => setOpenCategory(isOpen ? null : item.key)}
                 >
-                  {options.map((opt) => {
-                    const isSelected = opt.value === currentValue;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        className={`${styles.optionItem} ${
-                          isSelected ? styles.optionItemSelected : ''
-                        }`}
-                        onClick={() => handleSelect(category, opt.value)}
-                        role="option"
-                        aria-selected={isSelected}
-                      >
-                        <span>{opt.label}</span>
-                        {isSelected && (
-                          <span className={styles.checkIcon}>
-                            <Check size={14} color="#da291c" strokeWidth={2.5} aria-hidden="true" />
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          );
-        })}
+                  <span className={styles.triggerLabel}>{item.displayLabel}</span>
+                  <span className={`${styles.chevronIcon} ${isOpen ? styles.chevronIconRotated : ''}`}>
+                    <ChevronDown size={14} aria-hidden="true" />
+                  </span>
+                </button>
+
+                {isOpen && (
+                  <div className={styles.dropdownPopover} role="listbox" aria-label={item.title}>
+                    {item.options.map((opt) => {
+                      const isSelected = item.activeValue === opt.id;
+                      return (
+                        <button
+                          key={opt.id || '__all'}
+                          type="button"
+                          role="option"
+                          aria-selected={isSelected}
+                          className={`${styles.optionItem} ${
+                            isSelected ? styles.optionItemSelected : ''
+                          }`}
+                          onClick={() => {
+                            item.onSelect(opt.id);
+                            setOpenCategory(null);
+                          }}
+                        >
+                          <span>{opt.label}</span>
+                          {isSelected && (
+                            <span className={styles.checkIcon}>
+                              <Check size={14} aria-hidden="true" />
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          disabled={!isFilterActive}
+          onClick={onResetFilters}
+          className={`${styles.resetButton} ${
+            isFilterActive ? styles.resetButtonActive : styles.resetButtonDisabled
+          }`}
+        >
+          <RotateCcw size={14} aria-hidden="true" />
+          <span>Xóa bộ lọc</span>
+        </button>
       </div>
 
-      {/* Reset Filter Button */}
-      <button
-        type="button"
-        className={`${styles.resetButton} ${
-          isFilterActive ? styles.resetButtonActive : styles.resetButtonDisabled
-        }`}
-        disabled={!isFilterActive}
-        onClick={onResetFilters}
-        aria-label="Xóa bộ lọc tìm kiếm"
-        data-name="S02 / Reset Disabled State"
-      >
-        <RotateCcw size={14} aria-hidden="true" />
-        <span>Xóa bộ lọc</span>
-      </button>
+      {/* Khung giờ chiếu: bắt buộc chọn ngày trước khi lọc theo khoảng giờ */}
+      <div className={panelStyles.timeWindowBar}>
+        <div className={panelStyles.timeFieldGroup}>
+          <label htmlFor="search-time-from" className={panelStyles.timeLabel}>
+            Từ giờ
+          </label>
+          <select
+            id="search-time-from"
+            disabled={!hasDate}
+            value={filters.timeFrom}
+            onChange={(e) => onFilterChange({ timeFrom: e.target.value })}
+            className={panelStyles.timeSelect}
+          >
+            <option value="">Bất kỳ</option>
+            {TIME_SLOTS.map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className={panelStyles.timeFieldGroup}>
+          <label htmlFor="search-time-to" className={panelStyles.timeLabel}>
+            Đến giờ
+          </label>
+          <select
+            id="search-time-to"
+            disabled={!hasDate}
+            value={filters.timeTo}
+            onChange={(e) => onFilterChange({ timeTo: e.target.value })}
+            className={panelStyles.timeSelect}
+          >
+            <option value="">Bất kỳ</option>
+            {TIME_SLOTS.map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {!hasDate ? (
+          <p className={panelStyles.timeGuidance}>
+            Chọn ngày trước khi lọc theo khoảng giờ.
+          </p>
+        ) : (
+          <p className={panelStyles.timeGuidanceActive}>
+            Đang lọc các suất chiếu thuộc riêng ngày {filters.localDate} theo múi giờ rạp.
+          </p>
+        )}
+      </div>
     </div>
   );
 }

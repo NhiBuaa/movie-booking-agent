@@ -158,8 +158,7 @@ Tiếp nối mốc [tài liệu BFF gốc `002-web-bff-routes`](docs/05-specs/00
   Notification chuyển phát bất đồng bộ, email bảo mật dùng Claim Check theo mục 4 của thiết kế.
   Identity giữ Better Auth, Notification giữ Resend, Catalog giữ media phim; checkpoint thuộc database Agent. Các lựa chọn này chưa chứng minh đã tích hợp các ranh giới hoặc chọn framework cho năm service bổ trợ.
 - [OPEN-01–OPEN-10](docs/03-product/use-cases.md#6-các-quyết-định-còn-mở) được giữ nguyên;
-  OPEN-11 tập hợp chính sách dữ liệu cá nhân hóa còn mở sau các lựa chọn tại BR-40–43;
-  thiếu chính sách liên quan thì chưa được tuyên bố sẵn sàng vận hành chức năng đó.
+  OPEN-11 giữ phần thiết kế và kiểm chứng còn mở sau [Clarifications của D-01](docs/05-specs/009-movie-cinema-showtime-discovery/spec.md#clarifications) và BR-40–43. Phần còn thiếu bằng chứng tiếp tục được ghi khi đánh giá sẵn sàng vận hành.
 
 ## Canonical References
 

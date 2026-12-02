@@ -2,8 +2,10 @@
 
 import React from 'react';
 import Link from 'next/link';
+import Image from 'next/image';
 import titleMotion from '@/components/motion/title-reveal.module.css';
 import type { MovieItem } from '../model/types.ts';
+import panelStyles from '../styles/discovery-panels.module.css';
 import styles from '../styles/hero-banner.module.css';
 
 interface HeroBannerProps {
@@ -13,15 +15,22 @@ interface HeroBannerProps {
 export const HeroBanner: React.FC<HeroBannerProps> = ({ movie }) => {
   const genres = movie.genres.join(', ');
   const duration = `${movie.durationMinutes} phút`;
+  const heroImgSrc = movie.backdropUrl || movie.posterUrl;
 
   return (
     <section className={styles.heroSection} aria-label="Hero Spotlight" data-discovery-hero>
-      <img
-        src={movie.backdropUrl || movie.posterUrl}
-        alt=""
-        className={styles.backdrop}
-        fetchPriority="high"
-      />
+      {heroImgSrc ? (
+        <Image
+          src={heroImgSrc}
+          alt=""
+          fill
+          priority
+          sizes="100vw"
+          className={styles.backdrop}
+        />
+      ) : (
+        <div className={panelStyles.heroFallbackBg} aria-hidden="true" />
+      )}
 
       <div className={styles.container}>
         <h1 className={`${styles.title} ${titleMotion.heading}`} data-discovery-opening-text>
@@ -41,15 +50,12 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ movie }) => {
           <Link href={`/movies/${movie.slug}`} className={`${styles.cta} ${styles.btnPrimary}`}>
             Đặt vé ngay
           </Link>
-          <button
-            type="button"
+          <Link
+            href={`/movies/${movie.slug}/trailers`}
             className={`${styles.cta} ${styles.btnSecondary}`}
-            onClick={() => {
-              alert(`Mở video trailer của phim: ${movie.title}`);
-            }}
           >
             Xem trailer
-          </button>
+          </Link>
         </div>
       </div>
     </section>

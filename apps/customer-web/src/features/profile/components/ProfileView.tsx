@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
@@ -18,7 +18,11 @@ import {
   ShieldAlert,
   User,
 } from 'lucide-react';
-import { AccountStatus, SessionMode } from '@platform/contracts';
+import { AccountStatus, SessionMode, type PersonalizationState } from '@platform/contracts';
+import { PersonalizationControls } from '../../discovery/components/PersonalizationControls.tsx';
+import {
+  sendDiscoverySignalIfActive,
+} from '../../discovery/model/personalization-context.ts';
 import { authClient } from '../../../lib/auth-client.ts';
 import { useSessionSnapshot } from '../../auth/model/session-context.ts';
 import {
@@ -53,6 +57,10 @@ export const ProfileView: React.FC = () => {
   const [verificationBannerNotice, setVerificationBannerNotice] = useState<string | null>(null);
   const [verificationBannerError, setVerificationBannerError] = useState<string | null>(null);
   const verificationRequestRef = useRef<AbortController | null>(null);
+  const personalizationRef = useRef<PersonalizationState | null>(null);
+  const rememberPersonalization = useCallback((state: PersonalizationState) => {
+    personalizationRef.current = state;
+  }, []);
 
   // Isolate local preference state whenever the authenticated user changes or signs out
   const currentUserId = snapshot?.user.id ?? null;
@@ -66,6 +74,7 @@ export const ProfileView: React.FC = () => {
     : null;
   // Bind the request scope before the newly rendered account becomes interactive.
   useLayoutEffect(() => {
+    personalizationRef.current = null;
     setIsSendingVerification(false);
     setVerificationCooldown(0);
     setVerificationBannerNotice(null);
@@ -155,8 +164,29 @@ export const ProfileView: React.FC = () => {
     });
   };
 
-  const handleSaveCinePreferences = () => {
-    showToast('Đã lưu thiết lập gợi ý cục bộ cho phiên trình duyệt này.');
+  const handleSaveCinePreferences = async () => {
+    const state = personalizationRef.current;
+    if (state?.mode === 'ON') {
+      const genreLabel = GENRE_OPTIONS.find(
+        (g) => g.id === cinePrefs.preferredGenres[0],
+      )?.label;
+      const formatLabel = FORMAT_OPTIONS.find(
+        (f) => f.id === cinePrefs.preferredFormats[0],
+      )?.label;
+      await sendDiscoverySignalIfActive({
+        personalization: state,
+        signalType: 'DECLARED_PREFERENCE',
+        ...(genreLabel ? { genre: genreLabel } : {}),
+        ...(formatLabel ? { format: formatLabel } : {}),
+      });
+      showToast(
+        'Đã lưu thiết lập gợi ý cục bộ và đồng bộ ưu tiên sang Discovery.',
+      );
+      return;
+    }
+    showToast(
+      'Đã lưu thiết lập gợi ý cục bộ cho phiên trình duyệt này (hồ sơ cá nhân hóa Discovery đang tắt).',
+    );
   };
 
   const handleRestoreDefault = () => {
@@ -496,6 +526,9 @@ export const ProfileView: React.FC = () => {
                 aria-label="CinePreferences cục bộ"
                 data-testid="cine-preferences-section"
               >
+                <div style={{ marginBottom: 20 }}>
+                  <PersonalizationControls compact onStateChanged={rememberPersonalization} />
+                </div>
                 <div className={styles.prefHeaderRow}>
                   <div>
                     <h2 className={styles.sectionHeading}>

@@ -2,9 +2,11 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import Image from 'next/image';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { MovieItem } from '../model/types.ts';
 import { playSakugaTab } from '../motion/sakuga-tabs';
+import panelStyles from '../styles/discovery-panels.module.css';
 import styles from '../styles/movie-gallery.module.css';
 
 interface MovieGalleryProps {
@@ -101,25 +103,43 @@ export const MovieGallery: React.FC<MovieGalleryProps> = ({ movies }) => {
       </div>
 
       {/* Cards Grid */}
-      <div className={styles.cardsGrid}>
-        {displayedMovies.map((movie) => (
-          <div key={movie.id} className={styles.movieCard} data-discovery-reveal="card">
-            <div className={styles.posterContainer}>
-              <img src={movie.posterUrl} alt={movie.title} className={styles.posterImg} />
-              <div className={styles.formatBadge}>[ {movie.format} ]</div>
+      {displayedMovies.length === 0 ? (
+        <div className={panelStyles.emptyPanelBoxTall}>
+          {tab === 'showing'
+            ? 'Hiện chưa có phim đang chiếu từ dịch vụ Catalog.'
+            : 'Hiện chưa có phim sắp chiếu công khai.'}
+        </div>
+      ) : (
+        <div className={styles.cardsGrid}>
+          {displayedMovies.map((movie) => (
+            <div key={movie.id} className={styles.movieCard} data-discovery-reveal="card">
+              <div className={styles.posterContainer}>
+                {movie.posterUrl ? (
+                  <Image
+                    src={movie.posterUrl}
+                    alt={movie.title}
+                    fill
+                    sizes="(max-width: 768px) 100vw, 280px"
+                    className={styles.posterImg}
+                  />
+                ) : (
+                  <div className={panelStyles.mediaPlaceholder}>{movie.title}</div>
+                )}
+                <div className={styles.formatBadge}>[ {movie.format} ]</div>
+              </div>
+
+              <h3 className={styles.cardTitle} title={movie.title}>{movie.title}</h3>
+              <p className={styles.cardMetadata}>
+                {movie.ageRating} · {movie.durationMinutes} phút · {movie.genres.join(', ')}
+              </p>
+
+              <Link href={`/movies/${movie.slug}`} className={styles.bookBtn}>
+                ĐẶT VÉ NGAY
+              </Link>
             </div>
-
-            <h3 className={styles.cardTitle} title={movie.title}>{movie.title}</h3>
-            <p className={styles.cardMetadata}>
-              {movie.ageRating} · {movie.durationMinutes} phút · {movie.genres.join(', ')}
-            </p>
-
-            <Link href={`/movies/${movie.slug}`} className={styles.bookBtn}>
-              ĐẶT VÉ NGAY
-            </Link>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
     </section>
   );
 };

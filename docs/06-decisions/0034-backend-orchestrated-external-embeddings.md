@@ -27,7 +27,7 @@ và phục hồi tìm kiếm cơ bản khi embedding lỗi. Việc chọn encode
 - Với phim, tạo vector metadata bằng đường xử lý nền cho nội dung đã commit/thay đổi;
   Catalog vẫn sở hữu nội dung, Search nhận bản dẫn xuất qua hợp đồng và quyền truy cập phù hợp,
   không đọc SQL database Catalog. HTTP snapshot Catalog→Core khi lập suất là đường riêng đã duyệt;
-  với truy vấn, backend tạo query vector rồi gửi vào Typesense. Lớp ứng dụng vẫn giữ ranking,
+  với truy vấn cần tìm theo nội dung khi đường truy xuất ngữ nghĩa khả dụng, backend tạo query vector rồi gửi vào Typesense. Nhánh dự phòng khi chỉ mục gián đoạn áp dụng [FR-008 và FR-013 của D-01](../05-specs/009-movie-cinema-showtime-discovery/spec.md#functional-requirements). Lớp ứng dụng vẫn giữ ranking,
   service nguồn kiểm visibility thuộc quyền mình, Core kiểm lịch/điều kiện giao dịch;
   chỉ mục không xác nhận giá/ghế/vé hoặc thay các nguồn đó.
 - Dùng đúng đường query/instruction/document của Qwen3, quản lý template/preprocessing/version;
@@ -39,7 +39,7 @@ và phục hồi tìm kiếm cơ bản khi embedding lỗi. Việc chọn encode
   phục hồi phim đã unpublish. Thay model/template ảnh hưởng không gian vector cần đánh giá và
   re-embed/reindex liên quan. Contract chi tiết, cache invalidation, backfill và cơ chế chuyển version cần đặc tả.
 - Giữ credential phía server và phạm vi dữ liệu đã được phép; không gửi toàn profile/chat/payment
-  ra model từ quyết định này. Không tự thêm provider, encoder local hoặc nâng gói trả phí.
+  ra model từ quyết định này. Giới hạn cụ thể cho D-01 ghi tại [Clarifications 2026-11-30](../05-specs/009-movie-cinema-showtime-discovery/spec.md#clarifications). Không tự thêm provider, encoder local hoặc nâng gói trả phí.
 
 ## Alternatives Considered
 
@@ -56,7 +56,7 @@ và phục hồi tìm kiếm cơ bản khi embedding lỗi. Việc chọn encode
   timeout/429, stale jobs/unpublish, cache isolation, lexical fallback và migration. Đánh giá relevance
   Việt/Anh cùng latency đầu cuối và tài nguyên/quota; chưa gọi API hoặc chạy Typesense để kiểm chứng.
 - Giữ nguyên nguyên tắc ranking tại BR-42 của mô hình sản phẩm; tách nơi tạo vector không tự chọn
-  công thức xếp hạng, retention hoặc quyền thu thập thêm hành vi.
+  công thức xếp hạng hay mở rộng quyền thu thập đã chốt cho D-01.
 
 ### Chi phí
 

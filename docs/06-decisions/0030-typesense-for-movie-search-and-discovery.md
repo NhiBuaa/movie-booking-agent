@@ -23,7 +23,7 @@ hướng cá nhân hóa cần nguồn ứng viên phù hợp trước khi xếp 
 D-01 trong [mô tả use case](../03-product/use-case-descriptions.md) đã bổ sung phạm vi nâng cấp;
 BR-40–43 của [mô hình sản phẩm](../03-product/use-cases.md#4-quy-tắc-đã-thống-nhất) sở hữu nguồn tín hiệu,
 guest theo phiên/account lâu dài, người mới không hỏi sở thích và quyền kiểm soát/ranking.
-Chi tiết chính sách/thuật toán còn mở; code hiện tìm trên fixture, không chứng minh chất lượng search thực.
+Chính sách sản phẩm D-01 đã được làm rõ theo các nguồn dưới đây. Chi tiết thuật toán và kiểm chứng còn mở. Code hiện tìm trên fixture, chưa chứng minh chất lượng search thực.
 
 ## Decision
 
@@ -51,7 +51,7 @@ Chi tiết chính sách/thuật toán còn mở; code hiện tìm trên fixture,
   Rạp/ngày/giờ/định dạng phải cùng khớp một suất; không dùng các mảng độc lập tạo kết quả giả.
   Candidate expansion, facets/count và pagination sau lọc cần thiết kế, không mặc định lọc top-k là đủ.
 - Tránh phụ thuộc bắt buộc LLM ở mọi lượt khám phá. Khi embedding/LLM không dùng được,
-  cần đường lexical/filter/catalogue; khi index lỗi cần hành vi suy giảm được đặc tả.
+  giữ tìm từ khóa, bộ lọc và danh mục. Hành vi dự phòng khi chỉ mục lỗi đã được duyệt tại [Clarifications 2026-11-30](../05-specs/009-movie-cinema-showtime-discovery/spec.md#clarifications).
   Không bịa kết quả hoặc tự replay command Core để phục hồi tìm kiếm.
 
 ## Alternatives Considered
@@ -75,8 +75,7 @@ Chi tiết chính sách/thuật toán còn mở; code hiện tìm trên fixture,
   Model chat không tự làm embedding; allocation Free dùng chung và lexical fallback theo ADR-0032/0034,
   còn budget/TTL/quality gate cụ thể cần đặc tả.
 - Profile cá nhân không đưa vào public movie document; cache/subscription/results phải cách ly identity/scope.
-  BR-40/19 đã chọn bật/tắt/reset và không nhập guest history khi login; retention, guest expiry,
-  xử lý dữ liệu cũ khi reset/bật lại và dữ liệu gửi model còn OPEN-11. Không tự nhập toàn bộ chat.
+  BR-40 và BR-41 quy định bật/tắt, đặt lại và cách ly phiên khách khi đăng nhập. [Clarifications 2026-11-30](../05-specs/009-movie-cinema-showtime-discovery/spec.md#session-2026-11-30) ghi giới hạn dữ liệu gửi đi và các quyết định vòng đời ban đầu. [Clarifications 2026-12-01](../05-specs/009-movie-cinema-showtime-discovery/spec.md#session-2026-12-01) thay mốc hết hạn hồ sơ tài khoản và làm rõ khi phiên khách hết hạn hoặc bật lại. [OPEN-11](../03-product/use-cases.md#6-các-quyết-định-còn-mở) giữ phần thực thi và kiểm chứng còn mở.
 - Mô hình sản phẩm đã phân biệt content/profile scoring với collaborative training ngoài bản đầu;
   chi tiết feature/contracts và các chính sách còn mở vẫn cần đặc tả trước triển khai.
 - Đo lexical/vector/hybrid và personal ranking riêng: relevance, filter correctness, coverage/diversity,

@@ -9,7 +9,9 @@ export function SearchSummary({ summaryText }: SearchSummaryProps) {
   return (
     <div className={styles.summaryContainer} data-name="Search results summary">
       <h1 className={styles.title}>Kết quả tìm kiếm</h1>
-      <p className={styles.subtitle}>{summaryText}</p>
+      <p className={styles.subtitle} role="status" aria-live="polite">
+        {summaryText}
+      </p>
     </div>
   );
 }

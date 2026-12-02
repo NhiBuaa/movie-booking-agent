@@ -1,3 +1,4 @@
 # Preserve exact LF bytes for SHA-256 verified password datasets across Windows/Linux checkouts
 services/identity-service/test-data/passwords/*.txt text eol=lf
 services/identity-service/data/blocklist/*.txt text eol=lf
+services/identity-service/assets/blocklists/*.txt text eol=lf

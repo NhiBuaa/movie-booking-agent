@@ -101,7 +101,7 @@ describe('T039 — ForgotPasswordWizardView 3-Step Flow, Stale Guard & Zero-Auto
 
     // Step 2: Entered normalized email + Guest D-01 + aria-live
     await waitFor(() => expect(screen.getByTestId('recovery-entered-email')).toHaveTextContent('alice.cinora@example.com'));
-    expect(screen.getByTestId('recovery-guest-discovery-btn')).toHaveAttribute('href', '/movies');
+    expect(screen.getByTestId('recovery-guest-discovery-btn')).toHaveAttribute('href', '/');
     expect(screen.getByTestId('recovery-otp-aria-live')).toHaveAttribute('aria-live', 'polite');
     expect(document.querySelectorAll('[data-sakuga-wedges]').length).toBe(1);
     expect(document.querySelectorAll('[data-sakuga-fx-canvas]').length).toBe(1);

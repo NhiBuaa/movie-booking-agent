@@ -81,7 +81,7 @@ jobs:
           printf 'Event SHA: %s\nTested SHA: %s\nPR head SHA: %s\n' "$EVENT_SHA" "$tested_sha" "$PR_HEAD_SHA"
           test "$tested_sha" = "$EVENT_SHA"
 
-      - name: Validate dev and prod Docker Compose configs
+      - name: Validate Compose configs and build D-01 production images
         env:
           EDGE_PROXY_HMAC_SECRET: "ci_dummy_edge_proxy_hmac_secret_32_characters_ok"
           WEB_BFF_INTERNAL_SERVICE_KEY: "ci_dummy_web_bff_service_key_32_characters_ok"
@@ -119,7 +119,25 @@ jobs:
           RESEND_WEBHOOK_SECRET: "whsec_Y2lfZHVtbXlfd2ViaG9va19zZWNyZXRfMzJfYnl0ZXM="
           CINEMA_CORE_WEBHOOK_SECRET: "ci_dummy_webhook_secret_min_32_characters"
           CINEMA_CORE_TICKET_SECRET: "ci_dummy_ticket_secret_min_32_characters_ok"
+          D01_POSTGRES_ADMIN_PASSWORD: "ci_dummy_d01_admin_pw_32_chars"
+          D01_FENCE_ADMIN_PASSWORD: "ci_dummy_fence_admin_pw_32_chars"
+          CATALOG_DB_PASSWORD: "ci_dummy_catalog_pw_32_chars"
+          CINEMA_CORE_DB_PASSWORD: "ci_dummy_core_pw_32_chars"
+          COMMUNITY_DB_PASSWORD: "ci_dummy_community_pw_32_chars"
+          DEBEZIUM_PG_PASSWORD: "ci_dummy_debezium_pw_32_chars"
+          FENCE_DB_PASSWORD: "ci_dummy_fence_pw_32_chars"
+          DISCOVERY_LEASE_SIGNING_SECRET: "ci_dummy_lease_signing_secret_32_chars_ok"
+          DIAGNOSTIC_EXPORT_TOKEN: "ci_dummy_diag_export_token_32_chars"
+          TYPESENSE_API_KEY: "ci_dummy_typesense_api_key_32_chars"
+          CATALOG_DATABASE_URL: "postgresql://catalog_owner:pass@d01-postgres:5432/catalog"
+          CINEMA_CORE_DATABASE_URL: "postgresql://cinema_core_owner:pass@d01-postgres:5432/cinema_core"
+          RECOVERY_FENCE_DATABASE_URL: "postgresql://fence_owner:pass@d01-fence-postgres:5432/discovery_fence"
+          COMMUNITY_DATABASE_URL: "postgresql://community_owner:pass@d01-postgres:5432/community"
+          CATALOG_SERVICE_URL: "http://127.0.0.1:4021"
+          COMMUNITY_SERVICE_URL: "http://127.0.0.1:4023"
         run: |
+          docker compose -f docker-compose.dev.yml --profile d01 --env-file .env.dev.example config --format json |
+            jq -e 'all(.services[] | .ports[]?; .host_ip == "127.0.0.1")' >/dev/null
           docker compose -f docker-compose.dev.yml --env-file .env.dev.example config --format json |
             jq -e 'all(.services[] | .ports[]?; .host_ip == "127.0.0.1")' >/dev/null
           docker compose -f docker-compose.prod.yml config --format json |
@@ -141,9 +159,10 @@ jobs:
               exit 1
             fi
           done
+          docker compose -f docker-compose.prod.yml build catalog-service cinema-core community-service
 
       - name: Build dev Docker images
-        run: docker compose -f docker-compose.dev.yml build
+        run: docker compose -f docker-compose.dev.yml --profile d01 build
 
       - name: Set up Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -165,6 +184,25 @@ jobs:
 
       - name: Verify Identity CDC scope and mock email delivery
         run: node infra/debezium/identity-cdc-smoke.mjs
+
+      - name: Run discovery integration tests (Testcontainers)
+        run: npm run test:discovery:integration
+
+      - name: Smoke verify D-01 dev compose stack startup & read endpoints
+        run: |
+          trap 'docker compose -p d01-ci -f docker-compose.dev.yml --profile d01 down -v || true' EXIT
+          docker compose -p d01-ci -f docker-compose.dev.yml --profile d01 up -d catalog-service cinema-core community-service typesense
+          for i in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:4021/readyz && curl -sf http://127.0.0.1:4022/readyz && curl -sf http://127.0.0.1:4023/readyz; then
+              break
+            fi
+            sleep 3
+          done
+          INTERNAL_SERVICE_KEY="dev_only_internal_service_key_32_characters_ok" \
+          CATALOG_SERVICE_URL="http://127.0.0.1:4021" \
+          CINEMA_CORE_URL="http://127.0.0.1:4022" \
+          COMMUNITY_SERVICE_URL="http://127.0.0.1:4023" \
+          node scripts/test-discovery-integration.mjs --live-endpoints
 
   documentation:
     name: Documentation integrity

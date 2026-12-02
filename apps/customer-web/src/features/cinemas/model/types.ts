@@ -5,10 +5,11 @@ export interface CinemaSummary {
   id: string;
   name: string;
   slug: string;
+  city?: string;
   statusText: string;
   isOpen: boolean;
   address: string;
-  distanceKm: number;
+  distanceKm?: number;
   formats: string[];
   imageUrl: string;
 }
@@ -22,10 +23,16 @@ export interface AmenityItem {
 export interface ShowtimeSlot {
   id: string;
   time: string;
-  price: number;
+  format?: string;
+  price: number | null;
   priceFormatted: string;
-  availableSeats: number;
+  availableSeats: number | null;
   isHot?: boolean;
+  salesState?: string;
+  availabilityState?: string;
+  priceConfirmed?: boolean;
+  offerRevision?: number;
+  localDate?: string;
 }
 
 export interface ShowtimeFormatGroup {
@@ -58,8 +65,8 @@ export interface CinemaDetail {
   address: string;
   district: string;
   city: string;
-  distanceKm: number;
-  hotline: string;
+  distanceKm?: number;
+  hotline?: string;
   mapQuery: string;
   billboardTag: string;
   billboardImageUrl: string;
