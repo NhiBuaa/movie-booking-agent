@@ -105,6 +105,7 @@ Timeout tra cứu mã thao tác cũ, không mặc định tạo lệnh mới. To
 - **Ngoại lệ:** Ghế tranh chấp/thiếu cặp/vượt 6 ghế/hold khác/hết hạn/giá đổi/suất dừng bán: báo rõ, không tự thay giá/ghế. Không nhận hold từ T−5; không khởi động lại TTL khi đổi kênh.
 - **Quy tắc:** BR-02…BR-05, BR-17…BR-18, BR-20…BR-21, BR-31; combo/voucher là lựa chọn, không bắt buộc.
 - **Nguồn quyết định:** Q8–Q9, Q49, Q128.
+- **Đặc tả hành vi:** Chủ sản phẩm xác nhận [B01-Q1–Q3 và B01-R1–R5](../05-specs/010-booking-order/spec.md#clarifications) ngày 2026-12-02, gồm báo giá lại khi sửa combo, lượt voucher, trạng thái chờ đóng và ranh giới sau lần thu.
 
 ### B-02 — Giữ ghế nguyên tử
 
@@ -122,7 +123,7 @@ Timeout tra cứu mã thao tác cũ, không mặc định tạo lệnh mới. To
 - **Điều kiện trước:** Đang lập đơn cho suất/rạp; combo trong danh mục quản trị và rạp đang cung cấp.
 - **Luồng chính:** Tại EP-COMBO xem loại/thành phần/giá/ca phục vụ → chọn số lượng → Core kiểm tra/tính và đưa vào tổng trước xác nhận.
 - **Kết quả:** Có dòng combo chưa trả/nhận; khách biết nhận toàn bộ một lần trong ca gắn ngày chiếu, có thể qua 0 giờ.
-- **Ngoại lệ:** Không cung cấp hoặc giá đổi thì báo, không tự thay. Thiếu hàng sau mua xử lý O-07, không cấp quyền tùy ý đổi combo.
+- **Ngoại lệ:** Khi giá đổi trước lúc lập đơn thì cho khách xem lại. Nếu chuỗi hoặc rạp ngừng cung cấp combo trước khi mua, chặn mua bản cũ. Khách có thể chủ động bỏ/thay combo và xác nhận báo giá lại trên cùng hold theo B01-R1. Core không tự thay combo. Thiếu hàng sau mua thuộc O-07.
 - **Quy tắc:** Extend B-01; BR-13, BR-23…BR-24. Không mở quản lý kho vật lý.
 - **Nguồn quyết định:** Q22, Q53.
 
@@ -132,14 +133,14 @@ Timeout tra cứu mã thao tác cũ, không mặc định tạo lệnh mới. To
 - **Điều kiện trước:** Có quyền dùng mã/voucher và đủ điều kiện chương trình; mã đổi điểm phải của tài khoản đã đổi.
 - **Luồng chính:** Tại EP-VOUCHER khách chọn tối đa một mã → Core chọn tối đa một ưu đãi tự động/phần có lợi nhất có xét mã; chỉ kết hợp nếu cho phép, tự động trước/mã sau → phân bổ giảm chung tỷ lệ giá ngay trước mỗi khoản, làm xuống và chia từng đồng dư theo số lẻ lớn nhất/thứ tự cố định → khách xem thực trả từng phần và xác nhận, lưu phân bổ lúc mua.
 - **Kết quả:** Ưu đãi hợp lệ/trần/phạm vi được giữ cùng đơn; hủy một phần không tính lại phần còn lại. Tổng có thể bằng 0đ.
-- **Ngoại lệ:** Mã sai/hết hạn/đã dùng/khác chủ/xung đột thì báo để khách chọn, không âm thầm đổi giá đã xác nhận. Giảm không vượt phần đủ điều kiện. Voucher đổi điểm dùng một lần không giữ giảm dư, không chuyển/tặng.
+- **Ngoại lệ:** Mã sai/hết hạn/hết lượt/đã dùng/khác chủ/bị thu hồi/xung đột thì báo để khách chọn. Nếu phương án bỏ mã lợi hơn, trình bày cùng phương án dùng mã hợp lệ theo B01-R2. Cách dành lượt, tính ngưỡng, làm tròn và phân bổ Sweetbox dẫn tại B01-Q3, B01-R2 và B01-R5 trong đặc tả B-01. Giảm không vượt phần đủ điều kiện. Voucher đổi điểm dùng một lần, không giữ giảm dư, không chuyển/tặng.
 - **Quy tắc:** Extend B-01; BR-20…BR-22, BR-28; khôi phục/cấp bù theo Q79–Q87, không tự trả cả điểm lẫn voucher.
 - **Nguồn quyết định:** Q74–Q87, Q110–Q113, Q171.
 
 ### B-05 — Thanh toán đơn
 
 - **Actor/kích hoạt:** Khách hàng; Cổng thanh toán MoMo / VNPAY. Mục tiêu: thanh toán đơn.
-- **Điều kiện trước:** Đúng chủ đơn, hold còn hạn, trước giờ chiếu; không bị chặn khởi tạo do suất chờ hủy, Core xác định đúng tổng.
+- **Điều kiện trước:** Đúng chủ đơn, phiên bản hiện hành, hold còn hạn, trước giờ chiếu, suất cho phép bắt đầu mua và tài khoản không chờ đóng. Core xác định đúng tổng và quyền dùng mã nếu có.
 - **Luồng chính:** Khách xác nhận tổng phải trả → nếu lớn hơn 0đ, chọn MoMo/VNPAY và nguồn tiền đã xác minh hỗ trợ đúng số tiền, khởi tạo gắn đúng đơn → thực hiện tại cổng, đọc kết quả Core; nếu đúng 0đ, xác nhận riêng để Core xử lý B-06, không gọi cổng.
 - **Kết quả:** Giao dịch thu được khởi tạo hoặc xác nhận đơn 0đ đã được yêu cầu; chỉ phát hành khi B-06 xác minh đạt.
 - **Ngoại lệ:** Không có kênh hỗ trợ số tiền thì dừng thu, cho chọn phương án khác, không làm tròn tăng/đổi thành 0đ/gia hạn hold. Redirect/timeout không chứng minh mua thành công hoặc thất bại; tra cứu trước thử lại.
@@ -149,10 +150,10 @@ Timeout tra cứu mã thao tác cũ, không mặc định tạo lệnh mới. To
 ### B-06 — Xử lý kết quả thanh toán và phát hành vé
 
 - **Actor/kích hoạt:** Cổng thanh toán MoMo / VNPAY. Mục tiêu: xử lý kết quả thanh toán và phát hành vé.
-- **Điều kiện trước:** Gắn đúng đơn/giao dịch; nhánh có tiền xác minh nguồn/toàn vẹn/số tiền; nhánh 0đ phải có xác nhận rõ của khách, ưu đãi và hold/quyền ghế còn hợp lệ.
+- **Điều kiện trước:** Gắn đúng đơn/giao dịch. Nhánh có tiền xác minh nguồn/toàn vẹn/số tiền. Nhánh 0đ phải có xác nhận rõ của khách và ưu đãi, hold, quyền ghế còn hợp lệ tại thời điểm Core ghi nhận nội bộ.
 - **Luồng chính:** Core xác minh kết quả cổng/đối soát hoặc yêu cầu 0đ → chống xử lý lặp → đủ căn cứ và quyền ghế thì xác nhận/phát hành quyền theo ghế, QR chung; chốt hạng/tỷ lệ điểm lúc xác nhận → phát sự kiện N-01. UI/Buaa xác minh phản hồi/chữ ký Core trước báo thành công.
 - **Kết quả:** Đơn/vé được xác nhận đúng một lần, chưa soát; điểm chỉ dự kiến tới lúc soát. Nhánh 0đ không có giao dịch thu tiền giả.
-- **Ngoại lệ:** Sai nguồn/đơn/tiền không phát vé; lặp không phát trùng. Giao dịch bắt đầu hợp lệ trước dừng suất vẫn theo Q47; thu tiền sau mất quyền ghế thì R-03 trả khoản thu, không tự đặt ghế khác. Chưa rõ tiếp tục đối soát. Email lỗi không đảo vé.
+- **Ngoại lệ:** Sai nguồn/đơn/tiền không phát vé. Lặp không phát trùng. Khoản thu chưa rõ tiếp tục đối soát theo Core; giao dịch bắt đầu hợp lệ trước dừng suất theo Q47, thu tiền sau mất quyền ghế thì xử lý R-03 và không tự đặt ghế khác. Với 0đ, mất phản hồi chỉ tra kết quả nội bộ; nếu chưa ghi nhận mà hold hết hạn thì từ chối phát hành. Email lỗi không đảo vé.
 - **Quy tắc:** BR-05…BR-08, BR-12, BR-21, BR-28. ACT-PAY phối hợp nhánh có tiền; email do N-01 sở hữu, không include gửi email vào callback.
 - **Nguồn quyết định:** Q8, Q15, Q47, Q77, Q101.
 
@@ -172,7 +173,7 @@ Timeout tra cứu mã thao tác cũ, không mặc định tạo lệnh mới. To
 - **Điều kiện trước:** sở hữu hold chưa chuyển thành mua thành công.
 - **Luồng:** xác định hold → khách xác nhận bỏ → Core giải phóng nếu còn được phép → trả trạng thái hiện hành.
 - **Kết quả:** không còn dành ghế theo hold; đây không phải hủy vé đã mua.
-- **Ngoại lệ:** đã hết hạn/đã hủy: trả nhất quán; thanh toán đang xử lý/đã xác nhận: kiểm tra lại, không hủy mù một khoản đã thu. Thu tiền muộn sau giải phóng xử lý B-06/R-03.
+- **Ngoại lệ:** Đã hết hạn/đã hủy thì trả trạng thái nhất quán. Core chặn bỏ khi khoản thu đang xử lý, chưa rõ hoặc đã mua. Khi xác minh thất bại/hủy dứt khoát và không còn khoản thu chưa rõ, cho phép bỏ nếu hold còn hạn và người gọi đủ quyền theo B01-R3/R4. Thu tiền muộn sau giải phóng thuộc B-06/R-03.
 - **Quy tắc:** BR-04…BR-06. Không làm hồ sơ thanh toán biến mất theo hold.
 - **Nguồn quyết định:** Q9–Q10.
 
