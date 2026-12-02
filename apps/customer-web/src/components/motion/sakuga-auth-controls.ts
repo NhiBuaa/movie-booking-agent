@@ -64,17 +64,19 @@ export function startSakugaAuthControls(root: HTMLElement, canvas: HTMLCanvasEle
 
   function getInput(target: EventTarget | null): HTMLInputElement | undefined {
     if (target instanceof HTMLInputElement && target.hasAttribute('data-sakuga-input') &&
-        !target.disabled && !target.readOnly) return target;
+        !target.closest('[data-sakuga-local-surface]') && !target.disabled && !target.readOnly) return target;
   }
 
   function getConfirm(event: MouseEvent) {
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     const target = event.target instanceof Element
       ? event.target.closest<HTMLButtonElement | HTMLAnchorElement>(
-          'button[data-sakuga-confirm], a[href][data-sakuga-confirm]',
+          'button[data-sakuga-primary-button], button[data-sakuga-confirm], a[href][data-sakuga-confirm]',
         )
       : null;
-    if (target && root.contains(target) && !target.matches(':disabled, [aria-disabled="true"]')) return target;
+    if (target && root.contains(target) &&
+        !target.closest('[data-sakuga-local-surface]') &&
+        !target.matches(':disabled, [aria-disabled="true"]')) return target;
   }
 
   function activateButton(target: HTMLButtonElement | HTMLAnchorElement) {
@@ -87,16 +89,17 @@ export function startSakugaAuthControls(root: HTMLElement, canvas: HTMLCanvasEle
     scale.velocity = pop.velocity = tilt.velocity = 0;
   }
 
+  function onFocusIn(event: FocusEvent) {
+    const field = getInput(event.target);
+    if (!field || preference.matches || !effects) return;
+    const { right, top } = field.getBoundingClientRect();
+    canvas.dataset.sakugaAction = 'input-focus';
+    moveInput(field, 1.04);
+    effects.ticks(right - 6, top - 4, { dir: -1.05, n: 3, r: 5, len: 17, fan: 0.36, life: 0.5 });
+  }
+
   function onPointerDown(event: PointerEvent) {
     if (preference.matches || !event.isPrimary || event.button !== 0 || !effects) return;
-    const field = getInput(event.target);
-    if (field && document.activeElement !== field) {
-      const { right, top } = field.getBoundingClientRect();
-      canvas.dataset.sakugaAction = 'input-focus';
-      moveInput(field, 1.04);
-      effects.ticks(right - 6, top - 4, { dir: -1.05, n: 3, r: 5, len: 17, fan: 0.36, life: 0.5 });
-    }
-
     const target = getConfirm(event);
     if (!target) return;
     activateButton(target);
@@ -127,7 +130,8 @@ export function startSakugaAuthControls(root: HTMLElement, canvas: HTMLCanvasEle
     const style = getComputedStyle(field);
     measure.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
     const index = field.selectionStart ?? field.value.length;
-    const prefix = field.hasAttribute('data-sakuga-mask') ? '•'.repeat(index) : field.value.slice(0, index);
+    const mask = field.type === 'password' || field.hasAttribute('data-sakuga-mask');
+    const prefix = mask ? '•'.repeat(index) : field.value.slice(0, index);
     const textWidth = measure.measureText(prefix).width;
     const padding = Number.parseFloat(style.paddingLeft) || 0;
     const offset = style.textAlign === 'center'
@@ -195,6 +199,7 @@ export function startSakugaAuthControls(root: HTMLElement, canvas: HTMLCanvasEle
     scale.target = 1;
   }
 
+  root.addEventListener('focusin', onFocusIn, true);
   root.addEventListener('pointerdown', onPointerDown, true);
   root.addEventListener('input', onInput, true);
   root.addEventListener('click', onClick, true);
@@ -205,6 +210,7 @@ export function startSakugaAuthControls(root: HTMLElement, canvas: HTMLCanvasEle
 
   return () => {
     clear();
+    root.removeEventListener('focusin', onFocusIn, true);
     root.removeEventListener('pointerdown', onPointerDown, true);
     root.removeEventListener('input', onInput, true);
     root.removeEventListener('click', onClick, true);

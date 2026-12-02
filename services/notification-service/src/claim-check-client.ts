@@ -3,6 +3,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { isIP } from 'node:net';
 import tls from 'node:tls';
+import type { TlsCertificateBundle } from '@platform/contracts/server/mtls-transport';
 import {
   InternalClaimCheckConsumeResponseSchema,
   type InternalClaimCheckConsumeResponse,
@@ -38,6 +39,7 @@ export interface CreateClaimCheckClientOptions {
   identityInternalUrl: string;
   claimCheckServiceKey: string;
   caPem?: string;
+  clientTls?: TlsCertificateBundle;
   timeoutMs?: number;
 }
 
@@ -45,10 +47,11 @@ function sendClaimCheckHttpRequest(input: {
   endpointUrl: URL;
   claimCheckServiceKey: string;
   caPem?: string;
+  clientTls?: TlsCertificateBundle;
   body: string;
   signal: AbortSignal;
 }): Promise<{ status: number; rawBody: string }> {
-  const { endpointUrl, claimCheckServiceKey, caPem, body, signal } = input;
+  const { endpointUrl, claimCheckServiceKey, caPem, clientTls, body, signal } = input;
   const isHttps = endpointUrl.protocol === 'https:';
   const port = endpointUrl.port
     ? Number.parseInt(endpointUrl.port, 10)
@@ -93,8 +96,9 @@ function sendClaimCheckHttpRequest(input: {
             path: `${endpointUrl.pathname}${endpointUrl.search}`,
             method: 'POST',
             headers,
-            ...(caPem ? { ca: caPem } : {}),
+            ...(clientTls ?? (caPem ? { ca: caPem } : {})),
             rejectUnauthorized: true,
+            minVersion: 'TLSv1.2',
             checkServerIdentity(hostname, peer) {
               const mismatch = tls.checkServerIdentity(hostname, peer);
               if (mismatch) return mismatch;
@@ -108,7 +112,7 @@ function sendClaimCheckHttpRequest(input: {
         )
       : http.request(
           {
-            hostname: endpointUrl.hostname,
+            hostname: endpointUrl.hostname.replace(/^\[(.*)\]$/, '$1'),
             port,
             path: `${endpointUrl.pathname}${endpointUrl.search}`,
             method: 'POST',
@@ -133,10 +137,13 @@ function sendClaimCheckHttpRequest(input: {
 }
 
 export function createClaimCheckClient(options: CreateClaimCheckClientOptions): ClaimCheckClient {
-  const { identityInternalUrl, claimCheckServiceKey, caPem, timeoutMs = 5_000 } = options;
+  const { identityInternalUrl, claimCheckServiceKey, caPem, clientTls, timeoutMs = 5_000 } = options;
   const endpointUrl = new URL(`${identityInternalUrl.replace(/\/+$/, '')}/api/internal/claim-check/consume`);
   if (endpointUrl.protocol !== 'https:' && endpointUrl.protocol !== 'http:') {
     throw new Error('IDENTITY_INTERNAL_URL must use https:// or http:// protocol.');
+  }
+  if (clientTls && endpointUrl.protocol !== 'https:') {
+    throw new Error('Identity mTLS requires an https:// endpoint.');
   }
 
   return {
@@ -164,6 +171,7 @@ export function createClaimCheckClient(options: CreateClaimCheckClientOptions): 
           endpointUrl,
           claimCheckServiceKey,
           caPem,
+          clientTls,
           signal: internalController.signal,
           body: JSON.stringify({
             claimId: input.claimId,

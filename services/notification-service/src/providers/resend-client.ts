@@ -261,7 +261,7 @@ export function createResendEmailProvider(options: CreateResendEmailProviderOpti
       }) as {
         type?: unknown;
         created_at?: unknown;
-        data?: { email_id?: unknown; tags?: Record<string, unknown> };
+        data?: { email_id?: unknown; tags?: Record<string, unknown> | { name: string; value: unknown }[] };
       };
 
       if (
@@ -276,7 +276,10 @@ export function createResendEmailProvider(options: CreateResendEmailProviderOpti
         return null;
       }
 
-      const dispatchIntentId = verified.data.tags?.[DISPATCH_INTENT_TAG];
+      const tags = verified.data.tags;
+      const dispatchIntentId = Array.isArray(tags)
+        ? tags.find((tag) => tag?.name === DISPATCH_INTENT_TAG)?.value
+        : tags?.[DISPATCH_INTENT_TAG];
       return {
         eventId: id,
         type: verified.type,

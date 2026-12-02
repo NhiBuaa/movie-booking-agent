@@ -17,7 +17,7 @@
     "slot.name": "debezium_identity_outbox_slot",
     "snapshot.mode": "initial",
     "snapshot.select.statement.overrides": "public.outbox_events",
-    "snapshot.select.statement.overrides.public.outbox_events": "SELECT \"id\", \"aggregate_type\", \"aggregate_id\", \"event_type\", \"payload\", \"status\", \"retry_count\", \"last_error\", \"created_at\", \"published_at\" FROM \"public\".\"outbox_events\" WHERE \"aggregate_type\" = 'notification'",
+    "snapshot.select.statement.overrides.public.outbox_events": "SELECT * FROM \"public\".\"outbox_events\" WHERE \"aggregate_type\" = 'notification'",
     "tombstones.on.delete": "false",
     "transforms": "outbox",
     "transforms.outbox.type": "io.debezium.transforms.outbox.EventRouter",

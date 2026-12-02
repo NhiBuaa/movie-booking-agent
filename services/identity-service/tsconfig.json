@@ -19,6 +19,6 @@
       "@platform/contracts/*": ["../../packages/contracts/src/*"]
     }
   },
-  "include": ["src/**/*.ts", "tests/**/*.ts", "vitest.config.ts", "drizzle.config.ts"],
+  "include": ["src/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts", "vitest.config.ts", "drizzle.config.ts"],
   "exclude": ["node_modules", "drizzle"]
 }

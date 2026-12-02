@@ -6,6 +6,7 @@ import {
 } from '@platform/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RegistrationClientError, authClient } from '../src/lib/auth-client.ts';
+import { AuthMotionScope } from '../src/features/auth/components/AuthMotionScope.tsx';
 import { RegisterView } from '../src/features/auth/components/RegisterView.tsx';
 import { RegistrationSuccessView } from '../src/features/auth/components/RegistrationSuccessView.tsx';
 
@@ -20,7 +21,7 @@ describe('A-01 (007) RegisterView, PasswordGuideIndicator, Sakuga gating & Regis
   });
 
   it('starts empty, uses NFC password guide instead of 3-bar meter, and attaches Sakuga only to allowed buttons & checkbox', () => {
-    const { container } = render(<RegisterView />);
+    const { container } = render(<AuthMotionScope><RegisterView /></AuthMotionScope>);
 
     const fullNameInput = screen.getByLabelText(/Họ và tên/i) as HTMLInputElement;
     const phoneInput = screen.getByLabelText(/Số điện thoại \(tùy chọn\)/i) as HTMLInputElement;
@@ -67,10 +68,17 @@ describe('A-01 (007) RegisterView, PasswordGuideIndicator, Sakuga gating & Regis
     expect(screen.getByRole('link', { name: /Đăng nhập ngay/i })).not.toHaveAttribute(
       'data-sakuga-button'
     );
+    expect(screen.getByRole('link', { name: /Đăng nhập ngay/i })).not.toHaveAttribute(
+      'data-sakuga-primary-button'
+    );
     expect(
       screen.getByRole('link', { name: /Tiếp tục với tư cách Khách/i })
     ).not.toHaveAttribute('data-sakuga-button');
+    expect(
+      screen.getByRole('link', { name: /Tiếp tục với tư cách Khách/i })
+    ).not.toHaveAttribute('data-sakuga-primary-button');
     expect(container.querySelector('[data-sakuga-checkbox-canvas]')).not.toBeNull();
+    expect(container.querySelector('[data-sakuga-auth-canvas]')).not.toBeNull();
 
     // Live NFC length indicator replaces legacy 3-bar strength meter
     const guide = screen.getByTestId('password-guide-indicator');

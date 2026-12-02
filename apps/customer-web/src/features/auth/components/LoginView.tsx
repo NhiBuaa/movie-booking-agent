@@ -195,6 +195,7 @@ export const LoginView: React.FC = () => {
                       autoCorrect="off"
                       spellCheck={false}
                       className={styles.inputField}
+                      data-sakuga-input=""
                       value={identifier}
                       onChange={(e) => {
                         setIdentifier(e.target.value);
@@ -220,6 +221,7 @@ export const LoginView: React.FC = () => {
                       type={showPassword ? 'text' : 'password'}
                       autoComplete="current-password"
                       className={`${styles.inputField} ${styles.inputFieldWithToggle}`}
+                      data-sakuga-input=""
                       value={password}
                       onChange={(e) => {
                         setPassword(e.target.value);
@@ -299,6 +301,7 @@ export const LoginView: React.FC = () => {
                 <button
                   type="submit"
                   className={styles.submitBtn}
+                  data-sakuga-primary-button=""
                   disabled={isLoading}
                   aria-describedby={isLoading ? statusId : undefined}
                 >

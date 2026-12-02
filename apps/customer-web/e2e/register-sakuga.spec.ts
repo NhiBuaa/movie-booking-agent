@@ -1,6 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { UNIFIED_VERIFICATION_RESEND_MESSAGE } from '@platform/contracts';
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { withObservedSakugaWedge } from './helpers/sakuga-wedge-observer.ts';
 
 const UNIFIED_MESSAGE =
   'Yêu cầu đăng ký đã được tiếp nhận. Nếu địa chỉ email hợp lệ và chưa có tài khoản, hướng dẫn xác minh tài khoản sẽ được gửi đến hộp thư của bạn. Nếu bạn đã có tài khoản từ trước, vui lòng đăng nhập hoặc sử dụng chức năng khôi phục mật khẩu.';
@@ -50,28 +51,31 @@ test('register secondary buttons & both password eye toggles stay aligned and pl
     confirmBox!.x + confirmBox!.width - 12
   );
 
-  await activateVisibleControl(googleBtn, isMobile);
-
-  await expect(page.getByTestId('sso-placeholder-notice')).toBeVisible();
-  await expect(wedgePath).toHaveAttribute('d', /^M/, { timeout: 1500 });
+  const googleWedge = await withObservedSakugaWedge(wedgePath, async () => {
+    await activateVisibleControl(googleBtn, isMobile);
+    await expect(page.getByTestId('sso-placeholder-notice')).toBeVisible();
+  });
+  expect(googleWedge).toMatch(/^M/);
   await expect(wedges).toBeHidden({ timeout: 1500 });
 
-  await activateVisibleControl(eyeBtnPwd, isMobile);
-
-  await expect(pwdInput).toHaveAttribute('type', 'text');
+  const eye1Wedge = await withObservedSakugaWedge(wedgePath, async () => {
+    await activateVisibleControl(eyeBtnPwd, isMobile);
+    await expect(pwdInput).toHaveAttribute('type', 'text');
+  });
   const eye1Pressed = card.getByRole('button', { name: 'Ẩn mật khẩu khởi tạo' });
   await expect(eye1Pressed).toHaveAttribute('aria-pressed', 'true');
-  await expect(wedgePath).toHaveAttribute('d', /^M/, { timeout: 1500 });
+  expect(eye1Wedge).toMatch(/^M/);
   const eye1After = await eye1Pressed.boundingBox();
   expect(Math.abs(eye1After!.x - eye1Before!.x)).toBeLessThan(6);
   await expect(wedges).toBeHidden({ timeout: 1500 });
 
-  await activateVisibleControl(eyeBtnConfirm, isMobile);
-
-  await expect(confirmInput).toHaveAttribute('type', 'text');
+  const eye2Wedge = await withObservedSakugaWedge(wedgePath, async () => {
+    await activateVisibleControl(eyeBtnConfirm, isMobile);
+    await expect(confirmInput).toHaveAttribute('type', 'text');
+  });
   const eye2Pressed = card.getByRole('button', { name: 'Ẩn mật khẩu xác nhận' });
   await expect(eye2Pressed).toHaveAttribute('aria-pressed', 'true');
-  await expect(wedgePath).toHaveAttribute('d', /^M/, { timeout: 1500 });
+  expect(eye2Wedge).toMatch(/^M/);
   const eye2After = await eye2Pressed.boundingBox();
   expect(Math.abs(eye2After!.x - eye2Before!.x)).toBeLessThan(6);
   await expect(wedges).toBeHidden({ timeout: 1500 });
@@ -119,6 +123,9 @@ test('register plays Sakuga Input and Confirm, passes WCAG axe, and carries Saku
 }, testInfo) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await mockRegistration(page);
+  await page.route('**/api/auth/get-session', (route) =>
+    route.fulfill({ json: { success: true, data: null, timestamp: new Date().toISOString() } })
+  );
   await page.route('**/api/auth/verification/request', (route) =>
     route.fulfill({ json: { accepted: true, message: UNIFIED_VERIFICATION_RESEND_MESSAGE, cooldownSeconds: 60 } })
   );
@@ -126,6 +133,8 @@ test('register plays Sakuga Input and Confirm, passes WCAG axe, and carries Saku
   await page.goto('/auth/register');
 
   const card = page.locator('#main-content');
+  const canvas = card.locator('[data-sakuga-auth-canvas]');
+  await expect(canvas).toHaveCount(1);
   for (const selector of [
     '#reg-full-name',
     '#reg-phone',
@@ -133,11 +142,12 @@ test('register plays Sakuga Input and Confirm, passes WCAG axe, and carries Saku
     '#reg-password',
     '#reg-confirm-password',
   ]) {
+    await expect(card.locator(selector)).toHaveAttribute('data-sakuga-input', '');
     await expect(card.locator(selector)).not.toHaveAttribute('data-sakuga-button');
   }
-  await expect(
-    card.getByRole('button', { name: 'TẠO TÀI KHOẢN CINEMEMBER NGAY' })
-  ).not.toHaveAttribute('data-sakuga-button');
+  const registerBtn = card.getByRole('button', { name: 'TẠO TÀI KHOẢN CINEMEMBER NGAY' });
+  await expect(registerBtn).toHaveAttribute('data-sakuga-confirm', '');
+  await expect(registerBtn).not.toHaveAttribute('data-sakuga-button');
   await expect(card.getByRole('link', { name: 'Đăng nhập ngay' })).not.toHaveAttribute(
     'data-sakuga-button'
   );
@@ -146,7 +156,6 @@ test('register plays Sakuga Input and Confirm, passes WCAG axe, and carries Saku
   ).not.toHaveAttribute('data-sakuga-button');
 
   // Verify NFC length guide updates & zero horizontal overflow + zero Axe violations on Form view
-  const canvas = card.locator('[data-sakuga-auth-canvas]');
   await activateVisibleControl(page.locator('#reg-full-name'), isMobile);
   await expect(canvas).toHaveAttribute('data-sakuga-action', 'input-focus');
   await page.keyboard.type('N');
@@ -171,12 +180,13 @@ test('register plays Sakuga Input and Confirm, passes WCAG axe, and carries Saku
   if (isMobile) await termsLabel.tap();
   else await termsLabel.click();
 
-  await activateVisibleControl(card.getByRole('button', { name: 'TẠO TÀI KHOẢN CINEMEMBER NGAY' }), isMobile);
+  await activateVisibleControl(registerBtn, isMobile);
   await expect(canvas).toHaveAttribute('data-sakuga-action', 'confirm');
   await expect(canvas).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('sakuga-register-confirm.png') });
 
   await expect(page.getByTestId('registration-success-view')).toBeVisible();
+  await expect(canvas).toBeHidden({ timeout: 3000 });
   await expect(page.getByTestId('registration-success-message')).toContainText(UNIFIED_MESSAGE);
   const resendBtn = page.getByTestId('resend-verification-btn');
   await expect(resendBtn).toBeEnabled();
@@ -196,8 +206,9 @@ test('register plays Sakuga Input and Confirm, passes WCAG axe, and carries Saku
   expect(successAxe.violations).toEqual([]);
 
   const wedges = card.locator('[data-sakuga-auth-wedges]');
-  await activateVisibleControl(resendBtn, isMobile);
-  await expect(wedges.locator('path')).toHaveAttribute('d', /^M/, { timeout: 1500 });
+  expect(await withObservedSakugaWedge(wedges.locator('path'), () =>
+    activateVisibleControl(resendBtn, isMobile)
+  )).toMatch(/^M/);
   await expect(page.getByTestId('resend-status-message')).toBeVisible();
   await expect(resendBtn).toBeDisabled();
   await expect(wedges).toBeHidden();
@@ -234,8 +245,9 @@ for (const [label, destination] of [
 
     const receipt = page.getByTestId('registration-success-view');
     const wedges = page.locator('#main-content [data-sakuga-auth-wedges]');
-    await activateVisibleControl(receipt.getByRole('link', { name: label }), isMobile);
-    await expect(wedges.locator('path')).toHaveAttribute('d', /^M/, { timeout: 1500 });
+    expect(await withObservedSakugaWedge(wedges.locator('path'), () =>
+      activateVisibleControl(receipt.getByRole('link', { name: label }), isMobile)
+    )).toMatch(/^M/);
     await expect(page).toHaveURL(destination, { timeout: 15_000 });
   });
 }

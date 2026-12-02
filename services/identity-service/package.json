@@ -9,7 +9,7 @@
   },
   "scripts": {
     "test": "vitest run",
-    "test:unit": "vitest run --exclude \"tests/**/*.integration.test.ts\"",
+    "test:unit": "vitest run --exclude \"tests/**/*.integration.test.ts\" --exclude \"tests/integration/**\"",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",

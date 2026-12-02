@@ -79,6 +79,9 @@ describe('A-02 Identity Remediation Unit Checks (#3, #14, #15)', () => {
           IDENTITY_REDIS_URL: 'rediss://cache:6379',
           IDENTITY_TRUSTED_WEB_ORIGINS: 'https://cinora.local',
           CLAIM_CHECK_SERVICE_KEY: undefined,
+          IDENTITY_TLS_CERT_PEM: 'fixture-cert',
+          IDENTITY_TLS_KEY_PEM: 'fixture-key',
+          IDENTITY_TLS_CA_PEM: 'fixture-ca',
         })
       )
     ).toThrow(/CLAIM_CHECK_SERVICE_KEY/);
@@ -91,7 +94,7 @@ describe('A-02 Identity Remediation Unit Checks (#3, #14, #15)', () => {
           IDENTITY_TRUSTED_WEB_ORIGINS: 'https://cinora.local',
         })
       )
-    ).toThrow(/IDENTITY_TLS_CERT_FILE and IDENTITY_TLS_KEY_FILE/);
+    ).toThrow(/IDENTITY_TLS_CERT_FILE.*IDENTITY_TLS_KEY_FILE.*IDENTITY_TLS_CA_FILE/);
 
     expect(() =>
       loadIdentityConfig(
@@ -107,7 +110,7 @@ describe('A-02 Identity Remediation Unit Checks (#3, #14, #15)', () => {
           IDENTITY_TLS_CERT_PEM: '-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----',
         })
       )
-    ).toThrow(/IDENTITY_TLS_CERT_FILE and IDENTITY_TLS_KEY_FILE/);
+    ).toThrow(/IDENTITY_TLS.*must all be provided together/);
   });
 
   it('prevents IP spoofing from untrusted peers while honoring trusted proxy CIDRs (#14)', () => {

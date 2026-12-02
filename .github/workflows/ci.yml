@@ -83,6 +83,20 @@ jobs:
 
       - name: Validate dev and prod Docker Compose configs
         env:
+          EDGE_PROXY_HMAC_SECRET: "ci_dummy_edge_proxy_hmac_secret_32_characters_ok"
+          WEB_BFF_INTERNAL_SERVICE_KEY: "ci_dummy_web_bff_service_key_32_characters_ok"
+          INTERNAL_SERVICE_KEYS: "web-bff:ci_dummy_web_bff_service_key_32_characters_ok"
+          PASSWORD_RECOVERY_OTP_HMAC_KEYS: "otp-v1:ci_dummy_otp_hmac_secret_min_32_characters_01"
+          PASSWORD_RECOVERY_OTP_ACTIVE_KEY_ID: "otp-v1"
+          CLAIM_CHECK_ENCRYPTION_KEYS: "cc-v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          CLAIM_CHECK_ACTIVE_KEY_VERSION: "cc-v1"
+          IDENTITY_EMAIL_HMAC_KEY: "ci_dummy_email_hmac_key_32_characters_ok"
+          IDENTITY_GRANT_HMAC_KEY: "ci_dummy_grant_hmac_key_32_characters_ok"
+          CORE_ASSERTION_SIGNING_SECRET: "ci_dummy_core_assertion_signing_secret_32_ok"
+          WEB_BFF_MTLS_CERT_FILE: "/etc/cinora/tls/web-bff.crt"
+          WEB_BFF_MTLS_KEY_FILE: "/etc/cinora/tls/web-bff.key"
+          NOTIFICATION_MTLS_CERT_FILE: "/etc/cinora/tls/notification-service.crt"
+          NOTIFICATION_MTLS_KEY_FILE: "/etc/cinora/tls/notification-service.key"
           POSTGRES_PASSWORD: "ci_dummy_pg_password_32_characters"
           IDENTITY_CDC_PASSWORD: "ci_dummy_identity_cdc_password_32_chars"
           REDIS_PASSWORD: "ci_dummy_redis_password_32_characters"
@@ -117,7 +131,7 @@ jobs:
               $app.PGDATABASE == $db.POSTGRES_DB and
               $app.PGPASSWORD == $password and $db.POSTGRES_PASSWORD == $password
             ' >/dev/null
-          for required in CLAIM_CHECK_SERVICE_KEY RESEND_WEBHOOK_SECRET VERIFICATION_INGRESS_KEY IDENTITY_TLS_CERT_FILE IDENTITY_TLS_KEY_FILE IDENTITY_INTERNAL_CA_FILE IDENTITY_CDC_PASSWORD; do
+          for required in CLAIM_CHECK_SERVICE_KEY RESEND_WEBHOOK_SECRET VERIFICATION_INGRESS_KEY IDENTITY_TLS_CERT_FILE IDENTITY_TLS_KEY_FILE IDENTITY_INTERNAL_CA_FILE WEB_BFF_MTLS_CERT_FILE WEB_BFF_MTLS_KEY_FILE NOTIFICATION_MTLS_CERT_FILE NOTIFICATION_MTLS_KEY_FILE IDENTITY_CDC_PASSWORD; do
             if output=$(env -u "$required" docker compose -f docker-compose.prod.yml config --quiet 2>&1); then
               echo "Expected prod compose validation to require $required"
               exit 1

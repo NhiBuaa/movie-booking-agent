@@ -130,9 +130,10 @@ export function playSakugaTab(group: HTMLElement, from: HTMLElement, to: HTMLEle
 
   const tick = (now: number) => {
     if (stopped) return;
-    const dt = Math.min(0.034, Math.max(0, (now - last) / 1000));
+    const rawDt = Math.max(0, (now - last) / 1000);
+    const dt = Math.min(0.034, rawDt);
     last = now;
-    elapsed += dt;
+    elapsed += Math.min(0.25, rawDt);
     const x = horizontal.advance(dt);
     const stretch = Math.min(46, Math.abs(horizontal.velocity) * 0.06);
     const stretchWidth = width.advance(dt) + stretch;
