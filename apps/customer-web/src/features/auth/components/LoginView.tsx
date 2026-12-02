@@ -3,8 +3,12 @@
 import React, { Suspense, useEffect, useId, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { AlertCircle, Eye, Info } from 'lucide-react';
-import { parseLoginIdentifier } from '@platform/contracts';
+import { AlertCircle, Eye, Info, RefreshCw, ShieldCheck } from 'lucide-react';
+import {
+  parseLoginIdentifier,
+  type IdentitySignInResponse,
+  type WebPendingMfaState,
+} from '@platform/contracts';
 import { authClient } from '../../../lib/auth-client.ts';
 import {
   createSakugaCheckboxController,
@@ -45,6 +49,15 @@ export const LoginView: React.FC = () => {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [ssoNotice, setSsoNotice] = useState<string | null>(null);
   const [safeRedirectPath, setSafeRedirectPath] = useState('/');
+
+  // R1 MFA step states
+  const [localMfaChallenge, setLocalMfaChallenge] = useState<WebPendingMfaState | null>(null);
+  const [localRecoveryEligible, setLocalRecoveryEligible] = useState(false);
+  const [mfaMethod, setMfaMethod] = useState<'TOTP' | 'BACKUP_CODE'>('TOTP');
+  const [mfaCode, setMfaCode] = useState('');
+
+  const activeMfaChallenge = authSession?.pendingMfa ?? localMfaChallenge;
+  const recoveryEligible = Boolean(authSession ? authSession.mfaRecoveryEligible : localRecoveryEligible);
 
   useEffect(() => {
     const canvas = checkboxCanvasRef.current;
@@ -98,16 +111,130 @@ export const LoginView: React.FC = () => {
         rememberMe,
       };
       if (authSession) {
-        await authSession.signIn(credentials);
+        const res = await authSession.signInStep(credentials);
+        if (res.kind === 'MFA_REQUIRED') {
+          setLocalMfaChallenge(res.challenge);
+          setLocalRecoveryEligible(false);
+          setMfaCode('');
+          return;
+        }
+        if (res.shouldRedirect) {
+          router.replace(safeRedirectPath);
+        }
+        return;
       } else {
-        await authClient.signInIdentifier(credentials);
+        const stepRes = (await authClient.signInIdentifier(credentials)) as IdentitySignInResponse;
+        if ('status' in stepRes && stepRes.status === 'MFA_REQUIRED') {
+          setLocalMfaChallenge({
+            challengeId: stepRes.challengeId,
+            challengeExpiresAt: stepRes.challengeExpiresAt,
+            recoveryTtlSeconds: stepRes.recoveryTtlSeconds,
+            allowedMethods: stepRes.allowedMethods,
+            capturedGeneration: 0,
+            capturedSharedAuthEpoch: 0,
+          });
+          setLocalRecoveryEligible(false);
+          setMfaCode('');
+          return;
+        }
+        router.replace(safeRedirectPath);
       }
-      router.replace(safeRedirectPath);
     } catch (err) {
       setErrorMessage(mapLoginErrorToVietnamese(err));
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const handleMfaSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (isLoading || !activeMfaChallenge) return;
+
+    const trimmed = mfaCode.trim();
+    if (trimmed.length < 6) {
+      setErrorMessage('Vui lòng nhập mã xác thực 6 chữ số hoặc mã dự phòng hợp lệ.');
+      return;
+    }
+
+    setErrorMessage(null);
+    setIsLoading(true);
+    try {
+      if (authSession) {
+        const res = await authSession.verifyMfa({
+          action: 'VERIFY',
+          challengeId: activeMfaChallenge.challengeId,
+          method: mfaMethod,
+          code: trimmed,
+        });
+        if (res.status === 'RECOVERY_ELIGIBLE') {
+          setLocalRecoveryEligible(true);
+          setErrorMessage(
+            'Mất kết nối trong lúc xác nhận MFA. Nếu mã đã được xử lý, bạn có thể bấm Khôi phục phiên trong vòng 90 giây.'
+          );
+          return;
+        }
+        setLocalMfaChallenge(null);
+        setLocalRecoveryEligible(false);
+        if (res.shouldRedirect) {
+          router.replace(safeRedirectPath);
+        }
+      } else {
+        await authClient.verifyMfa({
+          action: 'VERIFY',
+          challengeId: activeMfaChallenge.challengeId,
+          method: mfaMethod,
+          code: trimmed,
+        });
+        setLocalMfaChallenge(null);
+        router.replace(safeRedirectPath);
+      }
+    } catch (err) {
+      setErrorMessage(mapLoginErrorToVietnamese(err, { isMfaStep: true }));
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleRecoverMfaSession = async () => {
+    if (isLoading || !activeMfaChallenge) return;
+    setErrorMessage(null);
+    setIsLoading(true);
+    try {
+      if (authSession) {
+        const res = await authSession.verifyMfa({
+          action: 'RECOVER_SESSION',
+          challengeId: activeMfaChallenge.challengeId,
+        });
+        if (res.status === 'AUTHENTICATED') {
+          setLocalMfaChallenge(null);
+          setLocalRecoveryEligible(false);
+          if (res.shouldRedirect) {
+            router.replace(safeRedirectPath);
+          }
+          return;
+        }
+        setErrorMessage('Vui lòng thử khôi phục lại hoặc đăng nhập lại từ đầu.');
+      } else {
+        await authClient.verifyMfa({
+          action: 'RECOVER_SESSION',
+          challengeId: activeMfaChallenge.challengeId,
+        });
+        setLocalMfaChallenge(null);
+        router.replace(safeRedirectPath);
+      }
+    } catch (err) {
+      setErrorMessage(mapLoginErrorToVietnamese(err, { isMfaStep: true }));
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleCancelMfa = () => {
+    setLocalMfaChallenge(null);
+    setLocalRecoveryEligible(false);
+    setMfaCode('');
+    setErrorMessage(null);
+    authSession?.clearMfaChallenge();
   };
 
   const handleSsoPlaceholderClick = (provider: 'Google' | 'Apple') => {
@@ -116,7 +243,109 @@ export const LoginView: React.FC = () => {
     );
   };
 
-  const content = (
+  const content = activeMfaChallenge ? (
+    <>
+      <Suspense fallback={null}>
+        <NextPathResolver onResolved={setSafeRedirectPath} />
+      </Suspense>
+
+      <div data-testid="login-mfa-step">
+        <h1 className={styles.srOnly}>Xác thực hai lớp (MFA)</h1>
+        <div className={styles.infoNotice} role="status" aria-live="polite">
+          <ShieldCheck size={18} aria-hidden="true" style={{ flexShrink: 0, marginTop: 1 }} />
+          <span>
+            Tài khoản của bạn đã bật bảo mật hai lớp (MFA). Vui lòng nhập mã xác thực để hoàn tất đăng nhập.
+          </span>
+        </div>
+
+        {errorMessage && (
+          <div
+            id={errorId}
+            data-testid="login-error-alert"
+            role="alert"
+            aria-live="assertive"
+            className={styles.errorAlert}
+          >
+            <AlertCircle size={18} aria-hidden="true" style={{ flexShrink: 0, marginTop: 1 }} />
+            <span>{errorMessage}</span>
+          </div>
+        )}
+
+        <form onSubmit={handleMfaSubmit} className={styles.form} noValidate>
+          <div className={styles.socialButtonsRow}>
+            <button
+              type="button"
+              className={styles.socialBtn}
+              aria-pressed={mfaMethod === 'TOTP'}
+              onClick={() => {
+                setMfaMethod('TOTP');
+                setMfaCode('');
+                setErrorMessage(null);
+              }}
+            >
+              Mã ứng dụng (6 số)
+            </button>
+            <button
+              type="button"
+              className={styles.socialBtn}
+              aria-pressed={mfaMethod === 'BACKUP_CODE'}
+              onClick={() => {
+                setMfaMethod('BACKUP_CODE');
+                setMfaCode('');
+                setErrorMessage(null);
+              }}
+            >
+              Mã dự phòng
+            </button>
+          </div>
+
+          <div className={styles.inputGroup}>
+            <label htmlFor="login-mfa-code" className={styles.label}>
+              {mfaMethod === 'TOTP' ? 'Mã xác thực 6 số (TOTP)' : 'Mã dự phòng tài khoản'}
+            </label>
+            <div className={styles.inputWrapper}>
+              <input
+                id="login-mfa-code"
+                name="mfaCode"
+                type="text"
+                inputMode={mfaMethod === 'TOTP' ? 'numeric' : 'text'}
+                autoComplete="one-time-code"
+                className={styles.inputField}
+                value={mfaCode}
+                onChange={(e) => {
+                  setMfaCode(e.target.value);
+                  if (errorMessage) setErrorMessage(null);
+                }}
+                placeholder={mfaMethod === 'TOTP' ? 'Nhập 6 chữ số' : 'Nhập mã dự phòng'}
+                required
+              />
+            </div>
+          </div>
+
+          <button type="submit" className={styles.submitBtn} disabled={isLoading} data-testid="mfa-verify-submit-btn">
+            <span>{isLoading ? 'Đang xác minh MFA...' : 'Xác Nhận Mã MFA'}</span>
+          </button>
+
+          {recoveryEligible && (
+            <button
+              type="button"
+              className={styles.guestBtn}
+              data-testid="mfa-recover-session-btn"
+              onClick={handleRecoverMfaSession}
+              disabled={isLoading}
+            >
+              <RefreshCw size={14} style={{ marginRight: 6, verticalAlign: 'middle' }} aria-hidden="true" />
+              Khôi phục phiên MFA (trong {activeMfaChallenge.recoveryTtlSeconds} giây)
+            </button>
+          )}
+
+          <button type="button" className={styles.guestBtn} onClick={handleCancelMfa} disabled={isLoading}>
+            Quay lại bước mật khẩu
+          </button>
+        </form>
+      </div>
+    </>
+  ) : (
     <>
       <Suspense fallback={null}>
         <NextPathResolver onResolved={setSafeRedirectPath} />
@@ -146,186 +375,186 @@ export const LoginView: React.FC = () => {
         </button>
       </div>
 
-              {ssoNotice && (
-                <div
-                  role="status"
-                  aria-live="polite"
-                  data-testid="sso-placeholder-notice"
-                  className={styles.infoNotice}
-                >
-                  <Info size={16} aria-hidden="true" style={{ flexShrink: 0, marginTop: 1 }} />
-                  <span>{ssoNotice}</span>
-                </div>
-              )}
+      {ssoNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="sso-placeholder-notice"
+          className={styles.infoNotice}
+        >
+          <Info size={16} aria-hidden="true" style={{ flexShrink: 0, marginTop: 1 }} />
+          <span>{ssoNotice}</span>
+        </div>
+      )}
 
-              {/* Divider */}
-              <div className={styles.dividerRow}>
-                <span className={styles.dividerLine} aria-hidden="true" />
-                <span>Hoặc tiếp tục với Email / Số điện thoại</span>
-                <span className={styles.dividerLine} aria-hidden="true" />
-              </div>
+      {/* Divider */}
+      <div className={styles.dividerRow}>
+        <span className={styles.dividerLine} aria-hidden="true" />
+        <span>Hoặc tiếp tục với Email / Số điện thoại</span>
+        <span className={styles.dividerLine} aria-hidden="true" />
+      </div>
 
-              {errorMessage && (
-                <div
-                  id={errorId}
-                  data-testid="login-error-alert"
-                  role="alert"
-                  aria-live="assertive"
-                  className={styles.errorAlert}
-                >
-                  <AlertCircle size={18} aria-hidden="true" style={{ flexShrink: 0, marginTop: 1 }} />
-                  <span>{errorMessage}</span>
-                </div>
-              )}
+      {errorMessage && (
+        <div
+          id={errorId}
+          data-testid="login-error-alert"
+          role="alert"
+          aria-live="assertive"
+          className={styles.errorAlert}
+        >
+          <AlertCircle size={18} aria-hidden="true" style={{ flexShrink: 0, marginTop: 1 }} />
+          <span>{errorMessage}</span>
+        </div>
+      )}
 
-              <form onSubmit={handleSubmit} className={styles.form} noValidate>
-                <div className={styles.inputGroup}>
-                  <label htmlFor="login-identifier" className={styles.label}>
-                    Email hoặc Số điện thoại
-                  </label>
-                  <div className={styles.inputWrapper}>
-                    <input
-                      ref={identifierInputRef}
-                      id="login-identifier"
-                      name="identifier"
-                      type="text"
-                      inputMode="email"
-                      autoComplete="username"
-                      autoCapitalize="none"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      className={styles.inputField}
-                      value={identifier}
-                      onChange={(e) => {
-                        setIdentifier(e.target.value);
-                        if (errorMessage) setErrorMessage(null);
-                      }}
-                      placeholder="Nhập email hoặc số điện thoại"
-                      aria-invalid={Boolean(errorMessage)}
-                      aria-describedby={errorMessage ? errorId : undefined}
-                      required
-                    />
-                  </div>
-                </div>
+      <form onSubmit={handleSubmit} className={styles.form} noValidate>
+        <div className={styles.inputGroup}>
+          <label htmlFor="login-identifier" className={styles.label}>
+            Email hoặc Số điện thoại
+          </label>
+          <div className={styles.inputWrapper}>
+            <input
+              ref={identifierInputRef}
+              id="login-identifier"
+              name="identifier"
+              type="text"
+              inputMode="email"
+              autoComplete="username"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              className={styles.inputField}
+              value={identifier}
+              onChange={(e) => {
+                setIdentifier(e.target.value);
+                if (errorMessage) setErrorMessage(null);
+              }}
+              placeholder="Nhập email hoặc số điện thoại"
+              aria-invalid={Boolean(errorMessage)}
+              aria-describedby={errorMessage ? errorId : undefined}
+              required
+            />
+          </div>
+        </div>
 
-                <div className={styles.inputGroup}>
-                  <label htmlFor="login-password" className={styles.label}>
-                    Mật khẩu
-                  </label>
-                  <div className={styles.inputWrapper}>
-                    <input
-                      ref={passwordInputRef}
-                      id="login-password"
-                      name="password"
-                      type={showPassword ? 'text' : 'password'}
-                      autoComplete="current-password"
-                      className={`${styles.inputField} ${styles.inputFieldWithToggle}`}
-                      value={password}
-                      onChange={(e) => {
-                        setPassword(e.target.value);
-                        if (errorMessage) setErrorMessage(null);
-                      }}
-                      placeholder="Nhập mật khẩu của bạn"
-                      aria-invalid={Boolean(errorMessage)}
-                      aria-describedby={errorMessage ? errorId : undefined}
-                      required
-                    />
-                    <span className={styles.eyeBtnSlot}>
-                      <button
-                        type="button"
-                        data-sakuga-button
-                        className={styles.eyeBtn}
-                        onClick={() => setShowPassword((prev) => !prev)}
-                        aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiển thị mật khẩu'}
-                        aria-pressed={showPassword}
-                      >
-                        {showPassword ? (
-                          <Eye size={20} color="#8f8f8f" aria-hidden="true" />
-                        ) : (
-                          <img
-                            src="/icons/auth-eye-slash.svg"
-                            alt=""
-                            width={24}
-                            height={24}
-                            aria-hidden="true"
-                          />
-                        )}
-                      </button>
-                    </span>
-                  </div>
-                </div>
-
-                <div className={styles.helperRow}>
-                  <label
-                    htmlFor="login-remember"
-                    className={styles.checkboxLabel}
-                    onPointerDown={(e) => {
-                      if (e.isPrimary && (e.pointerType !== 'mouse' || e.button === 0)) {
-                        pointerToggleRef.current = true;
-                      }
-                    }}
-                    onPointerCancel={() => {
-                      pointerToggleRef.current = false;
-                    }}
-                  >
-                    <span className={styles.checkboxControlWrap}>
-                      <input
-                        id="login-remember"
-                        name="rememberMe"
-                        type="checkbox"
-                        className={styles.sakugaCheckboxInput}
-                        checked={rememberMe}
-                        onChange={handleRememberChange}
-                        onKeyDown={() => {
-                          pointerToggleRef.current = false;
-                        }}
-                        onBlur={() => {
-                          pointerToggleRef.current = false;
-                        }}
-                      />
-                      <span ref={checkboxBoxRef} className={styles.sakugaCheckboxBox} aria-hidden="true">
-                        <svg viewBox="0 0 20 20" aria-hidden="true">
-                          <path d="M3.5 10.5l4.5 4.5 8.5-10" />
-                        </svg>
-                      </span>
-                    </span>
-                    <span>Ghi nhớ đăng nhập trên thiết bị này</span>
-                  </label>
-                  <Link href="/auth/forgot-password" className={styles.forgotLink}>
-                    Quên mật khẩu?
-                  </Link>
-                </div>
-
-                <button
-                  type="submit"
-                  className={styles.submitBtn}
-                  disabled={isLoading}
-                  aria-describedby={isLoading ? statusId : undefined}
-                >
-                  <span>{isLoading ? 'Đang xác thực...' : 'Đăng Nhập Vào CinoraAgent'}</span>
-                </button>
-
-                {isLoading && (
-                  <p id={statusId} role="status" aria-live="polite" className={styles.strengthText}>
-                    Đang xác thực thông tin đăng nhập với hệ thống...
-                  </p>
+        <div className={styles.inputGroup}>
+          <label htmlFor="login-password" className={styles.label}>
+            Mật khẩu
+          </label>
+          <div className={styles.inputWrapper}>
+            <input
+              ref={passwordInputRef}
+              id="login-password"
+              name="password"
+              type={showPassword ? 'text' : 'password'}
+              autoComplete="current-password"
+              className={`${styles.inputField} ${styles.inputFieldWithToggle}`}
+              value={password}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                if (errorMessage) setErrorMessage(null);
+              }}
+              placeholder="Nhập mật khẩu của bạn"
+              aria-invalid={Boolean(errorMessage)}
+              aria-describedby={errorMessage ? errorId : undefined}
+              required
+            />
+            <span className={styles.eyeBtnSlot}>
+              <button
+                type="button"
+                data-sakuga-button
+                className={styles.eyeBtn}
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiển thị mật khẩu'}
+                aria-pressed={showPassword}
+              >
+                {showPassword ? (
+                  <Eye size={20} color="#8f8f8f" aria-hidden="true" />
+                ) : (
+                  <img
+                    src="/icons/auth-eye-slash.svg"
+                    alt=""
+                    width={24}
+                    height={24}
+                    aria-hidden="true"
+                  />
                 )}
-              </form>
+              </button>
+            </span>
+          </div>
+        </div>
 
-              <div className={styles.guestRecoveryBox}>
-                <span className={styles.guestRecoveryTitle}>
-                  Bạn chỉ muốn xem lịch chiếu phim trước khi đăng nhập?
-                </span>
-                <Link href="/" className={styles.guestBtn}>
-                  Khám phá phim &amp; lịch chiếu
-                </Link>
-              </div>
+        <div className={styles.helperRow}>
+          <label
+            htmlFor="login-remember"
+            className={styles.checkboxLabel}
+            onPointerDown={(e) => {
+              if (e.isPrimary && (e.pointerType !== 'mouse' || e.button === 0)) {
+                pointerToggleRef.current = true;
+              }
+            }}
+            onPointerCancel={() => {
+              pointerToggleRef.current = false;
+            }}
+          >
+            <span className={styles.checkboxControlWrap}>
+              <input
+                id="login-remember"
+                name="rememberMe"
+                type="checkbox"
+                className={styles.sakugaCheckboxInput}
+                checked={rememberMe}
+                onChange={handleRememberChange}
+                onKeyDown={() => {
+                  pointerToggleRef.current = false;
+                }}
+                onBlur={() => {
+                  pointerToggleRef.current = false;
+                }}
+              />
+              <span ref={checkboxBoxRef} className={styles.sakugaCheckboxBox} aria-hidden="true">
+                <svg viewBox="0 0 20 20" aria-hidden="true">
+                  <path d="M3.5 10.5l4.5 4.5 8.5-10" />
+                </svg>
+              </span>
+            </span>
+            <span>Ghi nhớ đăng nhập trên thiết bị này</span>
+          </label>
+          <Link href="/auth/forgot-password" className={styles.forgotLink}>
+            Quên mật khẩu?
+          </Link>
+        </div>
 
-              <p className={styles.termsText}>
-                Bằng việc tiếp tục đăng nhập, bạn đồng ý với{' '}
-                <Link href="/help">Điều khoản dịch vụ</Link> và{' '}
-                <Link href="/help">Chính sách bảo mật dữ liệu</Link> của CinoraAgent.
-              </p>
+        <button
+          type="submit"
+          className={styles.submitBtn}
+          disabled={isLoading}
+          aria-describedby={isLoading ? statusId : undefined}
+        >
+          <span>{isLoading ? 'Đang xác thực...' : 'Đăng Nhập Vào CinoraAgent'}</span>
+        </button>
+
+        {isLoading && (
+          <p id={statusId} role="status" aria-live="polite" className={styles.strengthText}>
+            Đang xác thực thông tin đăng nhập với hệ thống...
+          </p>
+        )}
+      </form>
+
+      <div className={styles.guestRecoveryBox}>
+        <span className={styles.guestRecoveryTitle}>
+          Bạn chỉ muốn xem lịch chiếu phim trước khi đăng nhập?
+        </span>
+        <Link href="/" className={styles.guestBtn}>
+          Khám phá phim &amp; lịch chiếu
+        </Link>
+      </div>
+
+      <p className={styles.termsText}>
+        Bằng việc tiếp tục đăng nhập, bạn đồng ý với{' '}
+        <Link href="/help">Điều khoản dịch vụ</Link> và{' '}
+        <Link href="/help">Chính sách bảo mật dữ liệu</Link> của CinoraAgent.
+      </p>
 
       <canvas
         ref={checkboxCanvasRef}

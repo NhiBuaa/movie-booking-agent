@@ -1,25 +1,38 @@
 import {
+  A03_MAX_LOGIN_BODY_BYTES,
   AuthErrorCode,
   AuthErrorCodeSchema,
   AuthSnapshotSchema,
   IdentityGetSessionResponseSchema,
+  IdentitySignInResponseSchema,
   LogoutCurrentResultSchema,
+  SignInMfaChallengeResponseSchema,
+  VerifyMfaRequestSchema,
   parseLoginEmailRequestInput,
   parseLoginIdentifierRequestInput,
   type ApiAuthErrorResponse,
   type ApiResponse,
+  type ApiSignInResponse,
   type AuthSnapshot,
   type LogoutCurrentResult,
+  type SignInMfaChallengeResponse,
 } from '@platform/contracts';
+import { loadCustomerWebEnvConfig, resolveCustomerWebIdentityBaseUrl } from '../config/env.ts';
 
-const AUTH_BODY_CAP_BYTES = 16 * 1024;
 const DEFAULT_IDENTITY_TIMEOUT_MS = 8_000;
 
-type FacadeEndpointKey = 'sign-in/identifier' | 'sign-in/email' | 'get-session' | 'session/touch' | 'logout-current';
+type FacadeEndpointKey =
+  | 'sign-in/identifier'
+  | 'sign-in/email'
+  | 'verify-mfa'
+  | 'get-session'
+  | 'session/touch'
+  | 'logout-current';
 
 const ALLOWED_ENDPOINTS: ReadonlyMap<FacadeEndpointKey, 'GET' | 'POST'> = new Map([
   ['sign-in/identifier', 'POST'],
   ['sign-in/email', 'POST'],
+  ['verify-mfa', 'POST'],
   ['get-session', 'GET'],
   ['session/touch', 'POST'],
   ['logout-current', 'POST'],
@@ -32,43 +45,15 @@ export interface AuthFacadeOptions {
   timeoutMs?: number;
 }
 
-function parseOriginList(raw: string | undefined): string[] {
-  if (!raw) return [];
-  const origins: string[] = [];
-  for (const part of raw.split(',')) {
-    const trimmed = part.trim();
-    if (!trimmed || trimmed.includes('*')) continue;
-    try {
-      const parsed = new URL(trimmed);
-      origins.push(parsed.origin);
-    } catch {
-      // ignore invalid entries
-    }
-  }
-  return Array.from(new Set(origins));
-}
-
 export function resolveIdentityBaseUrl(explicit?: string): string | null {
-  const raw = explicit ?? process.env.IDENTITY_SERVICE_URL ?? '';
-  if (!raw || raw.trim().length === 0) {
-    return null;
-  }
-  try {
-    const parsed = new URL(raw.trim());
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return null;
-    }
-    return parsed.origin;
-  } catch {
-    return null;
-  }
+  return resolveCustomerWebIdentityBaseUrl(explicit);
 }
 
-function resolveTrustedOrigins(request: Request, explicit?: string[]): string[] {
+export function resolveTrustedOriginsForRequest(request: Request, explicit?: string[]): string[] {
   if (explicit && explicit.length > 0) {
     return explicit;
   }
-  const envOrigins = parseOriginList(process.env.WEB_ALLOWED_ORIGINS ?? process.env.IDENTITY_TRUSTED_WEB_ORIGINS);
+  const envOrigins = loadCustomerWebEnvConfig().trustedWebOrigins;
   const reqOrigin = (() => {
     try {
       return new URL(request.url).origin;
@@ -81,7 +66,7 @@ function resolveTrustedOrigins(request: Request, explicit?: string[]): string[] 
   return Array.from(new Set(combined.filter(Boolean)));
 }
 
-function buildSecurityHeaders(extra?: HeadersInit): Headers {
+export function buildBffSecurityHeaders(extra?: HeadersInit): Headers {
   const headers = new Headers(extra);
   headers.set('Cache-Control', 'no-store, private');
   headers.set('Pragma', 'no-cache');
@@ -91,6 +76,50 @@ function buildSecurityHeaders(extra?: HeadersInit): Headers {
   return headers;
 }
 
+export async function readBoundedUtf8Body(
+  request: Request,
+  maxBytes: number
+): Promise<{ ok: true; text: string; byteLength: number } | { ok: false; tooLarge: boolean }> {
+  const declaredLength = Number.parseInt(request.headers.get('content-length') ?? '0', 10);
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    return { ok: false, tooLarge: true };
+  }
+
+  if (request.body) {
+    const reader = request.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          return { ok: false, tooLarge: true };
+        }
+        chunks.push(value);
+      }
+      const merged = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return { ok: true, text: new TextDecoder('utf-8', { fatal: false }).decode(merged), byteLength: total };
+    } catch {
+      return { ok: false, tooLarge: false };
+    }
+  }
+
+  const buf = new Uint8Array(await request.arrayBuffer());
+  if (buf.byteLength > maxBytes) {
+    return { ok: false, tooLarge: true };
+  }
+  return { ok: true, text: new TextDecoder('utf-8', { fatal: false }).decode(buf), byteLength: buf.byteLength };
+}
+
 function bffSuccess<T>(data: T, status = 200, upstreamHeaders?: Headers): Response {
   const body: ApiResponse<T> = {
     success: true,
@@ -98,7 +127,7 @@ function bffSuccess<T>(data: T, status = 200, upstreamHeaders?: Headers): Respon
     timestamp: new Date().toISOString(),
   };
 
-  const headers = buildSecurityHeaders();
+  const headers = buildBffSecurityHeaders();
   if (upstreamHeaders && typeof upstreamHeaders.getSetCookie === 'function') {
     for (const setCookie of upstreamHeaders.getSetCookie()) {
       headers.append('Set-Cookie', setCookie);
@@ -119,7 +148,7 @@ function bffError(
     error: { code, message },
     timestamp: new Date().toISOString(),
   };
-  const headers = buildSecurityHeaders(extraHeaders);
+  const headers = buildBffSecurityHeaders(extraHeaders);
   return new Response(JSON.stringify(body), { status, headers });
 }
 
@@ -131,6 +160,7 @@ function normalizeRouteSegments(segments: string[]): FacadeEndpointKey | null {
   if (
     joined === 'sign-in/identifier' ||
     joined === 'sign-in/email' ||
+    joined === 'verify-mfa' ||
     joined === 'get-session' ||
     joined === 'session/touch' ||
     joined === 'logout-current'
@@ -140,7 +170,11 @@ function normalizeRouteSegments(segments: string[]): FacadeEndpointKey | null {
   return null;
 }
 
-function checkWebCsrf(request: Request, trustedOrigins: string[]): { ok: true; verifiedOrigin: string } | { ok: false } {
+export function checkWebCsrf(
+  request: Request,
+  trustedOrigins: string[],
+  options: { requireJsonContentType?: boolean } = {}
+): { ok: true; verifiedOrigin: string } | { ok: false } {
   const secFetchSite = (request.headers.get('sec-fetch-site') ?? '').trim().toLowerCase();
   if (secFetchSite === 'cross-site') {
     return { ok: false };
@@ -153,11 +187,17 @@ function checkWebCsrf(request: Request, trustedOrigins: string[]): { ok: true; v
     }
     const contentType = (request.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
     const contentLength = Number.parseInt(request.headers.get('content-length') ?? '0', 10);
-    if (contentType && contentType !== 'application/json') {
-      return { ok: false };
-    }
-    if (!contentType && contentLength > 0) {
-      return { ok: false };
+    if (options.requireJsonContentType) {
+      if (contentType !== 'application/json') {
+        return { ok: false };
+      }
+    } else {
+      if (contentType && contentType !== 'application/json') {
+        return { ok: false };
+      }
+      if (!contentType && contentLength > 0) {
+        return { ok: false };
+      }
     }
     return { ok: true, verifiedOrigin: originHeader };
   }
@@ -199,7 +239,7 @@ export function createAuthFacadeHandler(options: AuthFacadeOptions = {}) {
 
     let verifiedOrigin = '';
     if (expectedMethod === 'POST') {
-      const trustedOrigins = resolveTrustedOrigins(request, options.trustedWebOrigins);
+      const trustedOrigins = resolveTrustedOriginsForRequest(request, options.trustedWebOrigins);
       const csrf = checkWebCsrf(request, trustedOrigins);
       if (!csrf.ok) {
         return bffError(AuthErrorCode.FORBIDDEN, 'Origin or content type rejected.', 403);
@@ -209,20 +249,18 @@ export function createAuthFacadeHandler(options: AuthFacadeOptions = {}) {
 
     let forwardBody: string | undefined;
     if (expectedMethod === 'POST') {
-      const declaredLength = Number.parseInt(request.headers.get('content-length') ?? '0', 10);
-      if (Number.isFinite(declaredLength) && declaredLength > AUTH_BODY_CAP_BYTES) {
-        return bffError(AuthErrorCode.PAYLOAD_TOO_LARGE, 'Request body exceeds 16 KiB limit.', 413);
-      }
-
-      const buf = new Uint8Array(await request.arrayBuffer());
-      if (buf.byteLength > AUTH_BODY_CAP_BYTES) {
-        return bffError(AuthErrorCode.PAYLOAD_TOO_LARGE, 'Request body exceeds 16 KiB limit.', 413);
+      const bodyCapBytes = loadCustomerWebEnvConfig().a03MaxLoginBodyBytes ?? A03_MAX_LOGIN_BODY_BYTES;
+      const readRes = await readBoundedUtf8Body(request, bodyCapBytes);
+      if (!readRes.ok) {
+        return readRes.tooLarge
+          ? bffError(AuthErrorCode.PAYLOAD_TOO_LARGE, 'Request body exceeds 16 KiB limit.', 413)
+          : bffError(AuthErrorCode.BAD_REQUEST, 'Unable to read request body.', 400);
       }
 
       if (endpoint === 'sign-in/identifier' || endpoint === 'sign-in/email') {
         let parsedJson: unknown;
         try {
-          parsedJson = JSON.parse(new TextDecoder().decode(buf));
+          parsedJson = JSON.parse(readRes.text);
         } catch {
           return bffError(AuthErrorCode.BAD_REQUEST, 'Malformed JSON request body.', 400);
         }
@@ -240,8 +278,20 @@ export function createAuthFacadeHandler(options: AuthFacadeOptions = {}) {
           );
         }
         forwardBody = JSON.stringify(validated.data);
+      } else if (endpoint === 'verify-mfa') {
+        let parsedJson: unknown;
+        try {
+          parsedJson = JSON.parse(readRes.text);
+        } catch {
+          return bffError(AuthErrorCode.BAD_REQUEST, 'Malformed JSON request body.', 400);
+        }
+        const validatedMfa = VerifyMfaRequestSchema.safeParse(parsedJson);
+        if (!validatedMfa.success) {
+          return bffError(AuthErrorCode.BAD_REQUEST, 'Invalid MFA verification payload.', 400);
+        }
+        forwardBody = JSON.stringify(validatedMfa.data);
       } else {
-        const text = new TextDecoder().decode(buf).trim();
+        const text = readRes.text.trim();
         if (text.length > 0 && text !== '{}') {
           return bffError(AuthErrorCode.BAD_REQUEST, 'Endpoint expects an empty body.', 400);
         }
@@ -344,6 +394,25 @@ export function createAuthFacadeHandler(options: AuthFacadeOptions = {}) {
       rawJson !== null && typeof rawJson === 'object' && !Array.isArray(rawJson)
         ? (rawJson as Record<string, unknown>)
         : null;
+
+    if (endpoint === 'sign-in/identifier' || endpoint === 'sign-in/email') {
+      if (rawObj && rawObj.status === 'MFA_REQUIRED') {
+        const parsedChallenge = SignInMfaChallengeResponseSchema.safeParse({
+          status: rawObj.status,
+          challengeId: rawObj.challengeId,
+          challengeExpiresAt: rawObj.challengeExpiresAt,
+          recoveryTtlSeconds: rawObj.recoveryTtlSeconds,
+          allowedMethods: rawObj.allowedMethods,
+        });
+        if (!parsedChallenge.success) {
+          return bffError(AuthErrorCode.AUTH_UNAVAILABLE, 'Invalid Identity MFA challenge payload.', 503);
+        }
+        const verifiedEnvelope = IdentitySignInResponseSchema.parse(parsedChallenge.data) as SignInMfaChallengeResponse;
+        const response = bffSuccess<SignInMfaChallengeResponse>(verifiedEnvelope, 200, upstreamRes.headers);
+        return response as Response & { readonly _contractCheck?: ApiSignInResponse };
+      }
+    }
+
     const candidateSnapshot = rawObj ? { user: rawObj.user, session: rawObj.session } : rawJson;
 
     if (endpoint === 'get-session') {
@@ -354,7 +423,7 @@ export function createAuthFacadeHandler(options: AuthFacadeOptions = {}) {
       return bffSuccess<AuthSnapshot | null>(parsed.data, 200, upstreamRes.headers);
     }
 
-    // sign-in/email and session/touch strictly strip any extra fields (such as raw token) via AuthSnapshotSchema
+    // sign-in/* (non-MFA), verify-mfa (200), and session/touch strictly strip extra fields via AuthSnapshotSchema
     const parsedSnapshot = AuthSnapshotSchema.safeParse(candidateSnapshot);
     if (!parsedSnapshot.success) {
       return bffError(AuthErrorCode.AUTH_UNAVAILABLE, 'Invalid Identity snapshot payload.', 503);

@@ -1,0 +1,18 @@
+[project]
+name = "contracts-python-parity"
+version = "0.1.0"
+description = "Cross-language Pydantic v2 parity harness for @platform/contracts Draft-07 JSON Schemas (ADR-0014)."
+requires-python = ">=3.13"
+dependencies = [
+    "pydantic[email]>=2.10,<3",
+]
+
+[dependency-groups]
+dev = [
+    "datamodel-code-generator>=0.28,<1",
+    "pytest>=8.3,<10",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

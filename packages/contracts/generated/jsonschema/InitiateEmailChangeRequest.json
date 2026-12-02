@@ -1,0 +1,23 @@
+{
+  "$id": "https://contracts.cinora.local/a04/draft-07/InitiateEmailChangeRequest.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "properties": {
+    "currentPassword": {
+      "maxLength": 16384,
+      "minLength": 1,
+      "type": "string"
+    },
+    "newEmail": {
+      "format": "email",
+      "maxLength": 254,
+      "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "currentPassword",
+    "newEmail"
+  ],
+  "type": "object"
+}

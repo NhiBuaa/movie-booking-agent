@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "1.0",
+  "purpose": "PWD-004 server-side compromised/common password blocklist integrity manifest",
+  "defaultDataset": {
+    "id": "local-offline-fixture-v1",
+    "relativePath": "../../test-data/passwords/common-credentials-fixture.txt",
+    "sha256": "FBDA106F8E2E5933714A958075A4BEC3EE7A09AC1DFD40CEBB4117D57DA55C39",
+    "normalization": "NFC"
+  },
+  "upstreamProductionPin": {
+    "repository": "danielmiessler/SecLists",
+    "path": "Passwords/Common-Credentials/100k-most-used-passwords-NCSC.txt",
+    "commit": "1a7bb9127eca9e6ff2fc0301c597fe6e16a0cb56",
+    "license": "MIT"
+  },
+  "envOverrides": {
+    "path": "IDENTITY_COMMON_PASSWORDS_PATH",
+    "sha256": "IDENTITY_COMMON_PASSWORDS_SHA256"
+  }
+}

@@ -1,13 +1,21 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { AuthSnapshot, LoginEmailRequest, LoginIdentifierRequest, LogoutCurrentResult } from '@platform/contracts';
+import type {
+  AuthSnapshot,
+  ChangeCustomerPasswordRequest,
+  LoginEmailRequest,
+  LoginIdentifierRequest,
+  LogoutCurrentResult,
+  VerifyMfaRequest,
+} from '@platform/contracts';
 import { AuthSessionContext, type AuthSessionState } from '../model/session-context.ts';
 import {
   AUTH_BROADCAST_CHANNEL,
   CROSS_TAB_SIGNAL_STORAGE_KEY,
   createWebSessionStore,
   PENDING_LOGOUT_STORAGE_KEY,
+  SHARED_COORD_STORAGE_KEY,
   type AuthBroadcastEvent,
   type WebSessionStoreState,
 } from '../model/session-state.ts';
@@ -86,6 +94,15 @@ export const AuthSessionProvider: React.FC<{ children: React.ReactNode }> = ({ c
         return;
       }
 
+      if (ev.key === SHARED_COORD_STORAGE_KEY && ev.newValue) {
+        store.handleExternalSignal({
+          kind: 'SESSION_UPDATED',
+          seq: Date.now(),
+          originTabId: 'external-coord',
+        });
+        return;
+      }
+
       if (ev.key === CROSS_TAB_SIGNAL_STORAGE_KEY && ev.newValue) {
         try {
           const parsed: unknown = JSON.parse(ev.newValue);
@@ -146,11 +163,17 @@ export const AuthSessionProvider: React.FC<{ children: React.ReactNode }> = ({ c
     () => ({
       status: storeState.status,
       snapshot: storeState.snapshot,
+      pendingMfa: storeState.pendingMfa,
+      mfaRecoveryEligible: storeState.mfaRecoveryEligible,
       error: storeState.error,
       pendingLogout: storeState.pendingLogout,
       lastErrorMessage: storeState.error?.message ?? null,
       refresh: (): Promise<AuthSnapshot | null> => store.refresh(),
       signIn: (input: LoginIdentifierRequest | LoginEmailRequest): Promise<AuthSnapshot> => store.signIn(input),
+      signInStep: (input: LoginIdentifierRequest | LoginEmailRequest) => store.signInStep(input),
+      verifyMfa: (input: VerifyMfaRequest) => store.verifyMfa(input),
+      changePassword: (input: ChangeCustomerPasswordRequest) => store.changePassword(input),
+      clearMfaChallenge: () => store.clearMfaChallenge(),
       logoutCurrent: (): Promise<LogoutCurrentResult> => store.logoutCurrent(),
       retryLogout: (): Promise<LogoutCurrentResult> => store.retryLogout(),
       recordActivity: (): Promise<void> => store.recordActivity(),

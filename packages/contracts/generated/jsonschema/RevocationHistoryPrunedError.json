@@ -1,0 +1,42 @@
+{
+  "$id": "https://contracts.cinora.local/a04/draft-07/RevocationHistoryPrunedError.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "const": "REVOCATION_HISTORY_PRUNED",
+      "type": "string"
+    },
+    "earliestRetainedSeq": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "message": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "requestedAfterSeq": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "reseedRequired": {
+      "const": true,
+      "type": "boolean"
+    },
+    "success": {
+      "const": false,
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "success",
+    "code",
+    "requestedAfterSeq",
+    "earliestRetainedSeq",
+    "reseedRequired",
+    "message"
+  ],
+  "type": "object"
+}

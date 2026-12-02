@@ -1,0 +1,21 @@
+{
+  "$id": "https://contracts.cinora.local/a04/draft-07/InternalRevocationAckRequest.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "properties": {
+    "ackedContiguousSeq": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "consumerId": {
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "consumerId",
+    "ackedContiguousSeq"
+  ],
+  "type": "object"
+}

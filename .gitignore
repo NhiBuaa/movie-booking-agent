@@ -33,3 +33,11 @@ Thumbs.db
 .agents/**/secrets*
 .agents/**/auth*
 .codegraph/
+
+# Python tooling & virtual environments (ADR-0014 / uv)
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/

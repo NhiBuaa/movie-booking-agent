@@ -1,9 +1,14 @@
+import crypto from 'node:crypto';
 import {
+  AccountStatusSchema,
   AuthErrorCode,
+  AuthSnapshotSchema,
+  MFA_SESSION_RECOVERY_TTL_SECONDS,
   parseLoginEmailRequestInput,
   parseLoginIdentifier,
   parseLoginIdentifierRequestInput,
   SessionMode,
+  SignInMfaChallengeResponseSchema,
 } from '@platform/contracts';
 import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
@@ -13,8 +18,14 @@ import type { IdentityConfig } from './config.ts';
 import * as schema from './db/schema.ts';
 import { createRedactedLogger, type AuthLogSink } from './http-boundary.ts';
 import { hashForTimingEqualization, verifyCustomerPassword } from './password-hash.ts';
+import {
+  buildMfaRecoverySetCookieHeader,
+  computeMfaClientBinding,
+  hashMfaRecoveryProof,
+} from './routes/verify-mfa.ts';
 import type { IdentityRouteContext, IdentityServerHandlers } from './server.ts';
 import {
+  buildSessionSetCookieHeaders,
   computeSessionDeadlines,
   isUsableAccountStatus,
   readAuthoritativeSessionByToken,
@@ -263,41 +274,46 @@ export function createIdentityAuthService(options: CreateIdentityAuthServiceOpti
       }
     }
 
-    const executeVerifyAndLogin = async (): Promise<Response> => {
+    const executeVerifyCpuBound = async (): Promise<{ userId: string; verifiedHash: string }> => {
       // Pre-probe DB availability explicitly so DB outage cleanly maps to 503 rather than swallowed 401
       await pool.query('SELECT 1');
 
       const resolvedEmail = await params.resolveEmail();
       if (!resolvedEmail) {
-        // Equalize timing for unknown phone numbers inside the hash concurrency slot
+        // Equalize timing for unknown identifiers inside the hash concurrency slot
         await hashForTimingEqualization(params.password);
         throw new RejectedCredentialError();
       }
 
-      const forwardedHeaders = new Headers();
-      forwardedHeaders.set('content-type', 'application/json');
-      const userAgent = ctx.request.headers.get('user-agent');
-      if (userAgent) forwardedHeaders.set('user-agent', userAgent);
-      const origin = ctx.request.headers.get('origin');
-      if (origin) forwardedHeaders.set('origin', origin);
+      const credRes = await pool.query<{ id: string; password_hash: string | null }>(
+        `SELECT u."id", a."password_hash"
+           FROM "users" u
+           LEFT JOIN "accounts" a
+             ON a."user_id" = u."id"
+            AND a."provider_id" = 'credential'
+            AND a."account_id" = u."id"::text
+          WHERE u."email" = $1
+          LIMIT 1`,
+        [resolvedEmail]
+      );
+      const credRow = credRes.rows[0];
+      if (!credRow?.password_hash) {
+        await hashForTimingEqualization(params.password);
+        throw new RejectedCredentialError();
+      }
 
-      const authReq = new Request(`${config.baseUrl}/api/auth/sign-in/email`, {
-        method: 'POST',
-        headers: forwardedHeaders,
-        body: JSON.stringify({
-          email: resolvedEmail,
-          password: params.password,
-          rememberMe: params.rememberMe,
-        }),
-      });
+      const verifyOutcome = await verifyCustomerPassword(credRow.password_hash, params.password);
+      if (!verifyOutcome.verified) {
+        throw new RejectedCredentialError();
+      }
 
-      return await auth.handler(authReq);
+      return { userId: credRow.id, verifiedHash: credRow.password_hash };
     };
 
-    let authRes: Response;
+    let verifiedPrincipal: { userId: string; verifiedHash: string };
     try {
       if (limiter) {
-        const slot = await limiter.withHashConcurrencySlot(executeVerifyAndLogin);
+        const slot = await limiter.withHashConcurrencySlot(executeVerifyCpuBound);
         if (!slot.executed) {
           ctx.logStep('sign_in_concurrency', performance.now() - started, AuthErrorCode.AUTH_BUSY, 'rejected');
           return jsonResponse(
@@ -306,9 +322,9 @@ export function createIdentityAuthService(options: CreateIdentityAuthServiceOpti
             { 'Retry-After': '1' }
           );
         }
-        authRes = slot.result;
+        verifiedPrincipal = slot.result;
       } else {
-        authRes = await executeVerifyAndLogin();
+        verifiedPrincipal = await executeVerifyCpuBound();
       }
     } catch (err) {
       if (err instanceof RejectedCredentialError) {
@@ -329,77 +345,202 @@ export function createIdentityAuthService(options: CreateIdentityAuthServiceOpti
       );
     }
 
-    if (!authRes.ok) {
-      if (authRes.status >= 500) {
-        ctx.logStep('sign_in_upstream_5xx', performance.now() - started, AuthErrorCode.AUTH_UNAVAILABLE, 'error');
+    // Authoritative TX (B1 / R1 / R3): Layer 1 users FOR SHARE -> Layer 2 accounts FOR SHARE -> Layer 8 two_factors -> Layer 9 sessions
+    const resolvedNow = options.now ? options.now() : undefined;
+    const sessionMode = params.rememberMe ? SessionMode.REMEMBERED : SessionMode.STANDARD;
+    const client = await pool.connect();
+
+    try {
+      await client.query('BEGIN');
+
+      const userRes = await client.query<{
+        id: string;
+        name: string;
+        email: string;
+        email_verified: boolean;
+        status: string;
+        credential_version: number;
+        session_epoch: number;
+        tx_now: Date;
+      }>(
+        `SELECT "id",
+                "name",
+                "email",
+                "email_verified",
+                "status",
+                "credential_version",
+                "session_epoch",
+                ${resolvedNow ? '$2::timestamptz' : 'clock_timestamp()'} AS "tx_now"
+           FROM "users"
+          WHERE "id" = $1
+          FOR SHARE`,
+        resolvedNow ? [verifiedPrincipal.userId, resolvedNow] : [verifiedPrincipal.userId]
+      );
+      const userRow = userRes.rows[0];
+
+      const accRes = await client.query<{
+        password_hash: string | null;
+        password_compromised_at: Date | null;
+      }>(
+        `SELECT "password_hash", "password_compromised_at"
+           FROM "accounts"
+          WHERE "user_id" = $1
+            AND "provider_id" = 'credential'
+            AND "account_id" = $1::text
+          FOR SHARE`,
+        [verifiedPrincipal.userId]
+      );
+      const accRow = accRes.rows[0];
+
+      if (
+        !userRow ||
+        !isUsableAccountStatus(userRow.status) ||
+        !accRow?.password_hash ||
+        accRow.password_compromised_at !== null ||
+        accRow.password_hash !== verifiedPrincipal.verifiedHash
+      ) {
+        await client.query('ROLLBACK');
+        if (limiter) {
+          await limiter.afterVerify(params.rateLimitKey, ctx.clientIp, false, now()).catch(() => undefined);
+        }
+        ctx.logStep('sign_in_postcheck_null', performance.now() - started, AuthErrorCode.INVALID_CREDENTIALS, 'rejected');
         return jsonResponse(
-          { code: AuthErrorCode.AUTH_UNAVAILABLE, message: 'Authentication service temporarily unavailable.' },
-          503
+          { code: AuthErrorCode.INVALID_CREDENTIALS, message: INVALID_CREDENTIALS_PUBLIC_MESSAGE },
+          401
         );
       }
-      if (limiter) {
-        await limiter.afterVerify(params.rateLimitKey, ctx.clientIp, false, now()).catch(() => undefined);
-      }
-      ctx.logStep('sign_in_invalid', performance.now() - started, AuthErrorCode.INVALID_CREDENTIALS, 'rejected');
-      return jsonResponse(
-        { code: AuthErrorCode.INVALID_CREDENTIALS, message: INVALID_CREDENTIALS_PUBLIC_MESSAGE },
-        401
+
+      const tfRes = await client.query<{ id: string }>(
+        'SELECT "id" FROM "two_factors" WHERE "user_id" = $1 AND "verified" = true FOR SHARE',
+        [userRow.id]
       );
-    }
 
-    let rawBody: { token?: string };
-    try {
-      rawBody = (await authRes.json()) as { token?: string };
-    } catch {
-      ctx.logStep('sign_in_decode', performance.now() - started, AuthErrorCode.AUTH_UNAVAILABLE, 'error');
-      return jsonResponse({ code: AuthErrorCode.AUTH_UNAVAILABLE, message: 'Invalid upstream session response.' }, 503);
-    }
+      if (tfRes.rows.length > 0) {
+        const challengeId = generateUUIDv7(userRow.tx_now.getTime());
+        const rawProof = crypto.randomBytes(32).toString('base64url');
+        const proofHmac = hashMfaRecoveryProof(rawProof, config.betterAuthSecret);
+        const clientBindingHmac = computeMfaClientBinding(ctx.request, config.betterAuthSecret);
+        const challengeExpiresAt = new Date(userRow.tx_now.getTime() + 5 * 60_000);
 
-    const sessionToken = rawBody.token;
-    if (!sessionToken) {
-      ctx.logStep('sign_in_missing_token', performance.now() - started, AuthErrorCode.AUTH_UNAVAILABLE, 'error');
-      return jsonResponse({ code: AuthErrorCode.AUTH_UNAVAILABLE, message: 'Session issuance incomplete.' }, 503);
-    }
+        await client.query(
+          `INSERT INTO "two_factor_challenges" (
+             "id", "user_id", "status", "mfa_recovery_proof_hmac", "recovery_client_binding_hmac",
+             "session_mode", "snapshot_credential_version", "snapshot_session_epoch", "snapshot_password_hash",
+             "expires_at", "created_at", "updated_at"
+           )
+           VALUES ($1, $2, 'PENDING', $3, $4, $5, $6, $7, $8, $9::timestamptz, $10::timestamptz, $10::timestamptz)`,
+          [
+            challengeId,
+            userRow.id,
+            proofHmac,
+            clientBindingHmac,
+            sessionMode,
+            userRow.credential_version,
+            userRow.session_epoch,
+            accRow.password_hash,
+            challengeExpiresAt,
+            userRow.tx_now,
+          ]
+        );
+        await client.query('COMMIT');
 
-    let authoritative: Awaited<ReturnType<typeof readAuthoritativeSessionByToken>>;
-    try {
-      authoritative = await readAuthoritativeSessionByToken(pool, sessionToken, now());
-    } catch {
-      ctx.logStep('sign_in_verify_row', performance.now() - started, AuthErrorCode.AUTH_UNAVAILABLE, 'error');
-      return jsonResponse({ code: AuthErrorCode.AUTH_UNAVAILABLE, message: 'Unable to verify created session.' }, 503);
-    }
-
-    if (!authoritative) {
-      ctx.logStep('sign_in_postcheck_null', performance.now() - started, AuthErrorCode.INVALID_CREDENTIALS, 'rejected');
-      return jsonResponse(
-        { code: AuthErrorCode.INVALID_CREDENTIALS, message: INVALID_CREDENTIALS_PUBLIC_MESSAGE },
-        401
-      );
-    }
-
-    if (limiter) {
-      await limiter.afterVerify(params.rateLimitKey, ctx.clientIp, true, now()).catch(() => undefined);
-    }
-
-    const headers = new Headers({
-      'content-type': 'application/json; charset=utf-8',
-    });
-    const setCookies = typeof authRes.headers.getSetCookie === 'function' ? authRes.headers.getSetCookie() : [];
-    for (const cookieStr of setCookies) {
-      headers.append('set-cookie', cookieStr);
-    }
-
-    const payload = isNativeClientRequest(ctx.request)
-      ? {
-          ...authoritative.snapshot,
-          redirect: false,
-          token: sessionToken,
-          url: null,
+        if (limiter) {
+          await limiter.afterVerify(params.rateLimitKey, ctx.clientIp, true, userRow.tx_now).catch(() => undefined);
         }
-      : authoritative.snapshot;
 
-    ctx.logStep('sign_in_success', performance.now() - started, 'SESSION_CREATED', 'ok');
-    return new Response(JSON.stringify(payload), { status: 200, headers });
+        const headers = new Headers({ 'content-type': 'application/json; charset=utf-8' });
+        headers.append('set-cookie', buildMfaRecoverySetCookieHeader(rawProof, 300));
+
+        const challengePayload = SignInMfaChallengeResponseSchema.parse({
+          status: 'MFA_REQUIRED',
+          challengeId,
+          challengeExpiresAt: challengeExpiresAt.toISOString(),
+          recoveryTtlSeconds: MFA_SESSION_RECOVERY_TTL_SECONDS,
+          allowedMethods: ['TOTP', 'BACKUP_CODE'],
+        });
+        ctx.logStep('sign_in_mfa_challenge', performance.now() - started, 'MFA_REQUIRED', 'ok');
+        return new Response(JSON.stringify(challengePayload), { status: 200, headers });
+      }
+
+      const sessionId = generateUUIDv7(userRow.tx_now.getTime());
+      const sessionToken = crypto.randomBytes(32).toString('base64url');
+      const deadlines = computeSessionDeadlines(sessionMode, userRow.tx_now);
+
+      await client.query(
+        `INSERT INTO "sessions" (
+           "id", "user_id", "token", "mode", "expires_at", "idle_expires_at", "absolute_expires_at",
+           "last_activity_at", "ip_address", "user_agent", "email_change_projection_revision",
+           "created_at", "updated_at"
+         )
+         VALUES ($1, $2, $3, $4, $5::timestamptz, $6::timestamptz, $7::timestamptz, $8::timestamptz, $9, $10, 0, $8::timestamptz, $8::timestamptz)`,
+        [
+          sessionId,
+          userRow.id,
+          sessionToken,
+          sessionMode,
+          deadlines.expiresAt,
+          deadlines.idleExpiresAt,
+          deadlines.absoluteExpiresAt,
+          userRow.tx_now,
+          ctx.clientIp,
+          ctx.request.headers.get('user-agent') ?? null,
+        ]
+      );
+
+      await client.query('COMMIT');
+
+      if (limiter) {
+        await limiter.afterVerify(params.rateLimitKey, ctx.clientIp, true, userRow.tx_now).catch(() => undefined);
+      }
+
+      const headers = new Headers({
+        'content-type': 'application/json; charset=utf-8',
+      });
+      for (const cookieStr of buildSessionSetCookieHeaders({
+        rawToken: sessionToken,
+        secret: config.betterAuthSecret,
+        useSecureCookies,
+        mode: sessionMode,
+        absoluteExpiresAt: deadlines.absoluteExpiresAt,
+        now: userRow.tx_now,
+      })) {
+        headers.append('set-cookie', cookieStr);
+      }
+
+      const snapshot = AuthSnapshotSchema.parse({
+        user: {
+          id: userRow.id,
+          email: userRow.email,
+          name: userRow.name,
+          emailVerified: Boolean(userRow.email_verified),
+          accountStatus: AccountStatusSchema.parse(userRow.status),
+        },
+        session: {
+          id: sessionId,
+          mode: sessionMode,
+          expiresAt: deadlines.expiresAt.toISOString(),
+          absoluteExpiresAt: deadlines.absoluteExpiresAt.toISOString(),
+        },
+      });
+
+      const payload = isNativeClientRequest(ctx.request)
+        ? {
+            ...snapshot,
+            redirect: false,
+            token: sessionToken,
+            url: null,
+          }
+        : snapshot;
+
+      ctx.logStep('sign_in_success', performance.now() - started, 'SESSION_CREATED', 'ok');
+      return new Response(JSON.stringify(payload), { status: 200, headers });
+    } catch {
+      await client.query('ROLLBACK').catch(() => undefined);
+      ctx.logStep('sign_in_tx_unavailable', performance.now() - started, AuthErrorCode.AUTH_UNAVAILABLE, 'error');
+      return jsonResponse({ code: AuthErrorCode.AUTH_UNAVAILABLE, message: 'Unable to create session cleanly.' }, 503);
+    } finally {
+      client.release();
+    }
   };
 
   const signInEmail = async (ctx: IdentityRouteContext): Promise<Response> => {

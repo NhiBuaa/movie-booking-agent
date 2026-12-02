@@ -1,0 +1,22 @@
+{
+  "name": "@platform/test-harness",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Isolated Wave-1 contract conformance harnesses for Cinema Core revocation sync and Notification Claim Check v2",
+  "type": "module",
+  "engines": {
+    "node": ">=24.19.0 <25"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@platform/contracts": "*"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

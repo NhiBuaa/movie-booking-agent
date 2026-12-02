@@ -45,6 +45,7 @@ COPY --chown=node:node packages/contracts/src ./packages/contracts/src
 COPY --chown=node:node services/identity-service/package.json ./services/identity-service/package.json
 COPY --chown=node:node services/identity-service/src ./services/identity-service/src
 COPY --chown=node:node services/identity-service/drizzle ./services/identity-service/drizzle
+COPY --chown=node:node services/identity-service/assets ./services/identity-service/assets
 COPY --chown=node:node services/identity-service/test-data ./services/identity-service/test-data
 WORKDIR /app/services/identity-service
 EXPOSE 4010

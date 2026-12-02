@@ -168,53 +168,109 @@ export async function touchSessionByToken(
 ): Promise<AuthoritativeSessionRecord | null> {
   if (!token) return null;
 
-  const nowIso = now.toISOString();
-  const standardIdleMs = STANDARD_IDLE_MS;
-  const rememberedIdleMs = REMEMBERED_IDLE_MS;
+  const client = await pool.connect();
+  try {
+    // Unlocked pointer read ensures TX locks strictly ascend Layer 1 (users FOR SHARE) -> Layer 9 (sessions FOR UPDATE)
+    const ptrRes = await client.query<{ id: string; user_id: string }>(
+      'SELECT "id", "user_id" FROM "sessions" WHERE "token" = $1 LIMIT 1',
+      [token]
+    );
+    const ptr = ptrRes.rows[0];
+    if (!ptr) {
+      return null;
+    }
 
-  const result = await pool.query<SessionJoinedRow>(
-    `UPDATE "sessions" s
-    SET
-      "last_activity_at" = $2::timestamptz,
-      "updated_at" = $2::timestamptz,
-      "idle_expires_at" = LEAST(
-        s."absolute_expires_at",
-        $2::timestamptz + (
-          CASE WHEN s."mode" = 'REMEMBERED' THEN $4::bigint ELSE $3::bigint END
-        ) * interval '1 millisecond'
-      ),
-      "expires_at" = LEAST(
-        s."absolute_expires_at",
-        $2::timestamptz + (
-          CASE WHEN s."mode" = 'REMEMBERED' THEN $4::bigint ELSE $3::bigint END
-        ) * interval '1 millisecond'
-      )
-    FROM "users" u
-    WHERE s."user_id" = u."id"
-      AND s."token" = $1
-      AND u."status" IN ('ACTIVE', 'PENDING_CLOSURE')
-      AND s."expires_at" > $2::timestamptz
-      AND s."idle_expires_at" > $2::timestamptz
-      AND s."absolute_expires_at" > $2::timestamptz
-    RETURNING
-      s."id" AS session_id,
-      s."token" AS session_token,
-      s."mode" AS session_mode,
-      s."expires_at" AS expires_at,
-      s."absolute_expires_at" AS absolute_expires_at,
-      s."idle_expires_at" AS idle_expires_at,
-      s."last_activity_at" AS last_activity_at,
-      u."id" AS user_id,
-      u."email" AS user_email,
-      u."name" AS user_name,
-      u."email_verified" AS email_verified,
-      u."status" AS user_status`,
-    [token, nowIso, standardIdleMs, rememberedIdleMs]
-  );
+    const nowIso = now.toISOString();
+    await client.query('BEGIN');
 
-  const row = result.rows[0];
-  if (!row) return null;
-  return mapJoinedRowToAuthoritativeSession(row, now);
+    const userRes = await client.query<{
+      id: string;
+      email: string;
+      name: string;
+      email_verified: boolean;
+      status: string;
+    }>(
+      'SELECT "id", "email", "name", "email_verified", "status" FROM "users" WHERE "id" = $1 FOR SHARE',
+      [ptr.user_id]
+    );
+    const userRow = userRes.rows[0];
+    if (!userRow || !isUsableAccountStatus(userRow.status)) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+
+    const sessRes = await client.query<{
+      id: string;
+      token: string;
+      mode: string;
+      expires_at: Date;
+      absolute_expires_at: Date;
+      idle_expires_at: Date;
+    }>(
+      `SELECT "id", "token", "mode", "expires_at", "absolute_expires_at", "idle_expires_at"
+         FROM "sessions"
+        WHERE "id" = $1 AND "user_id" = $2
+        FOR UPDATE`,
+      [ptr.id, ptr.user_id]
+    );
+    const sessRow = sessRes.rows[0];
+    if (!sessRow) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+
+    const nowMs = now.getTime();
+    if (
+      nowMs >= new Date(sessRow.expires_at).getTime() ||
+      nowMs >= new Date(sessRow.idle_expires_at).getTime() ||
+      nowMs >= new Date(sessRow.absolute_expires_at).getTime()
+    ) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+
+    const idleExtendMs = sessRow.mode === SessionMode.REMEMBERED ? REMEMBERED_IDLE_MS : STANDARD_IDLE_MS;
+    const updRes = await client.query<{
+      expires_at: Date;
+      idle_expires_at: Date;
+      absolute_expires_at: Date;
+      last_activity_at: Date;
+    }>(
+      `UPDATE "sessions"
+          SET "last_activity_at" = $2::timestamptz,
+              "updated_at" = $2::timestamptz,
+              "idle_expires_at" = LEAST("absolute_expires_at", $2::timestamptz + ($3::bigint * interval '1 millisecond')),
+              "expires_at" = LEAST("absolute_expires_at", $2::timestamptz + ($3::bigint * interval '1 millisecond'))
+        WHERE "id" = $1
+        RETURNING "expires_at", "idle_expires_at", "absolute_expires_at", "last_activity_at"`,
+      [sessRow.id, nowIso, idleExtendMs]
+    );
+    const upd = updRes.rows[0]!;
+    await client.query('COMMIT');
+
+    return mapJoinedRowToAuthoritativeSession(
+      {
+        session_id: sessRow.id,
+        session_token: sessRow.token,
+        session_mode: sessRow.mode,
+        expires_at: upd.expires_at,
+        absolute_expires_at: upd.absolute_expires_at,
+        idle_expires_at: upd.idle_expires_at,
+        last_activity_at: upd.last_activity_at,
+        user_id: userRow.id,
+        user_email: userRow.email,
+        user_name: userRow.name,
+        email_verified: userRow.email_verified,
+        user_status: userRow.status,
+      },
+      now
+    );
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 export async function verifySignedSessionCookieToken(
@@ -273,4 +329,29 @@ export async function verifySignedSessionCookieToken(
   if (!crypto.timingSafeEqual(providedSig, expectedSig)) return null;
 
   return rawToken;
+}
+
+export function signSessionCookieValue(rawToken: string, secret: string): string {
+  const sigB64 = crypto.createHmac('sha256', secret).update(rawToken).digest('base64');
+  return `${rawToken}.${sigB64}`;
+}
+
+export function buildSessionSetCookieHeaders(options: {
+  rawToken: string;
+  secret: string;
+  useSecureCookies: boolean;
+  mode: SessionMode;
+  absoluteExpiresAt: Date;
+  now: Date;
+}): string[] {
+  const cookieName = options.useSecureCookies
+    ? '__Secure-better-auth.session_token'
+    : 'better-auth.session_token';
+  const secureFlag = options.useSecureCookies ? '; Secure' : '';
+  const signedVal = encodeURIComponent(signSessionCookieValue(options.rawToken, options.secret));
+  const persistenceAttrs =
+    options.mode === SessionMode.REMEMBERED
+      ? `; Max-Age=${Math.max(1, Math.floor((options.absoluteExpiresAt.getTime() - options.now.getTime()) / 1000))}; Expires=${options.absoluteExpiresAt.toUTCString()}`
+      : '';
+  return [`${cookieName}=${signedVal}; Path=/${persistenceAttrs}; HttpOnly${secureFlag}; SameSite=Lax`];
 }

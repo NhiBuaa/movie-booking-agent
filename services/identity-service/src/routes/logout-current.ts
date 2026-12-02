@@ -1,8 +1,10 @@
 import { AuthErrorCode, LogoutCurrentResultSchema, LogoutState } from '@platform/contracts';
 import type pg from 'pg';
+import { writeMandatorySourceAuditEvent } from '../audit-relay.ts';
 import type { IdentityConfig } from '../config.ts';
 import type { IdentityRouteContext } from '../server.ts';
 import { verifySignedSessionCookieToken } from '../session-policy.ts';
+import { emitRevocationEventsInTx } from './revocations-internal.ts';
 
 function jsonResponse(body: unknown, status: number, setCookies: string[] = []): Response {
   const headers = new Headers({
@@ -31,7 +33,7 @@ function isAllowedEmptyBody(buffer: Buffer): boolean {
   }
 }
 
-function buildExpiredAuthCookies(useSecureCookies: boolean): string[] {
+export function buildExpiredAuthCookies(useSecureCookies: boolean): string[] {
   const prefix = useSecureCookies ? '__Secure-' : '';
   const secureFlag = useSecureCookies ? '; Secure' : '';
   const baseAttrs = `; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly${secureFlag}; SameSite=Lax`;
@@ -67,15 +69,14 @@ function isStillActiveAtTime(row: SessionPostconditionRow, nowMs: number): boole
 }
 
 /**
- * Authoritative single-session revocation endpoint:
- * - Never trusts client-supplied target sessionId/token.
- * - Directly queries and deletes from PostgreSQL using signed cookie token from server context.
- * - Verifies postcondition BEFORE emitting cookie expiration headers or returning `ENDED`.
- * - Returns 503 `LOGOUT_UNCONFIRMED` without deleting cookies if any DB stage fails.
+ * Authoritative single-session revocation endpoint (T023 single ACID TX):
+ * - Unlocked pointer read -> TX Layer 1 users FOR SHARE -> Layer 9 DELETE RETURNING -> postcondition check ->
+ *   Layer 10 SESSION_SID_REVOKED outbox + AUD-03 mandatory audit.
+ * - Returns 503 `LOGOUT_UNCONFIRMED` with 0 expired cookies on any DB failure.
  */
 export function createLogoutCurrentHandler(deps: LogoutCurrentHandlerDeps) {
   const { config, pool } = deps;
-  const now = deps.now ?? (() => new Date());
+  const now = deps.now;
   const useSecureCookies = config.baseUrl.startsWith('https://');
 
   return async (ctx: IdentityRouteContext): Promise<Response> => {
@@ -101,39 +102,71 @@ export function createLogoutCurrentHandler(deps: LogoutCurrentHandlerDeps) {
       return jsonResponse(payload, 200);
     }
 
-    // Step 1: Authoritative pre-read (exceptions NEVER swallowed)
+    const resolvedNow = now ? now() : undefined;
+    let client: pg.PoolClient | undefined;
+    let ownsConnection = false;
+
     try {
-      await pool.query<SessionPostconditionRow>(
-        'SELECT "id", "expires_at", "idle_expires_at", "absolute_expires_at" FROM "sessions" WHERE "token" = $1 LIMIT 1',
+      if (typeof pool.connect === 'function') {
+        client = await pool.connect();
+        ownsConnection = true;
+      } else {
+        client = {
+          query: ((...args: Parameters<pg.Pool['query']>) => pool.query(...args)) as pg.PoolClient['query'],
+          release: () => undefined,
+        } as pg.PoolClient;
+      }
+
+      const ptrRes = await client.query<{ id: string; user_id: string }>(
+        'SELECT "id", "user_id" FROM "sessions" WHERE "token" = $1 LIMIT 1',
         [token]
       );
-    } catch {
-      ctx.logStep('logout_read_failed', performance.now() - started, AuthErrorCode.LOGOUT_UNCONFIRMED, 'error');
-      return jsonResponse(
-        { code: AuthErrorCode.LOGOUT_UNCONFIRMED, message: 'Unable to confirm session status on server.' },
-        503
-      );
-    }
+      const ptr = ptrRes.rows[0];
 
-    // Step 2: Authoritative idempotent delete of exact session token only
-    try {
-      await pool.query('DELETE FROM "sessions" WHERE "token" = $1', [token]);
-    } catch {
-      ctx.logStep('logout_delete_failed', performance.now() - started, AuthErrorCode.LOGOUT_UNCONFIRMED, 'error');
-      return jsonResponse(
-        { code: AuthErrorCode.LOGOUT_UNCONFIRMED, message: 'Unable to revoke session on server.' },
-        503
-      );
-    }
+      if (ownsConnection) {
+        await client.query('BEGIN');
+      }
 
-    // Step 3: Postcondition check — prove no valid session remains for this token
-    try {
-      const checkRes = await pool.query<SessionPostconditionRow>(
+      let txNow = resolvedNow ?? new Date();
+      let deletedSession: { id: string; user_id: string; absolute_expires_at: Date } | undefined;
+
+      if (ptr) {
+        if (ownsConnection) {
+          const userRes = await client.query<{ id: string; tx_now: Date }>(
+            `SELECT "id", ${resolvedNow ? '$2::timestamptz' : 'clock_timestamp()'} AS "tx_now"
+               FROM "users"
+              WHERE "id" = $1
+              FOR SHARE`,
+            resolvedNow ? [ptr.user_id, resolvedNow] : [ptr.user_id]
+          );
+          if (userRes.rows[0]) {
+            txNow = userRes.rows[0].tx_now;
+          }
+        }
+
+        const delRes = await client.query<{
+          id: string;
+          user_id: string;
+          absolute_expires_at: Date;
+        }>(
+          `DELETE FROM "sessions"
+            WHERE "id" = $1 AND "user_id" = $2
+            RETURNING "id", "user_id", "absolute_expires_at"`,
+          [ptr.id, ptr.user_id]
+        );
+        deletedSession = delRes.rows[0];
+      }
+
+      // Postcondition check: ensure no active session row remains for token
+      const checkRes = await client.query<SessionPostconditionRow>(
         'SELECT "id", "expires_at", "idle_expires_at", "absolute_expires_at" FROM "sessions" WHERE "token" = $1 LIMIT 1',
         [token]
       );
       const remaining = checkRes.rows[0];
-      if (remaining && isStillActiveAtTime(remaining, now().getTime())) {
+      if (remaining && isStillActiveAtTime(remaining, txNow.getTime())) {
+        if (ownsConnection) {
+          await client.query('ROLLBACK');
+        }
         ctx.logStep(
           'logout_postcheck_still_active',
           performance.now() - started,
@@ -145,16 +178,55 @@ export function createLogoutCurrentHandler(deps: LogoutCurrentHandlerDeps) {
           503
         );
       }
+
+      if (deletedSession) {
+        await emitRevocationEventsInTx(client, {
+          txNow,
+          events: [
+            {
+              kind: 'SESSION_SID_REVOKED',
+              userId: deletedSession.user_id,
+              sessionId: deletedSession.id,
+              reason: 'LOGOUT_CURRENT',
+              retainUntil: deletedSession.absolute_expires_at,
+            },
+          ],
+        });
+
+        await writeMandatorySourceAuditEvent(client, {
+          correlationId: `logout-${deletedSession.id}`,
+          actorType: 'CUSTOMER',
+          actorUserId: deletedSession.user_id,
+          action: 'CUSTOMER_LOGOUT_CURRENT',
+          targetUserId: deletedSession.user_id,
+          targetType: 'SESSION',
+          targetId: deletedSession.id,
+          outcome: 'SUCCESS',
+          reasonCode: 'LOGOUT_ENDED',
+          hmacKey: config.emailQuotaHmacKey,
+          occurredAt: txNow,
+        });
+      }
+
+      if (ownsConnection) {
+        await client.query('COMMIT');
+      }
+      ctx.logStep('logout_ended', performance.now() - started, LogoutState.ENDED, 'ok');
+      const payload = LogoutCurrentResultSchema.parse({ state: LogoutState.ENDED });
+      return jsonResponse(payload, 200, buildExpiredAuthCookies(useSecureCookies));
     } catch {
-      ctx.logStep('logout_postcheck_failed', performance.now() - started, AuthErrorCode.LOGOUT_UNCONFIRMED, 'error');
+      if (client && ownsConnection) {
+        await client.query('ROLLBACK').catch(() => undefined);
+      }
+      ctx.logStep('logout_tx_failed', performance.now() - started, AuthErrorCode.LOGOUT_UNCONFIRMED, 'error');
       return jsonResponse(
-        { code: AuthErrorCode.LOGOUT_UNCONFIRMED, message: 'Unable to verify session revocation postcondition.' },
+        { code: AuthErrorCode.LOGOUT_UNCONFIRMED, message: 'Unable to revoke session on server.' },
         503
       );
+    } finally {
+      if (client && ownsConnection) {
+        client.release();
+      }
     }
-
-    ctx.logStep('logout_ended', performance.now() - started, LogoutState.ENDED, 'ok');
-    const payload = LogoutCurrentResultSchema.parse({ state: LogoutState.ENDED });
-    return jsonResponse(payload, 200, buildExpiredAuthCookies(useSecureCookies));
   };
 }

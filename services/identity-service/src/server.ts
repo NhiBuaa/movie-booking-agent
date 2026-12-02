@@ -4,9 +4,13 @@ import { AuthErrorCode } from '@platform/contracts';
 import { loadIdentityConfig, type IdentityConfig } from './config.ts';
 import {
   applyAuthSecurityHeaders,
+  areQueryParamsAllowedForRoute,
+  checkInternalServiceAuth,
   checkOriginAndCsrf,
   createRedactedLogger,
   extractClientIp,
+  getBodyLimitForRoute,
+  isInternalRoute,
   mapCsrfRejectionToStatus,
   matchAllowedRoute,
   PayloadTooLargeError,
@@ -21,6 +25,7 @@ export interface IdentityRouteContext {
   bodyBuffer: Buffer;
   clientIp: string;
   config: IdentityConfig;
+  internalServicePrincipal?: string;
   logStep: (step: string, durationMs: number, code: string, outcome: 'ok' | 'rejected' | 'error') => void;
 }
 
@@ -29,9 +34,25 @@ export type IdentityRouteHandler = (ctx: IdentityRouteContext) => Promise<Respon
 export interface IdentityServerHandlers {
   signInIdentifier?: IdentityRouteHandler;
   signInEmail?: IdentityRouteHandler;
+  verifyMfa?: IdentityRouteHandler;
   getSession?: IdentityRouteHandler;
   sessionTouch?: IdentityRouteHandler;
   logoutCurrent?: IdentityRouteHandler;
+  profileGet?: IdentityRouteHandler;
+  profilePatch?: IdentityRouteHandler;
+  profilePassword?: IdentityRouteHandler;
+  emailChangeCurrent?: IdentityRouteHandler;
+  emailChangeInitiate?: IdentityRouteHandler;
+  emailChangeVerifyOtp?: IdentityRouteHandler;
+  emailChangeCancel?: IdentityRouteHandler;
+  emailChangeCommit?: IdentityRouteHandler;
+  claimCheckConsume?: IdentityRouteHandler;
+  claimCheckAuthorizeSend?: IdentityRouteHandler;
+  claimCheckRelease?: IdentityRouteHandler;
+  claimCheckTurnOutcome?: IdentityRouteHandler;
+  revocationsWatermark?: IdentityRouteHandler;
+  revocationsSince?: IdentityRouteHandler;
+  revocationsAck?: IdentityRouteHandler;
   checkReady?: () => Promise<boolean>;
 }
 
@@ -125,7 +146,7 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
       return;
     }
 
-    if (Array.from(requestUrl.searchParams.keys()).length > 0) {
+    if (!areQueryParamsAllowedForRoute(routeId, requestUrl.searchParams)) {
       logger.record({
         component: 'http-boundary',
         step: 'query_override_rejected',
@@ -133,28 +154,59 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
         code: AuthErrorCode.BAD_REQUEST,
         outcome: 'rejected',
       });
-      writeAuthErrorResponse(res, 400, AuthErrorCode.BAD_REQUEST, 'Query parameters are not permitted on A-03 auth endpoints.');
+      writeAuthErrorResponse(res, 400, AuthErrorCode.BAD_REQUEST, 'Query parameters are not permitted on this endpoint.');
       return;
     }
 
-    const csrf = checkOriginAndCsrf(req, routeId, config);
-    if (!csrf.allowed) {
-      const mapped = mapCsrfRejectionToStatus(csrf.reason);
-      logger.record({
-        component: 'http-boundary',
-        step: 'csrf_origin_check',
-        durationMs: performance.now() - startedAt,
-        code: csrf.reason ?? mapped.code,
-        outcome: 'rejected',
-      });
-      writeAuthErrorResponse(res, mapped.status, mapped.code, 'Request origin or content type rejected.');
-      return;
+    const clientIp = extractClientIp(req, config);
+    let allowedCorsOrigin: string | undefined;
+    let internalServicePrincipal: string | undefined;
+
+    if (isInternalRoute(routeId)) {
+      const internalAuth = checkInternalServiceAuth(req, clientIp, routeId, config);
+      if (!internalAuth.allowed) {
+        logger.record({
+          component: 'http-boundary',
+          step: 'internal_auth',
+          durationMs: performance.now() - startedAt,
+          code: internalAuth.code ?? 'FORBIDDEN',
+          outcome: 'rejected',
+        });
+        applyAuthSecurityHeaders(res);
+        res.statusCode = internalAuth.status ?? 403;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(
+          JSON.stringify({
+            success: false,
+            code: internalAuth.code ?? 'FORBIDDEN',
+            message: 'Internal service caller is not authorized.',
+          })
+        );
+        return;
+      }
+      internalServicePrincipal = internalAuth.servicePrincipal;
+    } else {
+      const csrf = checkOriginAndCsrf(req, routeId, config);
+      if (!csrf.allowed) {
+        const mapped = mapCsrfRejectionToStatus(csrf.reason);
+        logger.record({
+          component: 'http-boundary',
+          step: 'csrf_origin_check',
+          durationMs: performance.now() - startedAt,
+          code: csrf.reason ?? mapped.code,
+          outcome: 'rejected',
+        });
+        writeAuthErrorResponse(res, mapped.status, mapped.code, 'Request origin or content type rejected.');
+        return;
+      }
+      allowedCorsOrigin = csrf.allowedCorsOrigin;
     }
 
+    const bodyLimitBytes = getBodyLimitForRoute(routeId, config);
     let bodyBuffer: Buffer = Buffer.alloc(0);
-    if (method === 'POST') {
+    if (method === 'POST' || method === 'PATCH') {
       try {
-        bodyBuffer = await readBoundedBody(req, config.bodyLimitBytes);
+        bodyBuffer = await readBoundedBody(req, bodyLimitBytes);
       } catch (err) {
         if (err instanceof PayloadTooLargeError) {
           logger.record({
@@ -164,7 +216,12 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
             code: AuthErrorCode.PAYLOAD_TOO_LARGE,
             outcome: 'rejected',
           });
-          writeAuthErrorResponse(res, 413, AuthErrorCode.PAYLOAD_TOO_LARGE, 'Request body exceeds 16 KiB limit.');
+          writeAuthErrorResponse(
+            res,
+            413,
+            AuthErrorCode.PAYLOAD_TOO_LARGE,
+            `Request body exceeds ${bodyLimitBytes} bytes limit.`
+          );
           return;
         }
         logger.record({
@@ -182,10 +239,35 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
     const handlerMap: Record<Exclude<AllowedRouteId, 'health'>, IdentityRouteHandler | undefined> = {
       sign_in_identifier: handlers.signInIdentifier,
       sign_in_email: handlers.signInEmail,
+      verify_mfa: handlers.verifyMfa,
       get_session: handlers.getSession,
       session_touch: handlers.sessionTouch,
       logout_current: handlers.logoutCurrent,
+      profile_get: handlers.profileGet,
+      profile_patch: handlers.profilePatch,
+      profile_password: handlers.profilePassword,
+      profile_email_change_current: handlers.emailChangeCurrent,
+      profile_email_change_initiate: handlers.emailChangeInitiate,
+      profile_email_change_verify_otp: handlers.emailChangeVerifyOtp,
+      profile_email_change_cancel: handlers.emailChangeCancel,
+      profile_email_change_commit: handlers.emailChangeCommit,
+      internal_claim_check_consume: handlers.claimCheckConsume,
+      internal_claim_check_authorize_send: handlers.claimCheckAuthorizeSend,
+      internal_claim_check_release: handlers.claimCheckRelease,
+      internal_claim_check_turn_outcome: handlers.claimCheckTurnOutcome,
+      internal_revocations_watermark: handlers.revocationsWatermark,
+      internal_revocations_since: handlers.revocationsSince,
+      internal_revocations_ack: handlers.revocationsAck,
     };
+
+    const isA03Route =
+      routeId === 'sign_in_identifier' ||
+      routeId === 'sign_in_email' ||
+      routeId === 'verify_mfa' ||
+      routeId === 'get_session' ||
+      routeId === 'session_touch' ||
+      routeId === 'logout_current';
+    const unavailableCode = isA03Route ? AuthErrorCode.AUTH_UNAVAILABLE : 'SERVICE_UNAVAILABLE';
 
     const targetHandler = handlerMap[routeId];
     if (!targetHandler) {
@@ -193,10 +275,10 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
         component: 'http-boundary',
         step: routeId,
         durationMs: performance.now() - startedAt,
-        code: AuthErrorCode.AUTH_UNAVAILABLE,
+        code: unavailableCode,
         outcome: 'error',
       });
-      writeAuthErrorResponse(res, 503, AuthErrorCode.AUTH_UNAVAILABLE, 'Identity authentication handler unavailable.');
+      writeAuthErrorResponse(res, 503, unavailableCode, 'Identity handler unavailable.');
       return;
     }
 
@@ -204,29 +286,30 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
       const webRequest = new Request(requestUrl.toString(), {
         method,
         headers: buildWebHeaders(req),
-        body: method === 'POST' ? new Uint8Array(bodyBuffer) : undefined,
+        body: method === 'POST' || method === 'PATCH' ? new Uint8Array(bodyBuffer) : undefined,
       });
 
       const response = await targetHandler({
         request: webRequest,
         bodyBuffer,
-        clientIp: extractClientIp(req, config),
+        clientIp,
         config,
+        internalServicePrincipal,
         logStep: (step, durationMs, code, outcome) => {
           logger.record({ component: 'identity-service', step, durationMs, code, outcome });
         },
       });
 
-      await sendWebResponse(res, response, csrf.allowedCorsOrigin);
+      await sendWebResponse(res, response, allowedCorsOrigin);
     } catch {
       logger.record({
         component: 'identity-service',
         step: routeId,
         durationMs: performance.now() - startedAt,
-        code: AuthErrorCode.AUTH_UNAVAILABLE,
+        code: unavailableCode,
         outcome: 'error',
       });
-      writeAuthErrorResponse(res, 503, AuthErrorCode.AUTH_UNAVAILABLE, 'Identity service error.');
+      writeAuthErrorResponse(res, 503, unavailableCode, 'Identity service error.');
     }
   };
 }

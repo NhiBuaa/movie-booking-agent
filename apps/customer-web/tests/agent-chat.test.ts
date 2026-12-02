@@ -172,4 +172,21 @@ describe('S03 Movie Booking Agent Workspace Logic & End-to-End Chat Flow', () =>
     assert.equal(formatTimer(0), '00:00');
     assert.equal(formatTimer(-5), '00:00');
   });
+
+  test('BR-34 / CR-01 Boundary: refuses profile, email change, and password requests cleanly without booking fallback or tools', () => {
+    const state = createInitialBookingState();
+    for (const prompt of [
+      'Hãy đổi mật khẩu giúp tôi',
+      'Cập nhật số điện thoại và ngày sinh trong hồ sơ của tôi',
+      'Thay email tài khoản sang địa chỉ mới',
+    ]) {
+      const res = handleUserPrompt(prompt, state);
+      assert.equal(res.nextState.step, 'greeting');
+      const agentReply = res.newMessages.find((m) => m.sender === 'agent');
+      assert.ok(agentReply);
+      assert.equal(agentReply.embeddedCardType, 'none');
+      assert.match(agentReply.text, /\/profile/i);
+      assert.match(agentReply.text, /không có quyền đọc hoặc chỉnh sửa/i);
+    }
+  });
 });

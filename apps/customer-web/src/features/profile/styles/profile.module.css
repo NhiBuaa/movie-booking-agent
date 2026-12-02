@@ -120,29 +120,44 @@
 
 .contactLine {
   font-size: 12px;
-  color: #8F8F8F;
+  color: #B0B0B0;
   margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .membershipLine {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  margin-top: 4px;
+  gap: 8px;
+  margin-top: 6px;
 }
 
-.vipBadge {
+.vipBadge,
+.statusPill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 8px;
-  background-color: #241c10;
-  border: 1px solid #d4af37;
-  color: #d4af37;
+  padding: 4px 10px;
+  background-color: #13261a;
+  border: 1px solid #2e7d5b;
+  color: #86efac;
   font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.04em;
   white-space: nowrap;
+}
+
+.statusPillWarn {
+  background-color: #291c08;
+  border-color: #d97706;
+  color: #fcd34d;
+}
+
+.statusPillNeutral {
+  background-color: #222222;
+  border-color: #404040;
+  color: #e5e5e5;
 }
 
 .memberCodePoints {
@@ -153,7 +168,7 @@
 
 .shortcutsGrid {
   display: grid;
-  grid-template-columns: repeat(2, 260px);
+  grid-template-columns: repeat(2, minmax(0, 260px));
   gap: 10px;
 }
 
@@ -161,11 +176,13 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 14px;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 10px 14px;
   background-color: #141414;
   border: 1px solid #303030;
   color: #ffffff;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   text-decoration: none;
   transition: background-color 150ms ease-out, border-color 150ms ease-out;
@@ -242,7 +259,8 @@
 
 .inputControl {
   width: 100%;
-  height: 40px;
+  min-width: 0;
+  min-height: 44px;
   background-color: #121212;
   border: 1px solid #303030;
   color: #ffffff;
@@ -252,6 +270,13 @@
   transition: border-color 150ms ease-out;
 }
 
+.inputControl:disabled {
+  background-color: #0e0e0e;
+  color: #B0B0B0;
+  border-color: #262626;
+  cursor: not-allowed;
+}
+
 .inputControl:focus {
   outline: none;
   border-color: #da291c;
@@ -259,17 +284,38 @@
 
 .phoneRow {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
+}
+
+.clearPhoneBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 12px;
+  background-color: #141414;
+  border: 1px solid #404040;
+  color: #e5e5e5;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.clearPhoneBtn:hover {
+  border-color: #da291c;
+  color: #ffffff;
 }
 
 .verifiedBadge {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 0 10px;
-  background-color: #132014;
-  border: 1px solid #2a6634;
-  color: #4ade80;
+  padding: 4px 10px;
+  background-color: #13261a;
+  border: 1px solid #2e7d5b;
+  color: #86efac;
   font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
@@ -277,8 +323,9 @@
 
 .radioGroupRow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 20px;
+  gap: 12px;
   margin-top: 4px;
 }
 
@@ -286,6 +333,8 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-height: 44px;
+  padding: 0 6px;
   font-size: 12px;
   color: #ffffff;
   cursor: pointer;
@@ -295,6 +344,8 @@
 .radioInput {
   accent-color: #da291c;
   cursor: pointer;
+  width: 18px;
+  height: 18px;
 }
 
 .securitySubSection {
@@ -316,20 +367,23 @@
 
 .securityStatusText {
   font-size: 12px;
-  color: #8F8F8F;
+  color: #B0B0B0;
   margin: 0;
 }
 
 .changePasswordBtn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
   width: fit-content;
-  padding: 8px 14px;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 10px 16px;
   background-color: #141414;
-  border: 1px solid #383838;
+  border: 1px solid #404040;
   color: #ffffff;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   transition: background-color 150ms ease-out, border-color 150ms ease-out;
@@ -337,39 +391,24 @@
 
 .changePasswordBtn:hover {
   background-color: #222222;
-  border-color: #555555;
-}
-
-.checkboxRow {
-  display: inline-flex;
-  align-items: flex-start;
-  gap: 8px;
-  font-size: 12px;
-  color: #ffffff;
-  cursor: pointer;
-  user-select: none;
-}
-
-.checkboxInput {
-  accent-color: #da291c;
-  margin-top: 2px;
-  cursor: pointer;
+  border-color: #666666;
 }
 
 .logoutBtn {
   width: 100%;
-  height: 38px;
+  min-height: 44px;
+  padding: 10px 14px;
   background-color: #141414;
-  border: 1px solid #383838;
-  color: #8F8F8F;
-  font-size: 11px;
+  border: 1px solid #404040;
+  color: #e5e5e5;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   transition: color 150ms ease-out, border-color 150ms ease-out, background-color 150ms ease-out;
 }
 
 .logoutBtn:hover {
-  color: #da291c;
+  color: #fca5a5;
   border-color: #da291c;
   background-color: #1a1212;
 }
@@ -444,7 +483,7 @@
   width: 100%;
   max-width: 100%;
   min-width: 0;
-  height: 40px;
+  min-height: 44px;
   background-color: #121212;
   border: 1px solid #303030;
   color: #ffffff;
@@ -470,11 +509,12 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  min-height: 44px;
   padding: 8px 10px;
   background-color: #141414;
   border: 1px solid #282828;
   font-size: 12px;
-  color: #B0B0B0;
+  color: #d2d2d2;
   cursor: pointer;
   user-select: none;
   transition: border-color 150ms ease-out, background-color 150ms ease-out;
@@ -503,11 +543,12 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  min-height: 44px;
   padding: 8px 10px;
   background-color: #141414;
   border: 1px solid #282828;
   font-size: 12px;
-  color: #B0B0B0;
+  color: #d2d2d2;
   cursor: pointer;
   user-select: none;
   transition: border-color 150ms ease-out, background-color 150ms ease-out;
@@ -532,72 +573,71 @@
   padding: 10px 14px;
   background-color: #141414;
   border: 1px solid #282828;
-  font-size: 11px;
-  color: #8F8F8F;
+  font-size: 12px;
+  color: #B0B0B0;
   margin-top: 4px;
 }
 
 .prefActionsRow {
   display: flex;
-  align-items: center;
+  align-items: stretch;
   gap: 12px;
   margin-top: 8px;
 }
 
 .restoreDefaultBtn {
   flex: 1;
-  height: 44px;
+  min-height: 44px;
+  padding: 10px 12px;
   background-color: #141414;
-  border: 1px solid #383838;
-  color: #8F8F8F;
-  font-size: 11px;
+  border: 1px solid #404040;
+  color: #e5e5e5;
+  font-size: 12px;
   font-weight: 700;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
   cursor: pointer;
   transition: color 150ms ease-out, border-color 150ms ease-out;
 }
 
 .restoreDefaultBtn:hover {
   color: #ffffff;
-  border-color: #666666;
+  border-color: #777777;
 }
 
 .saveCinePrefBtn {
   flex: 1.5;
-  height: 44px;
-  background-color: #da291c;
-  border: none;
-  color: #ffffff;
+  min-height: 44px;
+  padding: 10px 14px;
+  background-color: #ffffff;
+  border: 1px solid #ffffff;
+  color: #000000;
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.05em;
   cursor: pointer;
-  transition: background-color 150ms ease-out, transform 150ms ease-out;
+  transition: background-color 150ms ease-out, color 150ms ease-out;
 }
 
 .saveCinePrefBtn:hover {
-  background-color: #b81f14;
-}
-
-.saveCinePrefBtn:active {
-  transform: scale(0.98);
+  background-color: #e5e5e5;
 }
 
 .talkToBuaaBtn {
   flex: 1.3;
-  height: 44px;
+  min-height: 44px;
+  padding: 10px 12px;
   background-color: #181818;
   border: 1px solid #da291c;
   color: #ffffff;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
   text-decoration: none;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  transition: background-color 150ms ease-out, transform 150ms ease-out;
+  transition: background-color 150ms ease-out;
 }
 
 .talkToBuaaBtn:hover {
@@ -611,15 +651,15 @@
 /* ================= Toast Notification ================= */
 .toast {
   position: fixed;
-  bottom: 32px;
-  right: 32px;
+  bottom: 24px;
+  right: 24px;
+  max-width: calc(100vw - 32px);
   background-color: #1a1a1a;
   border: 1px solid #da291c;
   color: #ffffff;
   padding: 12px 20px;
   font-size: 13px;
   font-weight: 600;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.8);
   display: flex;
   align-items: center;
   gap: 10px;
@@ -646,6 +686,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 16px;
   z-index: 300;
   animation: fadeIn 150ms ease-out;
 }
@@ -656,14 +697,15 @@
 }
 
 .modalCard {
-  width: 440px;
+  width: min(460px, calc(100vw - 24px));
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
   background-color: #181818;
   border: 1px solid #383838;
   padding: 24px;
   display: flex;
   flex-direction: column;
   gap: 16px;
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.9);
 }
 
 .modalHeader {
@@ -684,22 +726,26 @@
 
 .modalCloseBtn {
   background: none;
-  border: none;
-  color: #8F8F8F;
+  border: 1px solid transparent;
+  color: #B0B0B0;
   cursor: pointer;
-  padding: 4px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 6px;
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: color 150ms ease-out;
+  transition: color 150ms ease-out, border-color 150ms ease-out;
 }
 
 .modalCloseBtn:hover {
   color: #ffffff;
+  border-color: #404040;
 }
 
 .modalActions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 10px;
@@ -707,19 +753,21 @@
 }
 
 .modalCancelBtn {
-  padding: 8px 16px;
+  min-height: 44px;
+  padding: 10px 16px;
   background-color: transparent;
-  border: 1px solid #383838;
-  color: #8F8F8F;
+  border: 1px solid #404040;
+  color: #d2d2d2;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
 }
 
 .modalSubmitBtn {
-  padding: 8px 18px;
+  min-height: 44px;
+  padding: 10px 18px;
   background-color: #da291c;
-  border: none;
+  border: 1px solid #da291c;
   color: #ffffff;
   font-size: 12px;
   font-weight: 700;
@@ -765,6 +813,7 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
+  min-height: 44px;
   padding: 12px 22px;
   background-color: var(--color-rosso-corsa, #da291c);
   border: 1px solid var(--color-rosso-corsa, #da291c);
@@ -786,6 +835,7 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
+  min-height: 44px;
   padding: 12px 20px;
   background-color: var(--color-carbone-nero, #000000);
   border: 1px solid var(--color-grafite, #303030);
@@ -835,9 +885,101 @@
 
 .primaryCtaLink:focus-visible,
 .secondaryActionBtn:focus-visible,
-.logoutBtn:focus-visible {
-  outline: 2px solid #ffffff;
+.logoutBtn:focus-visible,
+.shortcutBtn:focus-visible,
+.changePasswordBtn:focus-visible,
+.clearPhoneBtn:focus-visible,
+.savePersonalBtn:focus-visible,
+.restoreDefaultBtn:focus-visible,
+.saveCinePrefBtn:focus-visible,
+.talkToBuaaBtn:focus-visible,
+.modalCloseBtn:focus-visible,
+.modalCancelBtn:focus-visible,
+.modalSubmitBtn:focus-visible,
+.inputControl:focus-visible,
+.cinemaSelect:focus-visible,
+.radioInput:focus-visible {
+  outline: 2px solid #da291c;
   outline-offset: 2px;
+}
+
+.fieldErrorText {
+  font-size: 12px;
+  color: #fca5a5;
+  margin: 0;
+}
+
+.conflictPanel {
+  padding: 12px 14px;
+  background-color: #241212;
+  border: 1px solid #da291c;
+  color: #ffffff;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bannerSlot {
+  width: 100%;
+}
+
+.emailRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  background-color: #000000;
+  border: 1px solid #303030;
+  color: #ffffff;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.emailActionBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 8px 14px;
+  background-color: #141414;
+  border: 1px solid #404040;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.emailActionBtn:hover {
+  border-color: #da291c;
+}
+
+.emailActionBtn:focus-visible {
+  outline: 2px solid #da291c;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shortcutBtn,
+  .inputControl,
+  .changePasswordBtn,
+  .logoutBtn,
+  .savePersonalBtn,
+  .cinemaSelect,
+  .prefCheckboxCard,
+  .prefRadioCard,
+  .restoreDefaultBtn,
+  .saveCinePrefBtn,
+  .talkToBuaaBtn,
+  .toast,
+  .modalBackdrop,
+  .modalCloseBtn {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 
 @media (max-width: 1024px) {
@@ -893,5 +1035,120 @@
   .checkboxGrid4 {
     grid-template-columns: 1fr;
   }
+  .otpDualGrid {
+    grid-template-columns: 1fr;
+  }
 }
+
+.personalFormStack {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.statusBannerSuccess {
+  background-color: rgba(22, 163, 74, 0.14);
+  border-color: #16a34a;
+  border-left-color: #22c55e;
+  color: #f0fdf4;
+}
+
+.emailPanelCard {
+  margin-top: 10px;
+  padding: 14px;
+  background-color: #0b0b0b;
+  border: 1px solid #303030;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.emailPanelHeader {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.emailComposerForm {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  background-color: #111111;
+  border: 1px solid #2a2a2a;
+}
+
+.helperNoteText {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #d4d4d8;
+  overflow-wrap: anywhere;
+}
+
+.emailPendingCard {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 4px;
+  min-width: 0;
+}
+
+.emailPendingMeta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: center;
+  color: #ffffff;
+  font-size: 13px;
+}
+
+.otpDualGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+
+.otpSideCard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  background-color: #121212;
+  border: 1px solid #2e2e2e;
+  min-width: 0;
+}
+
+.otpSideHeader {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+  align-items: center;
+}
+
+.q163Callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  background-color: #141414;
+  border: 1px solid #303030;
+  color: #e4e4e7;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.emailPendingActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
 

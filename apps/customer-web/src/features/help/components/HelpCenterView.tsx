@@ -67,6 +67,13 @@ const FAQ_DATA: FaqItem[] = [
     answer:
       'Buaa AI hỗ trợ gợi ý phim theo tâm trạng, tìm rạp gần bạn nhất, kiểm tra suất chiếu IMAX/ScreenX còn ghế đẹp, áp mã giảm giá tối ưu nhất và hoàn tất toàn bộ quy trình đặt vé trực tiếp trong khung trò chuyện bằng ngôn ngữ tự nhiên.',
   },
+  {
+    id: 'faq-q163',
+    category: 'Tài khoản & Bảo mật',
+    question: 'Tôi mất quyền truy cập hộp thư email cũ khi muốn đổi email thì xử lý thế nào? (Q163)',
+    answer:
+      'Để bảo vệ chủ tài khoản, mọi yêu cầu đổi email đều bắt buộc xác nhận mã OTP tại cả hộp thư cũ và hộp thư mới; hệ thống tuyệt đối không bỏ qua xác minh OTP hộp thư cũ. Nếu yêu cầu đổi email đang chờ trên phiên hiện tại nhưng bạn không còn truy cập được hộp thư cũ, hãy bấm Hủy yêu cầu đổi email tại trang /profile để giữ nguyên email đăng nhập hiện hành, sau đó khôi phục hộp thư qua nhà cung cấp email của bạn. Nhân viên hỗ trợ không đổi tay email bằng mã QR, mã đơn hàng hay bằng chứng thanh toán.',
+  },
 ];
 
 export const HelpCenterView: React.FC = () => {

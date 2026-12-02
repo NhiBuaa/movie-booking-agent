@@ -1,12 +1,14 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { ChangePasswordModal } from './ChangePasswordModal.tsx';
+import { EmailChangePanel } from './EmailChangePanel.tsx';
 import {
   AlertTriangle,
   ArrowRight,
   Bell,
-  Bot,
   CheckCircle2,
   ChevronRight,
   Crown,
@@ -18,546 +20,956 @@ import {
   ShieldAlert,
   User,
 } from 'lucide-react';
-import { AccountStatus, SessionMode } from '@platform/contracts';
+import {
+  AccountStatus,
+  ProfileErrorCode,
+  SessionMode,
+  normalizePhoneNumber,
+  prepareProfileUpdateInput,
+  type CustomerProfileView,
+  type ProfileGender,
+} from '@platform/contracts';
 import { useSessionSnapshot } from '../../auth/model/session-context.ts';
 import {
+  ProfileClientError,
+  formatIsoDateToVnDmy,
+  formatIsoTimestampToVn,
+  parseUiDateInputToIso,
+  profileClient,
+} from '../../../lib/profile-client.ts';
+import {
   CINEMA_OPTIONS,
-  DEFAULT_CINE_PREFERENCES,
   FORMAT_OPTIONS,
   GENRE_OPTIONS,
   SEAT_POSITION_OPTIONS,
   SHOWTIME_SLOT_OPTIONS,
+  loadCinePreferences,
+  resetCinePreferences,
+  saveCinePreferences,
   type CinePreferencesState,
+  type ShowtimeSlot,
 } from '../model/profile-types.ts';
 import styles from '../styles/profile.module.css';
 
-function formatIsoTimestamp(iso: string): string {
-  const parsed = Date.parse(iso);
-  if (Number.isNaN(parsed)) return iso;
-  return new Date(parsed).toLocaleString('vi-VN', {
-    dateStyle: 'short',
-    timeStyle: 'short',
-  });
+function normalizeStoredPhoneForCompare(raw: string | null): string | null {
+  if (!raw || raw.trim() === '') return null;
+  try {
+    return normalizePhoneNumber(raw);
+  } catch {
+    return raw.trim();
+  }
+}
+
+export function isPhoneInputChanged(phoneInput: string, storedPhone: string | null): boolean {
+  const trimmed = phoneInput.trim();
+  const storedNorm = normalizeStoredPhoneForCompare(storedPhone);
+  if (trimmed === '') {
+    return storedNorm !== null;
+  }
+  try {
+    return normalizePhoneNumber(trimmed) !== storedNorm;
+  } catch {
+    // Only prompt re-auth when the user actually edited away from the stored phone value
+    return storedNorm === null || trimmed !== storedPhone;
+  }
 }
 
 export const ProfileView: React.FC = () => {
-  const { status, snapshot, error, pendingLogout, lastErrorMessage, refresh, logoutCurrent, retryLogout } =
+  const router = useRouter();
+  const { status, snapshot, error, pendingLogout, lastErrorMessage, refresh, changePassword, logoutCurrent, retryLogout } =
     useSessionSnapshot();
 
-  const [cinePrefs, setCinePrefs] = useState<CinePreferencesState>(DEFAULT_CINE_PREFERENCES);
+  const [profileStatus, setProfileStatus] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle');
+  const [profile, setProfile] = useState<CustomerProfileView | null>(null);
+  const [profileError, setProfileError] = useState<{ code: string; message: string } | null>(null);
+
+  // Form states synchronized from authoritative server profile
+  const [nameInput, setNameInput] = useState('');
+  const [phoneInput, setPhoneInput] = useState('');
+  const [dobInput, setDobInput] = useState('');
+  const [genderInput, setGenderInput] = useState<ProfileGender | null>(null);
+  const [currentPasswordInput, setCurrentPasswordInput] = useState('');
+  const [formError, setFormError] = useState<{ message: string; field?: string } | null>(null);
+  const [conflictProfile, setConflictProfile] = useState<CustomerProfileView | null>(null);
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+
+  // Reserved hook state for Phase 4 ChangePassword modal & Phase 5 EmailChange panel
+  const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
+  const changePasswordBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  const [cinePrefs, setCinePrefs] = useState<CinePreferencesState>(() => loadCinePreferences());
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
 
-  // Isolate local preference state whenever the authenticated user changes or signs out
-  const currentUserId = snapshot?.user.id ?? null;
+  const syncFormFromProfile = useCallback((nextProfile: CustomerProfileView) => {
+    setProfile(nextProfile);
+    setNameInput(nextProfile.name);
+    setPhoneInput(nextProfile.phoneNumber ?? '');
+    setDobInput(formatIsoDateToVnDmy(nextProfile.dateOfBirth));
+    setGenderInput(nextProfile.gender);
+    setCurrentPasswordInput('');
+    setFormError(null);
+    setConflictProfile(null);
+  }, []);
+
+  const fetchAuthoritativeProfile = useCallback(async () => {
+    setProfileStatus('loading');
+    setProfileError(null);
+    try {
+      const res = await profileClient.getProfile();
+      syncFormFromProfile(res);
+      setProfileStatus('loaded');
+    } catch (err) {
+      setProfile(null);
+      setProfileStatus('error');
+      if (err instanceof ProfileClientError) {
+        setProfileError({ code: err.code, message: err.message });
+      } else {
+        setProfileError({
+          code: ProfileErrorCode.SERVICE_UNAVAILABLE,
+          message: 'Không thể tải dữ liệu hồ sơ từ máy chủ Identity.',
+        });
+      }
+    }
+  }, [syncFormFromProfile]);
+
   useEffect(() => {
-    setCinePrefs(DEFAULT_CINE_PREFERENCES);
-    setToastMessage(null);
-  }, [currentUserId]);
+    if (pendingLogout || status !== 'authenticated' || !snapshot) {
+      setProfile(null);
+      setProfileStatus(status === 'loading' ? 'loading' : 'idle');
+      setProfileError(null);
+      setFormError(null);
+      setConflictProfile(null);
+      setIsChangePasswordOpen(false);
+      return;
+    }
+
+    let cancelled = false;
+    setProfileStatus('loading');
+    setProfileError(null);
+
+    profileClient
+      .getProfile()
+      .then((res) => {
+        if (cancelled) return;
+        syncFormFromProfile(res);
+        setProfileStatus('loaded');
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setProfile(null);
+        setProfileStatus('error');
+        if (err instanceof ProfileClientError) {
+          setProfileError({ code: err.code, message: err.message });
+        } else {
+          setProfileError({
+            code: ProfileErrorCode.SERVICE_UNAVAILABLE,
+            message: 'Không thể tải dữ liệu hồ sơ từ máy chủ Identity.',
+          });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingLogout, status, snapshot, syncFormFromProfile]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => {
-      setToastMessage(null);
-    }, 3000);
+      setToastMessage((curr) => (curr === msg ? null : curr));
+    }, 3500);
   };
 
-  const toggleGenre = (genreId: string) => {
+  const handleEmailCommitted = useCallback(
+    async (newEmail: string) => {
+      setProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              email: newEmail,
+              emailVerified: true,
+              pendingEmailChange: null,
+            }
+          : prev
+      );
+      showToast(`Đã cập nhật email đăng nhập sang ${newEmail}. Phiên hiện tại được giữ nguyên.`);
+      await refresh().catch(() => undefined);
+    },
+    [refresh]
+  );
+
+  const phoneChanged = useMemo(() => {
+    if (!profile) return false;
+    return isPhoneInputChanged(phoneInput, profile.phoneNumber);
+  }, [phoneInput, profile]);
+
+  const isReadOnlyAccount = profile?.accountStatus === AccountStatus.PENDING_CLOSURE;
+
+  const handleSavePersonal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile || isReadOnlyAccount || isSavingProfile) return;
+
+    setFormError(null);
+    setConflictProfile(null);
+
+    const dobCheck = parseUiDateInputToIso(dobInput);
+    if (!dobCheck.ok) {
+      setFormError({ message: dobCheck.message, field: 'dateOfBirth' });
+      return;
+    }
+
+    const prepared = prepareProfileUpdateInput({
+      name: nameInput,
+      phoneNumber: phoneInput.trim() === '' ? null : phoneInput.trim(),
+      dateOfBirth: dobCheck.isoDate,
+      gender: genderInput,
+      expectedVersion: profile.version,
+      currentPassword: phoneChanged ? currentPasswordInput : undefined,
+    });
+
+    if (!prepared.ok) {
+      const msgMap: Record<string, string> = {
+        PROFILE_NAME_INVALID: 'Họ tên không được để trống và phải nằm trong giới hạn cho phép.',
+        PROFILE_PHONE_INVALID: 'Số điện thoại không đúng định dạng Việt Nam (VD: 0908123456 hoặc +84908123456).',
+        PROFILE_DOB_INVALID: 'Ngày sinh không hợp lệ theo lịch dương.',
+        PROFILE_DOB_IN_FUTURE: 'Ngày sinh không được lớn hơn ngày hiện tại theo múi giờ Việt Nam.',
+      };
+      setFormError({
+        message: msgMap[prepared.code] ?? 'Dữ liệu hồ sơ chưa hợp lệ.',
+        field: prepared.field,
+      });
+      return;
+    }
+
+    if (phoneChanged && !currentPasswordInput) {
+      setFormError({
+        message: 'Vui lòng nhập mật khẩu hiện tại để xác nhận thêm, thay đổi hoặc gỡ số điện thoại.',
+        field: 'currentPassword',
+      });
+      return;
+    }
+
+    setIsSavingProfile(true);
+    try {
+      const updated = await profileClient.updateProfile(prepared.data);
+      syncFormFromProfile(updated.profile);
+      await refresh();
+      showToast('Đã lưu thông tin hồ sơ lên dịch vụ Identity.');
+    } catch (err) {
+      if (err instanceof ProfileClientError) {
+        if (err.code === ProfileErrorCode.PROFILE_CONFLICT && err.latestProfile) {
+          setConflictProfile(err.latestProfile);
+          setFormError({ message: err.message });
+        } else if (err.code === ProfileErrorCode.UNAUTHENTICATED) {
+          setProfile(null);
+          setProfileStatus('error');
+          setProfileError({ code: err.code, message: err.message });
+        } else {
+          setFormError({ message: err.message, field: err.field });
+        }
+      } else {
+        setFormError({ message: 'Không thể lưu thay đổi hồ sơ lúc này. Vui lòng thử lại sau.' });
+      }
+    } finally {
+      setIsSavingProfile(false);
+    }
+  };
+
+  const handleToggleGenre = (genre: string) => {
     setCinePrefs((prev) => {
-      const exists = prev.preferredGenres.includes(genreId);
-      const updated = exists
-        ? prev.preferredGenres.filter((id) => id !== genreId)
-        : [...prev.preferredGenres, genreId];
-      return { ...prev, preferredGenres: updated };
+      const exists = prev.favoriteGenres.includes(genre);
+      const next = exists ? prev.favoriteGenres.filter((g) => g !== genre) : [...prev.favoriteGenres, genre];
+      return { ...prev, favoriteGenres: next };
     });
   };
 
-  const toggleShowtimeSlot = (slotId: string) => {
+  const handleToggleSlot = (slotId: ShowtimeSlot) => {
     setCinePrefs((prev) => {
-      const exists = prev.preferredShowtimeSlots.includes(slotId);
-      const updated = exists
-        ? prev.preferredShowtimeSlots.filter((id) => id !== slotId)
-        : [...prev.preferredShowtimeSlots, slotId];
-      return { ...prev, preferredShowtimeSlots: updated };
+      const exists = prev.preferredSlots.includes(slotId);
+      const next = exists ? prev.preferredSlots.filter((s) => s !== slotId) : [...prev.preferredSlots, slotId];
+      return { ...prev, preferredSlots: next };
     });
   };
 
-  const toggleFormat = (formatId: string) => {
+  const handleToggleFormat = (fmt: string) => {
     setCinePrefs((prev) => {
-      const exists = prev.preferredFormats.includes(formatId);
-      const updated = exists
-        ? prev.preferredFormats.filter((id) => id !== formatId)
-        : [...prev.preferredFormats, formatId];
-      return { ...prev, preferredFormats: updated };
+      const exists = prev.preferredFormats.includes(fmt);
+      const next = exists ? prev.preferredFormats.filter((f) => f !== fmt) : [...prev.preferredFormats, fmt];
+      return { ...prev, preferredFormats: next };
     });
   };
 
-  const handleSaveCinePreferences = () => {
-    showToast('Đã lưu thiết lập gợi ý cục bộ cho phiên trình duyệt này.');
+  const handleSavePrefs = () => {
+    const saved = saveCinePreferences(cinePrefs);
+    setCinePrefs(saved);
+    showToast('Đã lưu tùy chọn CinePreferences cục bộ trên trình duyệt.');
   };
 
-  const handleRestoreDefault = () => {
-    setCinePrefs(DEFAULT_CINE_PREFERENCES);
-    showToast('Đã khôi phục thiết lập gợi ý về mặc định!');
+  const handleRestoreDefaults = () => {
+    const defaults = resetCinePreferences();
+    setCinePrefs(defaults);
+    showToast('Đã khôi phục tùy chọn hiển thị rạp mặc định.');
   };
 
-  const handleLogoutClick = async () => {
+  const handleLogoutCurrent = async () => {
     if (isLoggingOut) return;
     setIsLoggingOut(true);
     try {
       await logoutCurrent();
     } catch {
-      // Pending logout state and error banner are driven cleanly from session state
+      // Session store already captures LOGOUT_UNCONFIRMED in pendingLogout / error state
     } finally {
       setIsLoggingOut(false);
     }
   };
 
-  const handleRetryLogoutClick = async () => {
+  const handleRetryLogout = async () => {
     if (isLoggingOut) return;
     setIsLoggingOut(true);
     try {
       await retryLogout();
     } catch {
-      // Keep pending logout banner locked on continued failure
+      // Session store already captures retry failure in error state
     } finally {
       setIsLoggingOut(false);
     }
   };
 
-  return (
-    <div className={styles.pageWrapper} data-testid="s27-profile-view">
-      <div className={styles.container}>
-        <section className={styles.titleSection} aria-label="Page Header">
-          <div className={styles.titleRow}>
-            <h1 className={styles.pageTitle}>HỒ SƠ CÁ NHÂN &amp; TÀI KHOẢN</h1>
-            <nav className={styles.breadcrumb} aria-label="Breadcrumb">
-              <Link href="/" className={styles.breadcrumbLink}>
-                Trang chủ
-              </Link>
-              <span>›</span>
-              <span className={styles.breadcrumbActive}>Tài khoản</span>
-            </nav>
-          </div>
-          <p className={styles.pageSubtitle}>
-            Thông tin định danh, trạng thái phiên đăng nhập và thiết lập gợi ý suất chiếu trên trình duyệt.
-          </p>
-        </section>
-
-        {status === 'loading' && (
-          <div className={styles.authGateCard} role="status" aria-live="polite">
-            <h2 className={styles.authGateTitle}>Đang xác minh phiên đăng nhập...</h2>
-            <p className={styles.authGateDesc}>
-              Hệ thống đang đối chiếu cookie phiên với dịch vụ xác thực. Không có dữ liệu cá nhân nào
-              được hiển thị trước khi xác minh thành công.
-            </p>
-          </div>
-        )}
-
-        {(status === 'pending_logout' || pendingLogout) && (
-          <section className={`${styles.statusBanner} ${styles.statusBannerError}`} role="alert">
-            <strong>Đăng xuất chưa được máy chủ xác nhận (LOGOUT_UNCONFIRMED)</strong>
-            <span>
-              {lastErrorMessage ??
-                'Không thể thu hồi phiên trên máy chủ lúc này. Giao diện riêng tư đã được khóa ngay lập tức để bảo vệ tài khoản của bạn.'}
-            </span>
-            <div className={styles.authGateActions}>
-              <button
-                type="button"
-                className={styles.primaryCtaLink}
-                onClick={handleRetryLogoutClick}
-                disabled={isLoggingOut}
-                data-testid="retry-logout-btn"
-              >
-                <LogOut size={14} aria-hidden="true" />
-                <span>{isLoggingOut ? 'ĐANG THỬ ĐĂNG XUẤT LẠI...' : 'THỬ ĐĂNG XUẤT LẠI'}</span>
-              </button>
-              <Link href="/" className={styles.secondaryActionBtn}>
-                QUAY LẠI KHÁM PHÁ
-              </Link>
+  if (pendingLogout) {
+    return (
+      <div className={styles.pageWrapper} data-testid="profile-pending-logout">
+        <div className={styles.container}>
+          <div className={`${styles.statusBanner} ${styles.statusBannerError}`} role="alert">
+            <ShieldAlert size={18} aria-hidden="true" />
+            <div>
+              <strong>Chưa hoàn tất đăng xuất trên máy chủ</strong>
+              <p className={styles.contactLine}>
+                {lastErrorMessage ??
+                  'Máy chủ Identity chưa xác nhận kết thúc phiên. Dữ liệu hồ sơ cá nhân được ẩn để bảo vệ tài khoản.'}
+              </p>
             </div>
-          </section>
-        )}
-
-        {status === 'error' && !pendingLogout && (
-          <section className={`${styles.statusBanner} ${styles.statusBannerError}`} role="alert">
-            <strong>Dịch vụ xác thực tạm thời gián đoạn</strong>
-            <span>
-              {error?.message ??
-                'Không thể xác minh phiên đăng nhập với máy chủ. Hệ thống không hiển thị dữ liệu hồ sơ cũ để tránh nhầm lẫn trạng thái.'}
-            </span>
+          </div>
+          <div className={styles.authGateCard}>
+            <h1 className={styles.authGateTitle}>Cần hoàn tất đăng xuất</h1>
+            <p className={styles.authGateDesc}>
+              Vui lòng thử kết thúc phiên hiện tại trước khi tiếp tục sử dụng tài khoản trên thiết bị này.
+            </p>
             <div className={styles.authGateActions}>
               <button
                 type="button"
                 className={styles.primaryCtaLink}
-                onClick={() => void refresh()}
+                data-testid="retry-logout-btn"
+                onClick={handleRetryLogout}
+                disabled={isLoggingOut}
               >
                 <RefreshCw size={14} aria-hidden="true" />
-                <span>THỬ KIỂM TRA LẠI</span>
+                {isLoggingOut ? 'Đang thử lại...' : 'Thử đăng xuất lại'}
               </button>
               <Link href="/" className={styles.secondaryActionBtn}>
-                QUAY LẠI KHÁM PHÁ
+                Về trang chủ
               </Link>
             </div>
-          </section>
-        )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
-        {status === 'unauthenticated' && !pendingLogout && (
+  if (status === 'loading' || (status === 'authenticated' && profileStatus === 'loading')) {
+    return (
+      <div className={styles.pageWrapper} data-testid="profile-loading">
+        <div className={styles.container}>
+          <div className={styles.authGateCard} role="status" aria-live="polite">
+            <h1 className={styles.authGateTitle}>Đang tải hồ sơ cá nhân...</h1>
+            <p className={styles.authGateDesc}>Đang xác minh phiên làm việc và đối chiếu dữ liệu từ máy chủ Identity.</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (status === 'error' || (status === 'authenticated' && profileStatus === 'error')) {
+    const isUnauthProfileErr = profileError?.code === ProfileErrorCode.UNAUTHENTICATED;
+    return (
+      <div className={styles.pageWrapper} data-testid="profile-error">
+        <div className={styles.container}>
+          <div className={`${styles.statusBanner} ${styles.statusBannerError}`} role="alert">
+            <AlertTriangle size={18} aria-hidden="true" />
+            <div>
+              <strong>Không thể xác minh hồ sơ hoặc dịch vụ Identity tạm thời gián đoạn</strong>
+              <p className={styles.contactLine}>
+                {profileError?.message ??
+                  error?.message ??
+                  'Dịch vụ Identity tạm thời gián đoạn. Thông tin riêng tư được ẩn để đảm bảo an toàn.'}
+              </p>
+            </div>
+          </div>
+          <div className={styles.authGateActions}>
+            {isUnauthProfileErr ? (
+              <Link href="/auth/login?next=%2Fprofile" className={styles.primaryCtaLink}>
+                Đăng nhập lại
+              </Link>
+            ) : (
+              <button
+                type="button"
+                className={styles.primaryCtaLink}
+                onClick={() => {
+                  void refresh();
+                  if (status === 'authenticated') {
+                    void fetchAuthoritativeProfile();
+                  }
+                }}
+              >
+                <RefreshCw size={14} aria-hidden="true" />
+                Thử tải lại
+              </button>
+            )}
+            <Link href="/" className={styles.secondaryActionBtn}>
+              Về trang chủ
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (status !== 'authenticated' || !snapshot || !profile) {
+    return (
+      <div className={styles.pageWrapper} data-testid="profile-unauthenticated">
+        <div className={styles.container}>
+          <div className={styles.breadcrumb}>
+            <Link href="/">Trang chủ</Link>
+            <span className={styles.breadcrumbSep}>/</span>
+            <span className={styles.breadcrumbActive}>Hồ sơ & Tùy chọn rạp</span>
+          </div>
+
           <section className={styles.authGateCard} aria-label="Yêu cầu đăng nhập">
-            <h2 className={styles.authGateTitle}>Bạn chưa đăng nhập</h2>
+            <h1 className={styles.authGateTitle}>Bạn chưa đăng nhập</h1>
             <p className={styles.authGateDesc}>
-              Vui lòng đăng nhập bằng tài khoản email để xem thông tin hồ sơ, trạng thái xác minh và
-              lịch sử vé thực tế của bạn. Bạn vẫn có thể xem phim và lịch chiếu công khai mà không cần
-              đăng nhập.
+              Thông tin tài khoản chỉ hiển thị sau khi được dịch vụ Identity xác thực và cấp phiên hợp lệ. Vui lòng đăng
+              nhập để xem và cập nhật hồ sơ của bạn.
             </p>
             <div className={styles.authGateActions}>
               <Link href="/auth/login?next=%2Fprofile" className={styles.primaryCtaLink}>
-                ĐĂNG NHẬP TÀI KHOẢN
+                Đăng nhập
+                <ArrowRight size={14} aria-hidden="true" />
               </Link>
-              <Link href="/" className={styles.secondaryActionBtn}>
-                KHÁM PHÁ PHIM &amp; LỊCH CHIẾU
+              <Link href="/search" className={styles.secondaryActionBtn}>
+                Khám phá lịch chiếu
               </Link>
             </div>
           </section>
+        </div>
+      </div>
+    );
+  }
+
+  const emailVerificationLabel = profile.emailVerified ? 'Email đã xác minh' : 'Email chưa xác minh';
+  const sessionModeLabel =
+    snapshot.session.mode === SessionMode.REMEMBERED ? 'Ghi nhớ (REMEMBERED)' : 'Tiêu chuẩn (STANDARD)';
+
+  return (
+    <div className={styles.pageWrapper} data-testid="profile-view">
+      <div className={styles.container}>
+        {/* Reserved clean slot for A-02 email verification banner upon branch merge */}
+        <div id="a02-verification-banner-slot" data-testid="a02-verification-banner-slot" className={styles.bannerSlot} />
+
+        {/* Breadcrumb */}
+        <div className={styles.breadcrumb}>
+          <Link href="/">Trang chủ</Link>
+          <span className={styles.breadcrumbSep}>/</span>
+          <span className={styles.breadcrumbActive}>Hồ sơ & Tùy chọn rạp</span>
+        </div>
+
+        {/* Title Row */}
+        <div className={styles.titleRow}>
+          <h1 className={styles.pageTitle}>Hồ sơ & Tùy chọn rạp</h1>
+          <p className={styles.subtitle}>Quản lý thông tin tài khoản xác thực từ Identity & tùy chọn rạp cục bộ</p>
+        </div>
+
+        {/* Account Status Warnings */}
+        {isReadOnlyAccount && (
+          <div className={`${styles.statusBanner} ${styles.statusBannerWarn}`} role="status">
+            <AlertTriangle size={18} aria-hidden="true" />
+            <div>
+              <strong>Tài khoản đang chờ đóng (PENDING_CLOSURE)</strong>
+              <p className={styles.contactLine}>
+                Hồ sơ đang ở chế độ chỉ đọc; mọi thao tác chỉnh sửa thông tin, đổi email hoặc đổi mật khẩu đều bị khóa.
+              </p>
+            </div>
+          </div>
         )}
 
-        {status === 'authenticated' && !pendingLogout && snapshot && (
-          <>
-            {!snapshot.user.emailVerified && (
-              <div className={`${styles.statusBanner} ${styles.statusBannerWarning}`} role="status">
-                <strong>
-                  <AlertTriangle
-                    size={15}
-                    style={{ display: 'inline', marginRight: 6, verticalAlign: 'middle' }}
-                    aria-hidden="true"
-                  />
-                  Email chưa xác minh
-                </strong>
-                <span>
-                  Bạn vẫn có thể xem tài khoản và quản lý vé đã có, nhưng hệ thống yêu cầu xác minh
-                  email trước khi giữ ghế hoặc tạo đơn thanh toán mới. Chức năng gửi lại email xác minh
-                  hiện chưa hỗ trợ trong bản thử nghiệm A-03.
+        {lastErrorMessage && (
+          <div className={`${styles.statusBanner} ${styles.statusBannerError}`} role="alert">
+            <AlertTriangle size={18} aria-hidden="true" />
+            <span>{lastErrorMessage}</span>
+          </div>
+        )}
+
+        {/* Section 03: Overview Banner */}
+        <section className={styles.overviewCard} aria-label="Thông tin tổng quan tài khoản">
+          <div className={styles.overviewLeft}>
+            <div className={styles.avatarSquare} aria-hidden="true">
+              <User size={36} color="#B0B0B0" />
+            </div>
+            <div className={styles.identityMeta}>
+              <h2 className={styles.profileName}>{profile.name}</h2>
+              <p className={styles.contactLine}>
+                {profile.email}
+                {profile.phoneNumber ? ` · ${profile.phoneNumber}` : ' · Chưa gắn số điện thoại'}
+              </p>
+              <div className={styles.membershipLine}>
+                <span className={`${styles.statusPill} ${profile.emailVerified ? '' : styles.statusPillWarn}`}>
+                  {emailVerificationLabel}
                 </span>
-              </div>
-            )}
-
-            {snapshot.user.accountStatus === AccountStatus.PENDING_CLOSURE && (
-              <div className={`${styles.statusBanner} ${styles.statusBannerWarning}`} role="status">
-                <strong>
-                  <ShieldAlert
-                    size={15}
-                    style={{ display: 'inline', marginRight: 6, verticalAlign: 'middle' }}
-                    aria-hidden="true"
-                  />
-                  Tài khoản đang chờ đóng (PENDING_CLOSURE)
-                </strong>
-                <span>
-                  Bạn vẫn xem được hồ sơ và tra cứu vé/giữ chỗ đang có, nhưng không thể tạo giữ ghế
-                  hoặc giao dịch đặt vé mới.
+                <span
+                  className={`${styles.statusPill} ${isReadOnlyAccount ? styles.statusPillWarn : styles.statusPillNeutral}`}
+                >
+                  {profile.accountStatus}
                 </span>
+                <span className={`${styles.statusPill} ${styles.statusPillNeutral}`}>{sessionModeLabel}</span>
               </div>
-            )}
+            </div>
+          </div>
 
-            <section className={styles.overviewCard} aria-label="Tổng quan tài khoản">
-              <div className={styles.overviewLeft}>
-                <div className={styles.avatarSquare} aria-hidden="true">
-                  <User size={38} color="#ffffff" />
-                </div>
+          <nav className={styles.shortcutsGrid} aria-label="Lối tắt tài khoản">
+            <Link href="/membership" className={styles.shortcutBtn}>
+              <span className={styles.shortcutLabelGroup}>
+                <Crown size={15} color="#da291c" aria-hidden="true" />
+                <span>Hạng thành viên</span>
+              </span>
+              <ChevronRight size={14} color="#B0B0B0" aria-hidden="true" />
+            </Link>
 
-                <div className={styles.identityMeta}>
-                  <h2 className={styles.profileName}>{snapshot.user.name}</h2>
-                  <p className={styles.contactLine}>{snapshot.user.email}</p>
-                  <div className={styles.membershipLine}>
-                    <span className={styles.vipBadge}>
-                      <Crown size={12} color="#d4af37" aria-hidden="true" />
-                      <span>
-                        {snapshot.user.emailVerified ? 'Email đã xác minh' : 'Email chưa xác minh'}
-                      </span>
-                    </span>
-                    <p className={styles.memberCodePoints}>
-                      Trạng thái tài khoản: <strong>{snapshot.user.accountStatus}</strong> · Hạng &amp;
-                      điểm thưởng chưa đồng bộ máy chủ
-                    </p>
-                  </div>
-                </div>
+            <Link href="/vouchers" className={styles.shortcutBtn}>
+              <span className={styles.shortcutLabelGroup}>
+                <Gift size={15} color="#da291c" aria-hidden="true" />
+                <span>Kho voucher &amp; Ưu đãi</span>
+              </span>
+              <ChevronRight size={14} color="#B0B0B0" aria-hidden="true" />
+            </Link>
+
+            <Link href="/notifications" className={styles.shortcutBtn}>
+              <span className={styles.shortcutLabelGroup}>
+                <Bell size={15} color="#da291c" aria-hidden="true" />
+                <span>Trung tâm thông báo</span>
+              </span>
+              <ChevronRight size={14} color="#B0B0B0" aria-hidden="true" />
+            </Link>
+
+            <Link href="/help" className={styles.shortcutBtn}>
+              <span className={styles.shortcutLabelGroup}>
+                <HelpCircle size={15} color="#da291c" aria-hidden="true" />
+                <span>Hỗ trợ &amp; FAQ</span>
+              </span>
+              <ChevronRight size={14} color="#B0B0B0" aria-hidden="true" />
+            </Link>
+          </nav>
+        </section>
+
+        {/* Main 2-Column Content */}
+        <div className={styles.mainGrid}>
+          {/* Left Column (04): Thông tin cá nhân, Đổi Email & Bảo mật */}
+          <div className={styles.personalColumn}>
+            <div className={styles.sectionHeader}>
+              <h2 className={styles.sectionHeading}>Thông tin cá nhân</h2>
+              <p className={styles.sectionDesc}>Dữ liệu định danh đồng bộ trực tiếp với dịch vụ Identity</p>
+            </div>
+
+            <div className={styles.fieldGroup}>
+              <span className={styles.fieldLabel}>Email đăng nhập</span>
+              <div className={styles.emailRow} data-testid="profile-email-display">
+                <span>{profile.email}</span>
               </div>
-
-              <div className={styles.shortcutsGrid} role="navigation" aria-label="Lối tắt tài khoản">
-                <Link
-                  href="/membership"
-                  className={styles.shortcutBtn}
-                  data-testid="shortcut-membership"
-                >
-                  <div className={styles.shortcutLabelGroup}>
-                    <Crown size={14} color="#d4af37" aria-hidden="true" />
-                    <span>Hội viên CineMember</span>
-                  </div>
-                  <ChevronRight size={14} color="#8F8F8F" aria-hidden="true" />
-                </Link>
-
-                <Link href="/vouchers" className={styles.shortcutBtn} data-testid="shortcut-vouchers">
-                  <div className={styles.shortcutLabelGroup}>
-                    <Gift size={14} color="#ffffff" aria-hidden="true" />
-                    <span>Ví Voucher công khai</span>
-                  </div>
-                  <ChevronRight size={14} color="#8F8F8F" aria-hidden="true" />
-                </Link>
-
-                <Link
-                  href="/notifications"
-                  className={styles.shortcutBtn}
-                  data-testid="shortcut-notifications"
-                >
-                  <div className={styles.shortcutLabelGroup}>
-                    <Bell size={14} color="#ffffff" aria-hidden="true" />
-                    <span>Trung tâm thông báo</span>
-                  </div>
-                  <ChevronRight size={14} color="#8F8F8F" aria-hidden="true" />
-                </Link>
-
-                <Link href="/help" className={styles.shortcutBtn} data-testid="shortcut-help">
-                  <div className={styles.shortcutLabelGroup}>
-                    <HelpCircle size={14} color="#ffffff" aria-hidden="true" />
-                    <span>Trung tâm trợ giúp &amp; CSKH</span>
-                  </div>
-                  <ChevronRight size={14} color="#8F8F8F" aria-hidden="true" />
-                </Link>
+              <div data-testid="email-change-slot">
+                <EmailChangePanel
+                  profile={profile}
+                  isReadOnly={isReadOnlyAccount}
+                  onEmailCommitted={handleEmailCommitted}
+                />
               </div>
-            </section>
+            </div>
 
-            <div className={styles.mainGrid}>
-              <section
-                className={styles.personalColumn}
-                aria-label="Thông tin tài khoản & Phiên đăng nhập"
-                data-testid="personal-info-form"
-              >
-                <div className={styles.sectionHeader}>
-                  <h2 className={styles.sectionHeading}>ĐỊNH DANH &amp; PHIÊN ĐĂNG NHẬP</h2>
-                  <p className={styles.sectionDesc}>
-                    Dữ liệu xác thực thực tế do dịch vụ Identity cấp cho phiên hiện tại.
-                  </p>
-                </div>
-
-                <div className={styles.fieldGroup}>
-                  <span className={styles.fieldLabel}>TÊN HIỂN THỊ</span>
-                  <div className={styles.readOnlyValue}>{snapshot.user.name}</div>
-                </div>
-
-                <div className={styles.fieldGroup}>
-                  <span className={styles.fieldLabel}>ĐỊA CHỈ EMAIL</span>
-                  <div className={styles.readOnlyValue}>{snapshot.user.email}</div>
-                </div>
-
-                <div className={styles.fieldGroup}>
-                  <span className={styles.fieldLabel}>MÃ TÀI KHOẢN (USER ID)</span>
-                  <div className={styles.readOnlyValue}>{snapshot.user.id}</div>
-                </div>
-
-                <div className={styles.fieldGroup}>
-                  <span className={styles.fieldLabel}>CHẾ ĐỘ PHIÊN HIỆN TẠI</span>
-                  <div className={styles.readOnlyValue}>
-                    {snapshot.session.mode === SessionMode.REMEMBERED
-                      ? 'Ghi nhớ (REMEMBERED)'
-                      : 'Tiêu chuẩn (STANDARD)'}
+            <form
+              className={styles.personalFormStack}
+              onSubmit={handleSavePersonal}
+              data-testid="personal-info-form"
+              noValidate
+            >
+              {conflictProfile && (
+                <div className={styles.conflictPanel} role="alert" data-testid="profile-conflict-banner">
+                  <strong>Phát hiện thay đổi mới hơn từ phiên khác (phiên bản v{conflictProfile.version}).</strong>
+                  <span>Hệ thống không tự ghi đè để tránh mất dữ liệu. Vui lòng đối chiếu bản mới nhất trước khi lưu.</span>
+                  <div>
+                    <button
+                      type="button"
+                      className={styles.emailActionBtn}
+                      data-testid="apply-latest-profile-btn"
+                      onClick={() => syncFormFromProfile(conflictProfile)}
+                    >
+                      Tải phiên bản mới nhất (v{conflictProfile.version})
+                    </button>
                   </div>
                 </div>
+              )}
 
-                <div className={styles.fieldGroup}>
-                  <span className={styles.fieldLabel}>THỜI HẠN PHIÊN THEO MÁY CHỦ</span>
-                  <div className={styles.readOnlyValue}>
-                    Hết hạn không hoạt động: {formatIsoTimestamp(snapshot.session.expiresAt)}
-                    <br />
-                    Giới hạn tối đa phiên: {formatIsoTimestamp(snapshot.session.absoluteExpiresAt)}
-                  </div>
+              {formError && !conflictProfile && (
+                <div className={`${styles.statusBanner} ${styles.statusBannerError}`} role="alert" data-testid="profile-form-error">
+                  <AlertTriangle size={16} aria-hidden="true" />
+                  <span>{formError.message}</span>
                 </div>
+              )}
 
-                <div className={styles.securitySubSection}>
-                  <h3 className={styles.securityHeading}>BẢO MẬT &amp; KHẢ DỤNG TÍNH NĂNG</h3>
-                  <p className={styles.securityStatusText}>
-                    <Key size={13} style={{ display: 'inline', marginRight: 6 }} aria-hidden="true" />
-                    Chỉnh sửa hồ sơ cá nhân, đổi mật khẩu và đặt lại mật khẩu trực tuyến chưa bật trong
-                    phiên bản thử nghiệm A-03.
-                  </p>
+            <div className={styles.fieldGroup}>
+              <label htmlFor="profile-name-input" className={styles.fieldLabel}>
+                Họ và tên
+              </label>
+              <input
+                id="profile-name-input"
+                type="text"
+                className={styles.inputControl}
+                value={nameInput}
+                onChange={(e) => setNameInput(e.target.value)}
+                disabled={isReadOnlyAccount || isSavingProfile}
+                maxLength={120}
+                required
+              />
+            </div>
 
+            <div className={styles.fieldGroup}>
+              <label htmlFor="profile-phone-input" className={styles.fieldLabel}>
+                Số điện thoại (tùy chọn)
+              </label>
+              <div className={styles.phoneRow}>
+                <input
+                  id="profile-phone-input"
+                  type="tel"
+                  className={styles.inputControl}
+                  placeholder="VD: 0908123456 hoặc +84908123456"
+                  value={phoneInput}
+                  onChange={(e) => setPhoneInput(e.target.value)}
+                  disabled={isReadOnlyAccount || isSavingProfile}
+                />
+                {!isReadOnlyAccount && phoneInput.trim() !== '' && (
                   <button
                     type="button"
-                    className={styles.logoutBtn}
-                    onClick={handleLogoutClick}
-                    disabled={isLoggingOut}
-                    data-testid="logout-current-btn"
+                    className={styles.clearPhoneBtn}
+                    data-testid="clear-phone-btn"
+                    onClick={() => setPhoneInput('')}
+                    disabled={isSavingProfile}
                   >
-                    <LogOut size={13} style={{ display: 'inline', marginRight: 6 }} aria-hidden="true" />
-                    <span>{isLoggingOut ? 'ĐANG ĐĂNG XUẤT...' : 'ĐĂNG XUẤT THIẾT BỊ NÀY'}</span>
+                    Gỡ SĐT
                   </button>
-                </div>
-              </section>
+                )}
+              </div>
+            </div>
 
-              <section
-                className={styles.preferencesColumn}
-                aria-label="CinePreferences cục bộ"
-                data-testid="cine-preferences-section"
+            {phoneChanged && !isReadOnlyAccount && (
+              <div className={styles.fieldGroup} data-testid="reauth-current-password-group">
+                <label htmlFor="profile-current-password-input" className={styles.fieldLabel}>
+                  Mật khẩu hiện tại (bắt buộc khi thêm, đổi hoặc gỡ SĐT)
+                </label>
+                <input
+                  id="profile-current-password-input"
+                  type="password"
+                  className={styles.inputControl}
+                  value={currentPasswordInput}
+                  onChange={(e) => setCurrentPasswordInput(e.target.value)}
+                  disabled={isSavingProfile}
+                  autoComplete="current-password"
+                />
+              </div>
+            )}
+
+            <div className={styles.fieldGroup}>
+              <label htmlFor="profile-dob-input" className={styles.fieldLabel}>
+                Ngày sinh (DD/MM/YYYY · tùy chọn)
+              </label>
+              <input
+                id="profile-dob-input"
+                type="text"
+                inputMode="numeric"
+                className={styles.inputControl}
+                placeholder="DD/MM/YYYY"
+                value={dobInput}
+                onChange={(e) => setDobInput(e.target.value)}
+                disabled={isReadOnlyAccount || isSavingProfile}
+              />
+            </div>
+
+            <fieldset className={styles.fieldGroup} style={{ border: 'none', padding: 0, margin: 0 }}>
+              <legend className={styles.fieldLabel}>Giới tính (tùy chọn)</legend>
+              <div className={styles.radioGroupRow}>
+                {(
+                  [
+                    { id: 'MALE', label: 'Nam' },
+                    { id: 'FEMALE', label: 'Nữ' },
+                    { id: 'OTHER', label: 'Khác' },
+                  ] as const
+                ).map((opt) => (
+                  <label key={opt.id} className={styles.radioLabel}>
+                    <input
+                      type="radio"
+                      name="profile-gender"
+                      value={opt.id}
+                      checked={genderInput === opt.id}
+                      onChange={() => setGenderInput(opt.id)}
+                      disabled={isReadOnlyAccount || isSavingProfile}
+                      className={styles.radioInput}
+                    />
+                    <span>{opt.label}</span>
+                  </label>
+                ))}
+                {!isReadOnlyAccount && genderInput !== null && (
+                  <button
+                    type="button"
+                    className={styles.clearPhoneBtn}
+                    data-testid="clear-gender-btn"
+                    onClick={() => setGenderInput(null)}
+                    disabled={isSavingProfile}
+                  >
+                    Bỏ chọn
+                  </button>
+                )}
+              </div>
+            </fieldset>
+
+            {!isReadOnlyAccount && (
+              <button
+                type="submit"
+                className={styles.savePersonalBtn}
+                data-testid="save-personal-btn"
+                disabled={isSavingProfile}
               >
-                <div className={styles.prefHeaderRow}>
-                  <div>
-                    <h2 className={styles.sectionHeading}>
-                      CINEPREFERENCES — THIẾT LẬP CỤC BỘ TRÊN TRÌNH DUYỆT
-                    </h2>
-                    <p className={styles.sectionDesc}>
-                      Các tùy chọn dưới đây được giữ tạm trong phiên hiển thị trên trình duyệt này và tự
-                      đặt lại khi đăng xuất hoặc đổi tài khoản (chưa đồng bộ máy chủ).
-                    </p>
-                  </div>
-                  <span className={styles.aiBadge}>
-                    <Bot size={13} aria-hidden="true" />
-                    <span>LOCAL SESSION PREFS</span>
+                {isSavingProfile ? 'ĐANG LƯU THAY ĐỔI...' : 'LƯU THAY ĐỔI HỒ SƠ'}
+              </button>
+            )}
+            </form>
+
+            {/* Security & Sessions Subsection */}
+            <div className={styles.securitySubSection}>
+              <h3 className={styles.securityHeading}>Bảo mật &amp; Phiên làm việc</h3>
+              {profile.passwordCompromised && (
+                <div
+                  className={`${styles.statusBanner} ${styles.statusBannerWarn}`}
+                  role="alert"
+                  data-testid="password-compromised-warning"
+                >
+                  <ShieldAlert size={16} aria-hidden="true" />
+                  <span>
+                    Mật khẩu hiện tại cần được thay đổi ngay để khôi phục quyền đăng nhập mới an toàn.
                   </span>
                 </div>
+              )}
+              <p className={styles.securityStatusText} data-testid="password-updated-text">
+                {profile.passwordUpdatedAt
+                  ? `Đổi mật khẩu gần nhất: ${formatIsoTimestampToVn(profile.passwordUpdatedAt)}`
+                  : 'Mật khẩu đang ở trạng thái hoạt động (chưa ghi nhận lần đổi gần đây).'}
+              </p>
 
-                <div className={styles.prefGroup}>
-                  <h3 className={styles.prefGroupHeading}>1. Cụm rạp ưu tiên</h3>
-                  <select
-                    aria-label="Chọn cụm rạp mặc định ưu tiên"
-                    className={styles.cinemaSelect}
-                    value={cinePrefs.defaultCinemaId}
-                    onChange={(e) => setCinePrefs({ ...cinePrefs, defaultCinemaId: e.target.value })}
-                  >
-                    {CINEMA_OPTIONS.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              {!isReadOnlyAccount && (
+                <button
+                  ref={changePasswordBtnRef}
+                  type="button"
+                  className={styles.changePasswordBtn}
+                  data-testid="open-change-password-btn"
+                  aria-expanded={isChangePasswordOpen}
+                  onClick={() => setIsChangePasswordOpen(true)}
+                  disabled={isLoggingOut}
+                >
+                  <Key size={14} aria-hidden="true" />
+                  ĐỔI MẬT KHẨU
+                </button>
+              )}
 
-                <div className={styles.prefGroup}>
-                  <h3 className={styles.prefGroupHeading}>2. Thể loại phim yêu thích</h3>
-                  <div className={styles.checkboxGrid4}>
-                    {GENRE_OPTIONS.map((genre) => {
-                      const isChecked = cinePrefs.preferredGenres.includes(genre.id);
-                      return (
-                        <label
-                          key={genre.id}
-                          className={`${styles.prefCheckboxCard} ${isChecked ? styles.prefCheckboxCardSelected : ''}`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={() => toggleGenre(genre.id)}
-                            className={styles.checkboxInput}
-                          />
-                          <span>{genre.label}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className={styles.prefGroup}>
-                  <h3 className={styles.prefGroupHeading}>3. Khung giờ xem phim</h3>
-                  <div className={styles.checkboxGrid4}>
-                    {SHOWTIME_SLOT_OPTIONS.map((slot) => {
-                      const isChecked = cinePrefs.preferredShowtimeSlots.includes(slot.id);
-                      return (
-                        <label
-                          key={slot.id}
-                          className={`${styles.prefCheckboxCard} ${isChecked ? styles.prefCheckboxCardSelected : ''}`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={() => toggleShowtimeSlot(slot.id)}
-                            className={styles.checkboxInput}
-                          />
-                          <span>{slot.label}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className={styles.prefGroup}>
-                  <h3 className={styles.prefGroupHeading}>4. Định dạng &amp; Vị trí ngồi</h3>
-                  <div className={styles.checkboxGrid4}>
-                    {FORMAT_OPTIONS.map((fmt) => {
-                      const isChecked = cinePrefs.preferredFormats.includes(fmt.id);
-                      return (
-                        <label
-                          key={fmt.id}
-                          className={`${styles.prefCheckboxCard} ${isChecked ? styles.prefCheckboxCardSelected : ''}`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={() => toggleFormat(fmt.id)}
-                            className={styles.checkboxInput}
-                          />
-                          <span>{fmt.label}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
-
-                  <div className={styles.prefRadioGrid3} role="radiogroup" aria-label="Vị trí ngồi">
-                    {SEAT_POSITION_OPTIONS.map((pos) => {
-                      const isSelected = cinePrefs.preferredSeatPosition === pos.id;
-                      return (
-                        <label
-                          key={pos.id}
-                          className={`${styles.prefRadioCard} ${isSelected ? styles.prefRadioCardSelected : ''}`}
-                        >
-                          <input
-                            type="radio"
-                            name="seatPosition"
-                            checked={isSelected}
-                            onChange={() =>
-                              setCinePrefs({
-                                ...cinePrefs,
-                                preferredSeatPosition: pos.id as CinePreferencesState['preferredSeatPosition'],
-                              })
-                            }
-                            className={styles.radioInput}
-                          />
-                          <span>{pos.label}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className={styles.prefActionsRow}>
-                  <button
-                    type="button"
-                    className={styles.restoreDefaultBtn}
-                    onClick={handleRestoreDefault}
-                    data-testid="restore-default-prefs-btn"
-                  >
-                    KHÔI PHỤC MẶC ĐỊNH
-                  </button>
-
-                  <button
-                    type="button"
-                    className={styles.saveCinePrefBtn}
-                    onClick={handleSaveCinePreferences}
-                    data-testid="save-cine-prefs-btn"
-                  >
-                    LƯU TẠM CỤC BỘ
-                  </button>
-
-                  <Link href="/chat" className={styles.talkToBuaaBtn} data-testid="talk-to-buaa-cta">
-                    <Bot size={15} color="#ffffff" aria-hidden="true" />
-                    <span>TRÒ CHUYỆN VỚI BUAA AI</span>
-                    <ArrowRight size={13} color="#ffffff" aria-hidden="true" />
-                  </Link>
-                </div>
-              </section>
+              <button
+                type="button"
+                className={styles.logoutBtn}
+                data-testid="logout-current-btn"
+                onClick={handleLogoutCurrent}
+                disabled={isLoggingOut}
+              >
+                <LogOut size={13} style={{ marginRight: 6, verticalAlign: 'text-bottom' }} aria-hidden="true" />
+                {isLoggingOut ? 'Đang đăng xuất thiết bị...' : 'Đăng xuất thiết bị hiện tại'}
+              </button>
             </div>
-          </>
-        )}
+          </div>
+
+          {/* Right Column (05): Local CinePreferences */}
+          <section
+            className={styles.preferencesColumn}
+            aria-label="Tùy chọn trải nghiệm rạp cục bộ"
+            data-testid="cine-preferences-section"
+          >
+            <div className={styles.prefHeaderRow}>
+              <div>
+                <h2 className={styles.sectionHeading}>CinePreferences</h2>
+                <p className={styles.sectionDesc}>Lưu cục bộ trên trình duyệt hiện tại để cá nhân hóa gợi ý đặt vé</p>
+              </div>
+              <span className={styles.aiBadge}>LƯU CỤC BỘ TRÌNH DUYỆT</span>
+            </div>
+
+            <div className={styles.prefGroup}>
+              <label htmlFor="pref-cinema-select" className={styles.prefGroupHeading}>
+                1. Rạp chiếu phim ưa thích
+              </label>
+              <select
+                id="pref-cinema-select"
+                className={styles.cinemaSelect}
+                value={cinePrefs.favoriteCinema}
+                onChange={(e) => setCinePrefs((prev) => ({ ...prev, favoriteCinema: e.target.value }))}
+              >
+                {CINEMA_OPTIONS.map((cinema) => (
+                  <option key={cinema} value={cinema}>
+                    {cinema}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className={styles.prefGroup}>
+              <h3 className={styles.prefGroupHeading}>2. Thể loại phim yêu thích</h3>
+              <div className={styles.checkboxGrid4}>
+                {GENRE_OPTIONS.map((genre) => {
+                  const selected = cinePrefs.favoriteGenres.includes(genre);
+                  return (
+                    <label
+                      key={genre}
+                      className={`${styles.prefCheckboxCard} ${selected ? styles.prefCheckboxCardSelected : ''}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selected}
+                        onChange={() => handleToggleGenre(genre)}
+                        className={styles.checkboxInput}
+                      />
+                      <span>{genre}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className={styles.prefGroup}>
+              <h3 className={styles.prefGroupHeading}>3. Khung giờ xem ưu tiên</h3>
+              <div className={styles.checkboxGrid4}>
+                {SHOWTIME_SLOT_OPTIONS.map((slot) => {
+                  const selected = cinePrefs.preferredSlots.includes(slot.id);
+                  return (
+                    <label
+                      key={slot.id}
+                      className={`${styles.prefCheckboxCard} ${selected ? styles.prefCheckboxCardSelected : ''}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selected}
+                        onChange={() => handleToggleSlot(slot.id)}
+                        className={styles.checkboxInput}
+                      />
+                      <div>
+                        <div>{slot.label}</div>
+                        <div style={{ fontSize: 11, color: '#B0B0B0' }}>{slot.timeRange}</div>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className={styles.prefGroup}>
+              <h3 className={styles.prefGroupHeading}>4. Định dạng màn ảnh &amp; Vị trí ghế</h3>
+              <div className={styles.checkboxGrid4}>
+                {FORMAT_OPTIONS.map((fmt) => {
+                  const selected = cinePrefs.preferredFormats.includes(fmt);
+                  return (
+                    <label
+                      key={fmt}
+                      className={`${styles.prefCheckboxCard} ${selected ? styles.prefCheckboxCardSelected : ''}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selected}
+                        onChange={() => handleToggleFormat(fmt)}
+                        className={styles.checkboxInput}
+                      />
+                      <span>{fmt}</span>
+                    </label>
+                  );
+                })}
+              </div>
+              <div className={styles.prefRadioGrid3}>
+                {SEAT_POSITION_OPTIONS.map((pos) => {
+                  const selected = cinePrefs.seatPosition === pos.id;
+                  return (
+                    <label
+                      key={pos.id}
+                      className={`${styles.prefRadioCard} ${selected ? styles.prefRadioCardSelected : ''}`}
+                    >
+                      <input
+                        type="radio"
+                        name="pref-seat-position"
+                        checked={selected}
+                        onChange={() => setCinePrefs((prev) => ({ ...prev, seatPosition: pos.id }))}
+                        className={styles.radioInput}
+                      />
+                      <span>{pos.label}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className={styles.syncStatusBar} data-testid="cine-prefs-local-status">
+              <CheckCircle2 size={14} color="#86efac" aria-hidden="true" />
+              <span>
+                {cinePrefs.updatedAtIso
+                  ? `Đã lưu cục bộ trên trình duyệt lúc ${formatIsoTimestampToVn(cinePrefs.updatedAtIso)}`
+                  : 'Tùy chọn hiển thị rạp lưu cục bộ trên trình duyệt này (chưa gửi lên máy chủ).'}
+              </span>
+            </div>
+
+            <div className={styles.prefActionsRow}>
+              <button
+                type="button"
+                className={styles.restoreDefaultBtn}
+                onClick={handleRestoreDefaults}
+                data-testid="restore-default-prefs-btn"
+              >
+                KHÔI PHỤC MẶC ĐỊNH
+              </button>
+
+              <button
+                type="button"
+                className={styles.saveCinePrefBtn}
+                onClick={handleSavePrefs}
+                data-testid="save-cine-prefs-btn"
+              >
+                LƯU TÙY CHỌN CỤC BỘ
+              </button>
+
+              <Link href="/chat" className={styles.talkToBuaaBtn} data-testid="talk-to-buaa-cta">
+                TRÒ CHUYỆN VỚI BUAA AI
+                <ChevronRight size={14} aria-hidden="true" />
+              </Link>
+            </div>
+          </section>
+        </div>
       </div>
 
+      {/* Password Change Modal (T026) */}
+      <ChangePasswordModal
+        isOpen={isChangePasswordOpen}
+        onClose={() => setIsChangePasswordOpen(false)}
+        onSubmitChangePassword={changePassword}
+        onSuccessRedirect={() => router.replace('/auth/login')}
+        returnFocusRef={changePasswordBtnRef}
+      />
+
       {toastMessage && (
-        <div className={styles.toast} role="status" aria-live="polite">
-          <CheckCircle2 size={16} color="#da291c" aria-hidden="true" />
+        <div className={styles.toast} role="status" aria-live="polite" data-testid="profile-toast">
+          <CheckCircle2 size={16} color="#86efac" aria-hidden="true" />
           <span>{toastMessage}</span>
         </div>
       )}

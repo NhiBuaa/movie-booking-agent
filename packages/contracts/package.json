@@ -17,7 +17,8 @@
     "test:node": "node --test \"tests/contracts.test.ts\"",
     "test:vitest": "vitest run",
     "test": "npm run test:node && npm run test:vitest",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "export:profile-schemas": "node --experimental-strip-types scripts/export-profile-password-schemas.ts"
   },
   "dependencies": {
     "zod": "4.6.7"
