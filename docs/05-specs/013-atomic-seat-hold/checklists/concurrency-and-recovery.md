@@ -2,7 +2,7 @@
 
 **Mục đích** — Rà mức đầy đủ, nhất quán và đo được của yêu cầu giữ ghế trước Plan.
 **Ngày** — 2026-12-02
-**Tính năng** — [B-02 v0.1.0](../spec.md) · reviewer nghiệp vụ và giao dịch Core.
+**Tính năng** — [B-02 v0.1.1](../spec.md) · reviewer nghiệp vụ và giao dịch Core.
 
 **Quyền đánh dấu** — Reviewer đánh dấu `[x]` khi câu hỏi đã được đặc tả đáp ứng. Dấu tích chỉ ghi nhận chất lượng yêu cầu.
 
@@ -27,7 +27,7 @@
 - [ ] CHK011 Spec phân biệt gửi lại cùng mã/cùng nội dung, xung đột nội dung và tra cứu ngoài quyền chưa? [Độ đầy đủ, Spec AC-11, FR-02, FR-08]
 - [ ] CHK012 Đặc tả tách kết quả gốc của thao tác khỏi trạng thái hiện hành khi qua T−5, sau hết hạn hoặc sau khi đã giải phóng chưa? [Nhất quán, Spec AC-10, AC-13, FR-09–10]
 - [ ] CHK013 Spec có nêu cách phục hồi khi phản hồi chưa rõ và cách tìm lại lượt giữ khi kênh đích thiếu mã thao tác không? [Bao phủ, Spec AC-10, AC-12, FR-08–09]
-- [ ] CHK014 Phạm vi chưa chốt về thời hạn tra cứu có giữ yêu cầu cũ khỏi trở thành lượt giữ mới không? [Độ rõ, Spec FR-08–09, Phạm vi quyết định ở Plan]
+- [ ] CHK014 Quy tắc tra cứu và tiếp nhận của B-01 có ngăn thao tác cũ trở thành lệnh mới sau khi không còn tra được kết quả không? [Độ rõ, Spec FR-08–09]
 - [ ] CHK015 Ba mốc gián đoạn và ngưỡng khôi phục có điểm bắt đầu/kết thúc và bằng chứng phân biệt trước/sau ghi bền không? [Đo được, Spec AC-14, SC-04]
 - [ ] CHK016 Tiêu chí cạnh tranh, gửi lặp và mất phản hồi quy định số vòng và trạng thái phải đối chiếu chưa? [Đo được, Spec SC-01, SC-03]
 - [ ] CHK017 Tiêu chí tải có nêu rõ phép đo tích hợp B-01 và tách từ chối đúng khỏi lỗi hệ thống chưa? [Đo được, Spec SC-05]
@@ -37,6 +37,15 @@
 - [ ] CHK018 Spec nêu đầu vào có thẩm quyền từ A-02 và M-03/M-04, cùng điều kiện tiếp tục sau xác minh email chưa? [Phụ thuộc, Spec AC-04, FR-02–03]
 - [ ] CHK019 Điểm bàn giao B-08 và B-05/B-06 có giữ riêng trạng thái quyền giữ và kết quả mua chưa rõ không? [Nhất quán, Spec AC-15, FR-10]
 - [ ] CHK020 Quan hệ bắt buộc với B-01 đã làm rõ ai sở hữu hợp đồng, đơn chờ và kết quả thao tác chung chưa? [Phụ thuộc, Spec FR-04, FR-08, FR-10]
+
+## Quyền hiện hành và ranh giới chat
+
+- [ ] CHK021 Spec có nêu rõ thiếu căn cứ kiểm phiên chặn cả ghi mới và đọc riêng, ngay khi token còn hạn, cùng đối chứng phiên đủ quyền không? [Bao phủ, Spec FR-02, AC-16, SC-06]
+- [ ] CHK022 Yêu cầu có phân biệt thu hồi có hiệu lực trước/sau ghi, ngoài phạm vi thu hồi, và cấm tự hủy, gia hạn hoặc phát lại do phiên không? [Nhất quán, Spec FR-02, AC-17, SC-06]
+- [ ] CHK023 Spec có phân biệt đề xuất, xác nhận phiên bản Core, thực thi bởi app/BFF, kiểm lại tại Core và việc báo kết quả đã xác minh, với giới hạn credential của Agent/model không? [Độ đầy đủ, Spec FR-01, AC-18, SC-06]
+- [ ] CHK024 Yêu cầu về kết quả nguyên tử có định nghĩa đúng một hold, một đơn chờ và kết quả cùng ghi bền, cùng 0 bản ghi mồ côi khi thua hoặc gián đoạn không? [Độ rõ, Spec FR-04, AC-07–09, AC-14, SC-01]
+- [ ] CHK025 Đặc tả có nêu cả từ chối dứt khoát được trả lại sau khi ghế trống, phạm vi loại lệnh và điều kiện nhận một ý định thực sự mới không? [Bao phủ, Spec FR-08–09, AC-11, AC-19]
+- [ ] CHK026 Vòng đời có phân biệt hết hạn, giải phóng B-08, chuyển thành quyền vé B-06 và điều kiện mở lại sau khi bác hủy suất không? [Nhất quán, Spec FR-05–07, AC-20–21]
 
 ## Ghi chú
 
