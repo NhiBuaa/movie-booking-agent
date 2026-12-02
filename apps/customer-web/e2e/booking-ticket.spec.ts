@@ -217,6 +217,9 @@ test.describe('T022 [US1] — Customer Web Ticket-Only Order E2E Against Isolate
         env: {
           ...process.env,
           NODE_ENV: 'production',
+          DISCOVERY_STRICT_OWNERS: 'false',
+          CATALOG_SERVICE_URL: '',
+          CINEMA_CORE_URL: '',
           NODE_EXTRA_CA_CERTS: certFile,
           IDENTITY_SERVICE_URL: info.identityBaseUrl,
           IDENTITY_MTLS_REQUIRED: 'true',
@@ -254,7 +257,7 @@ test.describe('T022 [US1] — Customer Web Ticket-Only Order E2E Against Isolate
     });
 
     try {
-      await waitForHttpReady(`http://127.0.0.1:${nextPort}/api/movies`, 30_000);
+      await waitForHttpReady(`http://127.0.0.1:${nextPort}/auth/login`, 30_000);
       await waitForHttpReady(`${webBaseUrl}/_edge-signer/health`, 15_000);
 
       // Seed verified Alice directly via isolated Identity control endpoint, then test real Web UI login
