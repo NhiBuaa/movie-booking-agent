@@ -18,7 +18,7 @@ Cinema Core thực hiện B-01 bằng một lệnh tạo đơn chờ kèm giữ 
 | Lưu trữ | DB PostgreSQL 16 logic Core, Drizzle và driver hiện dùng trên main. Với Redis bình thường, dùng điều phối nhanh theo ADR-0004. Khi Redis lỗi, dùng cùng giao dịch và ràng buộc PostgreSQL. Debezium/Kafka, bridge và Redis Pub/Sub chỉ chuyển thông báo vô hiệu snapshot. |
 | Nền tảng | Core workspace, Customer Web trước. Mobile iOS/Android và Buaa dùng cùng hành vi. Các chặng di chuyển theo bằng chứng từng kênh, không tách thành một đặc tả sản phẩm mới. |
 | Kiểm thử | Vitest/Testcontainers trên DB cô lập, `npm test` cho Web, kiểm hợp đồng riêng, Playwright, bằng chứng native, k6 theo NFR. Ranh giới B-05/B-06 thử bằng harness hợp đồng trong Phase 1, nghiệm thu mua đầy đủ thuộc downstream. |
-| Ngưỡng | Kế thừa SC-01–06, gồm 300s, trước T−5/T, B01-R6 và không ghi lặp, p95 đọc ≤1s / tạo hold-lập đơn ≤2s và lỗi hệ thống <1% trong tải đã duyệt. Chỉ dùng số đo đúng topology và kênh. |
+| Ngưỡng | Kế thừa SC-01–06, gồm 300s, trước T−5/T, B01-R6 và không ghi lặp, p95 đọc ≤1s / tạo hold-lập đơn ≤2s và lỗi hệ thống <1% trong tải đã duyệt. SES-03 đo tối đa 5s từ Identity ghi bền tới tất cả điểm Core khi khỏe. Ngân sách transaction 500 ms khác lease 30s, hold 300s và timeout 10s của k6. |
 
 ## Constitution Check
 
@@ -34,8 +34,8 @@ Cinema Core thực hiện B-01 bằng một lệnh tạo đơn chờ kèm giữ 
 
 ## Luồng kỹ thuật
 
-1. **Đọc và báo giá**. App dùng ID suất Core, lấy snapshot cùng dữ liệu món/điều kiện. Core báo giá đã lọc và ràng buộc phiên bản. App chỉ khôi phục bản nháp của đúng phiên/ngữ cảnh rồi hỏi lại Core. Sơ đồ ghế thay đổi bằng invalidation SSE và refetch có điều kiện mạng.
-2. **Ghi**. Web BFF hoặc Mobile Gateway lấy assertion nội bộ theo session. Core kiểm quyền hiện hành, claim mã thao tác, kiểm lại điều kiện tại ghi, thực hiện giao dịch local cho ghế/đơn/lượt/audit/outbox. Trả OrderView có giờ/hạn Core. Khi mất phản hồi, tra cứu mã đã cấp. Người gọi không tạo giao dịch thay thế một cách tự động.
+1. **Đọc và báo giá**. App dùng ID suất Core, lấy snapshot có giá hiển thị từng ghế/cặp và thành phần, giá, cách nhận và ca combo theo version (FR-02/07). Khách xác nhận nội dung quote Core cho lựa chọn cụ thể. App chỉ khôi phục nháp của đúng phiên/ngữ cảnh rồi hỏi lại Core. SSE báo thay đổi để đọc lại snapshot.
+2. **Ghi**. Web BFF hoặc Mobile Gateway lấy assertion nội bộ theo session. Core kiểm quyền hiện hành, ghi audit riêng nếu từ chối trước nghiệp vụ, rồi tra outcome hoặc claim lệnh gắn xác nhận. Core kiểm lại quyền, giờ, version và fence sau chờ khóa. Tạo/sửa tiêu thụ quote cùng commit đơn/lượt/audit/outbox/outcome tương ứng. Khi mất phản hồi, tra cứu rồi phục hồi cùng lệnh. Không mở lệnh thay thế tự động.
 3. **Sửa/B-08/bắt đầu mua cạnh tranh**. Core xem phiên bản, trạng thái và quyền dưới cùng ranh giới ghi. Các kết quả chi tiết theo AC-30–36 và hợp đồng. B-05 thật phải dùng cùng ranh giới và thế hệ thao tác để lệnh đến muộn không trở thành lần mua mới.
 4. **Cập nhật và phục hồi**. Sau commit, outbox bền đi Debezium/Kafka → chuyển invalidation sang Redis Pub/Sub → SSE trên các Core replica. Client dùng cảnh báo như tín hiệu lấy snapshot, kể cả khi reconnect/stream mất tin/bị lỗi hoặc đến hạn. Audit chuyển bù riêng và có hạn lưu riêng. Agent dùng cùng backend qua executor của app/BFF.
 
@@ -52,9 +52,10 @@ Cinema Core thực hiện B-01 bằng một lệnh tạo đơn chờ kèm giữ 
 
 - Duyệt [thứ tự M1–M4](data-model.md#migration-và-quay-lui) để bổ sung dữ liệu Core từ nền 0004, dùng runner có lịch sử và transaction. Không lấy dữ liệu fixture Web làm dữ liệu nâng cấp.
 - Duyệt thứ tự Core/Web trước, Mobile/Buaa sau phụ thuộc, cùng phương thức đối soát bằng chứng. Chứng minh từng bề mặt với dependency thật trước khi tuyên bố spec đủ mọi kênh.
-- Chủ sở hữu Identity/Core cần xác nhận đầu ra hợp đồng REVISE_ORDER và đường ký/verifier phù hợp ADR-0008. B-01 sử dụng các thành phần guard/projection đã có. Đối chiếu riêng latency của Identity trong bài tải Core và kênh end-to-end, giữ đường fail-closed trong cả hai phép đo. Duyệt B-01 không cấp phép nới mô hình tin cậy.
+- Chủ sở hữu Identity/Core cần xác nhận hợp đồng REVISE_ORDER và đường ký/verifier phù hợp ADR-0008. Giữ shared lock và fail-closed của A-05 R5/R9. Kiểm SES-03/05/06 dưới tranh chấp với mọi điểm Core trước khi bật luồng thật. Đo latency Identity riêng và đo từ mốc Identity ghi bền đến khi mọi điểm Core áp dụng.
 - Chủ sở hữu mua cần xác nhận contract trạng thái/lần bắt đầu và quy tắc gắn version để thực hiện B-05/B-06. Với cổng/provider, OPEN-03 và các điều kiện Merchant thuộc chủ sở hữu bước mua. Khi chưa có, nghiệm thu B-01 dừng ở readiness và bản chốt.
-- Giá trị kỹ thuật đề xuất gồm cửa sổ nhập operation ID, lease, tie-break cùng tổng, và kiểm tải chồng ưu đãi có lý do tại research. Các quyết định này để reviewer đánh giá trong Plan Gate, không thay chuẩn nghiệp vụ đã duyệt.
+- Reviewer Plan đánh giá cửa sổ admission/retention, lease và fencing, ngân sách transaction, kết quả giá cùng tổng và kiểm tải chồng ưu đãi theo [research](research.md).
+- Baseline của nhánh review và baseline kỹ thuật ở đầu tài liệu khác nhau. Trước triển khai, đối chiếu lại base PR, main và nền dùng để viết mã. Xác minh lại A-05 R5/R9, ADR-0008, schema/runner Core, phiên bản contract và các nguồn giá/ghế/combo/voucher thực tế. Đồng bộ theo quyền được cấp và làm mới bằng chứng nếu có thay đổi đáng kể.
 
 ## Project Structure
 
