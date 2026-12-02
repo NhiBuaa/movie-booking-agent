@@ -173,7 +173,7 @@ Timeout tra cứu mã thao tác cũ, không mặc định tạo lệnh mới. To
 - **Điều kiện trước:** sở hữu hold chưa chuyển thành mua thành công.
 - **Luồng:** xác định hold → khách xác nhận bỏ → Core giải phóng nếu còn được phép → trả trạng thái hiện hành.
 - **Kết quả:** không còn dành ghế theo hold; đây không phải hủy vé đã mua.
-- **Ngoại lệ:** Đã hết hạn/đã hủy thì trả trạng thái nhất quán. Core chặn bỏ khi khoản thu đang xử lý, chưa rõ hoặc đã mua. Khi xác minh thất bại/hủy dứt khoát và không còn khoản thu chưa rõ, cho phép bỏ nếu hold còn hạn và người gọi đủ quyền theo B01-R3/R4. Thu tiền muộn sau giải phóng thuộc B-06/R-03.
+- **Ngoại lệ:** Đã hết hạn/đã hủy thì trả trạng thái nhất quán. Core chặn bỏ khi khoản thu hoặc xác nhận 0đ nội bộ đang xử lý hoặc chưa rõ, hay đơn đã mua. Sau khi Core xác minh lần thu thất bại/hủy dứt khoát hoặc xác nhận 0đ bị từ chối dứt khoát, chỉ cho bỏ khi chưa mua, không còn kết quả đang xử lý/chưa rõ, hold còn hiệu lực và khách đủ quyền theo B01-R3/R4. Khi cạnh tranh với B-05, áp dụng [quy tắc ghi nhận của Core](../05-specs/010-booking-order/spec.md#các-ca-sửa-bỏ-và-bắt-đầu-mua-cạnh-tranh). Thu tiền muộn sau giải phóng thuộc B-06/R-03; xác nhận 0đ chỉ tra cứu nội bộ.
 - **Quy tắc:** BR-04…BR-06. Không làm hồ sơ thanh toán biến mất theo hold.
 - **Nguồn quyết định:** Q9–Q10.
 
