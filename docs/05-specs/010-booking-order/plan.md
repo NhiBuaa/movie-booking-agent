@@ -87,3 +87,23 @@ services/agent-service/                   # Read/proposal schema khi executor s�
 ```
 
 Giữ module trong workspace hiện có. Các dependency cần quản trị vận hành hoặc thay đổi cấp service/danh tính vẫn có owner riêng. Phase tiếp theo chỉ phân rã công việc sau Plan Gate.
+
+## B-08 — Bỏ lượt giữ ghế chưa thanh toán
+
+**Đầu vào**. [Spec B-08 bản sửa 2](https://github.com/NhiBuaa/movie-booking-agent/blob/7ca022ae50551ce4616a817df3c8b8d7d1da9464/docs/05-specs/010-booking-order/spec.md) tại `7ca022ae50551ce4616a817df3c8b8d7d1da9464` được chủ sản phẩm duyệt trong hội thoại. Plan này bổ sung phần B-08 của [Plan nền B-01](https://github.com/NhiBuaa/movie-booking-agent/blob/c1cb2166db1c13db814cc37c6c25f995adc4d766/docs/05-specs/010-booking-order/plan.md).
+
+**Thiết kế**. Dùng đường release v1 hiện có và [kiểm ngữ cảnh xác nhận](contracts/booking.md#b-08--xác-nhận-và-kết-quả-release). Core dùng [transaction release](data-model.md#b-08--giao-dịch-bỏ-hold) với cùng khóa và dữ liệu điều phối mua của B-01/B-05. Claim trước trong transaction ngắn. Ghi kết quả cuối cùng cùng quyền ghế/lượt, audit và outbox khi bỏ thành công. Dùng operation lookup khi mất phản hồi. Bàn giao mua và đối soát tiếp tục do B-05/B-06 và R-03 sở hữu. [Căn cứ thiết kế](research.md#b-08--quyết-định-bổ-sung).
+
+**Phụ thuộc và đầu mối**. Chủ sở hữu contracts B-01 tích hợp schema release, chủ sở hữu Core Auth nối `CANCEL_OWNED_HOLD` và chủ sở hữu transaction/Core tích hợp service, cấp phát, expiry và controller. Chủ lưu trữ Core giữ schema, runner và migration. Chủ Web BFF/Booking Web nối xác nhận và khôi phục trên màn đơn chờ sau khi Core bàn giao. Mobile cần Gateway R11 và luồng phiên đủ quyền. Buaa cần executor và xác nhận đã tích hợp trên kênh tương ứng. Dùng các đầu mối trong [bảng sở hữu file B-01](tasks.md#quyền-sở-hữu-file-và-ví-dụ-song-song). Chủ Core và chủ B-05/B-06 đối chiếu dữ liệu khóa mua và thứ tự ghi ở cùng điểm bàn giao. Kiểm chứng từng phần theo [quickstart B-08](quickstart.md#b-08--kiểm-chứng-release), với PostgreSQL và bằng chứng riêng từng cặp kênh.
+
+**Constitution Check trước nghiên cứu và sau thiết kế**.
+
+| Nguyên tắc | Đối chiếu cho B-08 |
+| --- | --- |
+| I · Thẩm quyền Core | Core sở hữu quyết định, thời gian và trạng thái ghế/lượt. Mất Redis hay phản hồi chỉ thay đường phục hồi. |
+| II · An toàn hội thoại | Buaa đề xuất. App/BFF thực thi xác nhận đúng đối tượng và phiên bản dưới quyền khách. Kết quả hiển thị lấy từ Core và phân biệt trạng thái hold với mua. |
+| III · Hợp đồng và DB | Core sở hữu hợp đồng Zod và DB nội bộ. Kênh dùng API hiện có. Kiểm schema và tương thích trước khi nối release thật. |
+| IV · Bản sắc và trợ năng | Dùng màn đơn chờ và thành phần xác nhận hiện có. Kiểm focus, trình đọc màn hình và phản hồi trạng thái trên từng kênh được nối theo NFR-ACC-01. |
+| V · Kiểm chứng | Kiểm tài liệu tại Plan. Sau triển khai kiểm Core trên PostgreSQL cô lập, chạy bộ test Customer Web và ghi bằng chứng riêng từng kênh. |
+
+Không cần ngoại lệ Constitution. Trước khi bật release trên kênh thật, cần bằng chứng nối guard và cơ chế assertion theo ADR-0008, kiểm xác nhận đúng đối tượng, giữ nguyên kết quả khi mất phản hồi, và hoàn tất các ca PostgreSQL. Các cặp đa kênh và phép đo Buaa chỉ kết luận cho phạm vi đã có bằng chứng.
