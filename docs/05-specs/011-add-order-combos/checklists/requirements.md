@@ -2,7 +2,7 @@
 
 - **Mục đích** Kiểm chất lượng đặc tả trước khi lập kế hoạch.
 - **Ngày tạo** 2026-12-02
-- **Đặc tả** [B-03 v0.1.0](../spec.md)
+- **Đặc tả** [B-03 v0.1.1](../spec.md)
 
 ## Content Quality
 
@@ -17,16 +17,16 @@
 - [x] Yêu cầu xác định đối tượng, điều kiện, kết quả và ngoại lệ.
 - [x] Tiêu chí kết quả dùng mẫu đối chiếu và số vi phạm kỳ vọng.
 - [x] Tiêu chí kết quả độc lập với cách triển khai.
-- [x] Có ca chọn, bỏ qua, đổi giá, ngừng cung cấp và lỗi tra cứu.
+- [x] Có ca chọn, bỏ qua, lỗi tra cứu và xác nhận cũ sau khi đổi giá, thành phần, ca hoặc trạng thái chuỗi/rạp.
 - [x] Có ca sai rạp, số lượng sai, nhiều dòng và ca qua 0 giờ.
 - [x] Ranh giới với lập đơn, thanh toán, quản trị và giao nhận được nêu.
-- [x] Phụ thuộc và phần chờ Plan có chủ sở hữu.
+- [x] Phụ thuộc B-01 có mốc SHA, nguồn quyết định và ranh giới trước/sau lập đơn. Điểm còn mở của đơn chờ có chủ sở hữu.
 
 ## Feature Readiness
 
 - [x] Mỗi yêu cầu chức năng dẫn đến ca hoặc tiêu chí có thể nghiệm thu.
 - [x] Tình huống có thể đối chiếu riêng trong B-01.
-- [x] Tiêu chí đo bao phủ dòng tiền, từ chối và bàn giao căn cứ sau mua.
+- [x] Tiêu chí đo bao phủ phân bổ đến từng đồng/từng dòng, từ chối nội dung cũ và căn cứ thực trả sau mua.
 - [x] Hợp đồng kỹ thuật và thứ tự giao từng kênh được để ở Plan.
 
 ## Notes
