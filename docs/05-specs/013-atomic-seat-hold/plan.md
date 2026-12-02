@@ -1,0 +1,64 @@
+# Implementation Plan — B-02 Giữ ghế nguyên tử
+
+- **Nhánh** `docs/atomic-seat-hold` · **Ngày** 2026-12-02
+- **Đầu vào** [Spec B-02 v0.1.1](https://github.com/NhiBuaa/movie-booking-agent/blob/65a0cd7500754040bb18b373ccca6a0232042a55/docs/05-specs/013-atomic-seat-hold/spec.md) tại `65a0cd7500754040bb18b373ccca6a0232042a55`.
+- **Căn cứ đọc mã** `origin/main` tại `171ee8c516bd31ec621fe2a70575630577d3ccce`.
+- **Đầu ra** [Nghiên cứu](research.md), [mô hình và migration](data-model.md), [biên hợp đồng](contracts/booking-seat-hold.md), [kiểm chứng và truy vết](quickstart.md).
+
+## Summary
+
+B-02 là bước quyết định giữ ghế bên trong CREATE của B-01. Cinema Core dùng một giao dịch PostgreSQL để ghi toàn bộ tập ghế, hold, đơn chờ và kết quả bền vững, cùng các tác dụng của B-01 áp dụng cho xác nhận đó. BFF chuyển lệnh đã xác nhận và phục hồi theo mã lệnh gốc. Buaa chỉ đọc theo quyền và đề xuất. PostgreSQL quyết định quyền ghế, giờ tạo và hạn. Việc dọn hoặc mất thông báo không kéo dài hay tái tạo quyền.
+
+## Technical Context
+
+| Hạng mục | Thiết kế |
+| --- | --- |
+| Runtime và phụ thuộc | Node 24, TypeScript, Core NestJS/Fastify đích, Drizzle/pg, PostgreSQL 16 và Redis theo ADR. Web BFF Next.js. Mobile/Gateway và Buaa dùng cùng ngữ nghĩa khi có nền tương ứng. |
+| Lưu trữ và hợp đồng | Một PostgreSQL logic của Core. Một hợp đồng Zod 4 do B-01/Core sở hữu trong `packages/contracts`. Chỉ khi Agent cần dữ liệu có cấu trúc mới sinh JSON Schema/Pydantic cho phần đọc tối thiểu. |
+| Kiểm thử | Vitest/Testcontainers real PostgreSQL, Web hồi quy/E2E và kiểm hợp đồng, harness phạm vi B-05/B-06, kiểm theo từng cặp kênh, k6 và lỗi tiến trình xác định được mốc. |
+| Hiệu năng và quy mô | Kế thừa ngưỡng B-01/NFR-COR-01: p95 đọc ≤1s, tạo giữ kèm lập đơn ≤2s, lỗi hệ thống <1%. 20 phiên hỗn hợp, ba đợt. NFR-DUR-01 ≤5 phút từng bài. NFR-SEC-01 SES-03 ≤5 giây khi khỏe. |
+| Ràng buộc giao dịch | Tập 1–6 vị trí vật lý, Sweetbox đủ cặp, một hold hiệu lực toàn tài khoản, trước T−5 để tạo mới. Hạn tuyệt đối +300s. Ngân sách transaction tối đa 500 ms theo B-01 D04 riêng với lease chống lặp và timeout HTTP. |
+
+## Constitution Check
+
+| Nguyên tắc | Trước Phase 0 | Sau Phase 1 |
+| --- | --- | --- |
+| I · Cinema Core có thẩm quyền | Spec yêu cầu quyết định và giờ Core. | Cùng transaction/constraints trên đường Redis và fallback. Snapshot, cache và Agent chỉ tiêu thụ kết quả Core. |
+| II · An toàn đặt qua chat | Xác nhận đúng nội dung/phiên bản và danh tính khách theo BR-17. | [Biên Buaa](contracts/booking-seat-hold.md#quyền-và-ranh-giới-kênh) loại credential rộng khỏi cả tiến trình Agent, model và checkpoint. V-11 kiểm đường ghi và nguồn kết quả, giữ bằng chứng ký/mật mã cho trạng thái mua/phát vé ở downstream. |
+| III · Hợp đồng và dữ liệu | Tái dùng biên B-01 và quyền sở hữu từng service. | Một schema hợp đồng và một mô hình lưu riêng Core. Không SQL, FK hay thông tin xác thực chéo service. Kiểm tương thích qua schema và vector thực, không chỉ kiểu TS. |
+| IV · Bản sắc và trợ năng | Thiết kế giao dịch lõi, trình bày thuộc kênh và thiết kế B-01. | Web/Mobile dùng token và chuẩn [DESIGN](../../../DESIGN.md), [trợ năng khi báo trạng thái](../../04-standards/ui-quality.md) và [quy tắc chuyển động](../../04-standards/motion-design.md). Countdown và trạng thái lỗi/chờ/hết hạn có tên đọc được, không chỉ màu. Native UX và thiết kế UI vẫn ở phạm vi kênh. |
+| V · Kiểm chứng | Tài liệu phải truy vết hành vi và kiểm liên kết. | [Quickstart](quickstart.md) chỉ định một suite thật và tiêu chí đo. Bằng chứng tài liệu tách runtime, cắt đổi và thực thi migration. |
+
+Không cần ngoại lệ Constitution v2.0.1. Trạng thái production phụ thuộc các chốt tích hợp ở dưới.
+
+## Đối chiếu B-01 và hiện trạng
+
+- [Spec B-01 đã duyệt](https://github.com/NhiBuaa/movie-booking-agent/blob/43926e900198b4c69e11cceabd624ffd2c72541f/docs/05-specs/010-booking-order/spec.md) tại `43926e900198b4c69e11cceabd624ffd2c72541f`.
+- [Plan B-01 đã duyệt](https://github.com/NhiBuaa/movie-booking-agent/blob/c1cb2166db1c13db814cc37c6c25f995adc4d766/docs/05-specs/010-booking-order/plan.md) và [hợp đồng](https://github.com/NhiBuaa/movie-booking-agent/blob/c1cb2166db1c13db814cc37c6c25f995adc4d766/docs/05-specs/010-booking-order/contracts/booking.md) tại `c1cb2166db1c13db814cc37c6c25f995adc4d766`.
+- [Draft PR #31](https://github.com/NhiBuaa/movie-booking-agent/pull/31) mở và chưa merge khi đối chiếu. HEAD `13ba701d19ee852c373fd23030a9892f55b3094a`; [diff từ Plan đã duyệt](https://github.com/NhiBuaa/movie-booking-agent/compare/c1cb2166db1c13db814cc37c6c25f995adc4d766...13ba701d19ee852c373fd23030a9892f55b3094a) chỉ thêm `tasks.md`. Các cập nhật Analyze về suite quyền phiên, bảo vệ biên mua, chuẩn bị mẫu tải và ba cặp kênh là tín hiệu phối hợp, giữ nguyên baseline Spec/Plan đã duyệt.
+- Main có [Core auth/revocation và runner](../../../services/cinema-core/README.md), [migration 0004](../../../services/cinema-core/src/infrastructure/migrations/0004_identity_revocations.sql), [AuthContext](../../../apps/customer-web/src/server/auth-context.ts) kiểm email và [hold adapter](../../../apps/customer-web/src/server/hold-adapter.ts) dùng Map trong tiến trình. Đường hiện có của Web và guard/harness của Core chưa chứng minh handler giữ ghế bền vững. Nền Agent hiện có schema A-05, Mobile còn cần nền native/Gateway. Đối chiếu nguồn cho từng kênh trước khi dùng làm bằng chứng.
+- B-01 sở hữu contract công khai, bộ điều phối CREATE, quote, đơn/revision, voucher, audit/outbox và nhóm tích hợp có quyền ghi file chung. B-02 cung cấp logic Core theo transaction đang mở: kiểm tập ghế, sắp xếp và chiếm ghế, hạn, kiểm lại quyền và cleanup theo quyền ghế. Một đầu mối B-01/Core hợp nhất DDL, adapter và suite. Khi cùng triển khai, đầu mối đối chiếu baseline, phân trách nhiệm trên cùng diff và chạy kết quả đồng bộ, thay vì tạo hai đường ghi hoặc chạy hai suite độc lập.
+
+## Chặng triển khai và điều kiện kiểm
+
+| Chặng | Kết quả dự kiến và điều kiện chuyển |
+| --- | --- |
+| C1 · Nền Core và nguồn | Một migration kế tiếp theo [mô hình](data-model.md#migration-và-quay-lui) qua owner B-01/Core. Kiểm DB trống, nâng cấp 0004, lỗi giữa chừng và chạy lại. M-03/M-04 cung cấp nguồn suất/version và xác nhận giao thức khóa chung. |
+| C2 · Ghi và phục hồi ở Core | Tích hợp helper B-02 vào CREATE B-01, dùng chung các bề mặt tra cứu. Chứng minh cùng suite trên PostgreSQL thật gồm rollback, Redis suy giảm, tranh chấp, mất phản hồi và restart. Kiểm Identity/A-05 trên handler thật và nhiều điểm Core. |
+| C3 · BFF và kênh | Cắt đổi tuyến mới qua Core sau khi quyền và toàn vẹn được chứng minh. Fixture thử giữ tách biệt. Xác nhận kết quả và đồng hồ theo hợp đồng. Sau khi Mobile/Gateway và executor Buaa có nền, kiểm Web↔Mobile, Web↔Buaa, Mobile↔Buaa riêng. |
+| C4 · Handoff | Kiểm biên B-08, B-05/B-06 bằng trạng thái có thẩm quyền và mô phỏng hợp đồng có kiểm soát. Chủ sở hữu downstream tiếp nhận biên xử lý mua/hủy; thử trạng thái không xác nhận các use case đó đã vận hành. |
+
+**Điều kiện còn mở khi tích hợp.** Identity/Core hòa giải HS256 hiện có với hướng bất đối xứng/JWKS của ADR-0008 và xác minh phạm vi thực tế của quyền CREATE_HOLD/CREATE_ORDER. M-03/M-04 cần cung cấp dữ liệu có version và khóa cùng suất. Tham số kỹ thuật Redis/bảo vệ tải cần đo dưới ngân sách của B-01. Quyền và runner của các kênh cùng downstream phải được xác nhận trước khi đưa ra tuyến thật. Chưa thấy quyết định nghiệp vụ mới cần Product Owner chốt trong Plan này.
+
+## Project Structure
+
+```text
+docs/05-specs/013-atomic-seat-hold/
+├── plan.md
+├── research.md
+├── data-model.md
+├── contracts/booking-seat-hold.md
+└── quickstart.md
+```
+
+`services/cinema-core/src/auth/` và `src/infrastructure/` là nền hiện có. Vị trí dự kiến dùng chung để phối hợp với B-01 là `services/cinema-core/src/booking/order-service.ts`, `seat-allocation.ts`, `hold-expiry.ts`, `services/cinema-core/src/infrastructure/booking.schema.ts` và `services/cinema-core/tests/integration/booking-ticket-transaction.test.ts`. Web dùng BFF booking được quy hoạch trong Plan B-01. `packages/contracts/src/booking/` là vị trí dự kiến cho hợp đồng công khai B-01/Core.
