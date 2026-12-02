@@ -100,7 +100,7 @@ describe('T016 LoginView behavior and validation', () => {
     fireEvent.change(identifierInput, { target: { value: '  Verified@Test.Cinora.Local  ' } });
     fireEvent.change(passwordInput, { target: { value: 'abc123! ' } });
 
-    const submitBtn = screen.getByRole('button', { name: /Đăng Nhập Vào CinoraAgent/i });
+    const submitBtn = screen.getByRole('button', { name: /Đăng Nhập Vào Cinoragent/i });
     fireEvent.click(submitBtn);
 
     await waitFor(() => {
@@ -148,7 +148,7 @@ describe('T016 LoginView behavior and validation', () => {
     fireEvent.change(identifierInput, { target: { value: 'user@cinora.local' } });
     fireEvent.change(passwordInput, { target: { value: 'wrong-pass-123' } });
 
-    const submitBtn = screen.getByRole('button', { name: /Đăng Nhập Vào CinoraAgent/i });
+    const submitBtn = screen.getByRole('button', { name: /Đăng Nhập Vào Cinoragent/i });
     fireEvent.click(submitBtn);
 
     // Loading state disabled immediately
@@ -165,7 +165,7 @@ describe('T016 LoginView behavior and validation', () => {
 
     // Second attempt succeeds -> unsafe external `next` MUST redirect to `/`
     signInSpy.mockResolvedValueOnce(sampleSnapshot);
-    fireEvent.click(screen.getByRole('button', { name: /Đăng Nhập Vào CinoraAgent/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Đăng Nhập Vào Cinoragent/i }));
     await waitFor(() => {
       expect(replaceMock).toHaveBeenCalledWith('/');
     });
@@ -200,7 +200,7 @@ describe('T016 LoginView behavior and validation', () => {
     const googleBtn = screen.getByRole('button', { name: /Tiếp tục với Google/i });
     const appleBtn = screen.getByRole('button', { name: /Tiếp tục với Apple/i });
     const eyeBtn = screen.getByRole('button', { name: /Hiển thị mật khẩu/i });
-    const submitBtn = screen.getByRole('button', { name: /Đăng Nhập Vào CinoraAgent/i });
+    const submitBtn = screen.getByRole('button', { name: /Đăng Nhập Vào Cinoragent/i });
     const identifierInput = screen.getByLabelText(/Email hoặc Số điện thoại/i);
     const passwordInput = screen.getByLabelText(/^Mật khẩu$/i);
     const backLink = screen.getByTestId('subnav-back-btn');

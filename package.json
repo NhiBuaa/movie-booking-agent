@@ -13,8 +13,10 @@
     "test:contracts": "npm test --workspace=@platform/contracts",
     "test:identity": "npm test --workspace=@platform/identity-service",
     "test:identity:unit": "npm run test:unit --workspace=@platform/identity-service",
+    "test:notification": "npm test --workspace=@platform/notification-service",
+    "test:notification:unit": "npm run test:unit --workspace=@platform/notification-service",
     "test:all": "npm run test:contracts && npm run test",
-    "typecheck": "npm run typecheck --workspace=@platform/contracts && npm run typecheck --workspace=@platform/identity-service && npm run typecheck --workspace=apps/customer-web",
+    "typecheck": "npm run typecheck --workspace=@platform/contracts && npm run typecheck --workspace=@platform/identity-service && npm run typecheck --workspace=@platform/notification-service && npm run typecheck --workspace=apps/customer-web",
     "build": "npm run build --workspace=apps/customer-web"
   }
 }

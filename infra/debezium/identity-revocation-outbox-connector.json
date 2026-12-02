@@ -17,7 +17,7 @@
     "slot.name": "debezium_identity_revocation_outbox_slot",
     "snapshot.mode": "initial",
     "snapshot.select.statement.overrides": "public.outbox_events",
-    "snapshot.select.statement.overrides.public.outbox_events": "SELECT \"id\", \"aggregate_type\", \"aggregate_id\", \"event_type\", \"payload\", \"revocation_seq\", \"status\", \"retry_count\", \"last_error\", \"created_at\", \"published_at\" FROM \"public\".\"outbox_events\" WHERE \"aggregate_type\" = 'revocation' AND \"revocation_seq\" IS NOT NULL",
+    "snapshot.select.statement.overrides.public.outbox_events": "SELECT \"id\", \"aggregate_type\", \"aggregate_id\", \"event_type\", \"payload\", \"status\", \"retry_count\", \"last_error\", \"created_at\", \"published_at\", \"revocation_seq\" FROM \"public\".\"outbox_events\" WHERE \"aggregate_type\" = 'revocation' AND \"revocation_seq\" IS NOT NULL",
     "tombstones.on.delete": "false",
     "header.converter": "org.apache.kafka.connect.storage.SimpleHeaderConverter",
     "predicates": "isConnectorHeartbeat",

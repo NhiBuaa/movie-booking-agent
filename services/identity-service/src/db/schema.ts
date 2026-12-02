@@ -570,3 +570,55 @@ export const userRoleAssignmentsRelations = relations(userRoleAssignments, ({ on
     references: [users.id],
   }),
 }));
+
+export const emailVerificationRequestReceipts = pgTable(
+  'email_verification_request_receipts',
+  {
+    id: uuid('id').primaryKey(),
+    encryptedInput: text('encrypted_input').notNull(),
+    receivedAt: timestamp('received_at', { withTimezone: true, mode: 'date' }).notNull(),
+    availableAt: timestamp('available_at', { withTimezone: true, mode: 'date' }).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }).notNull(),
+    attempts: integer('attempts').notNull().default(0),
+  },
+  (table) => [
+    check('evrr_attempts_check', sql`${table.attempts} BETWEEN 0 AND 4`),
+    index('idx_evrr_available_at').on(table.availableAt, table.id),
+    index('idx_evrr_expires_at').on(table.expiresAt),
+  ]
+);
+
+export const emailVerificationChallenges = pgTable(
+  'email_verification_challenges',
+  {
+    id: uuid('id').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    purpose: text('purpose').notNull().default('EMAIL_VERIFICATION'),
+    emailSnapshot: text('email_snapshot').notNull(),
+    emailVersion: integer('email_version').notNull(),
+    otpHmac: text('otp_hmac').notNull(),
+    status: text('status').notNull().default('PENDING'),
+    failedAttempts: integer('failed_attempts').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(5),
+    issuedAt: timestamp('issued_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }).notNull(),
+    consumedAt: timestamp('consumed_at', { withTimezone: true, mode: 'date' }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'date' }),
+    supersededAt: timestamp('superseded_at', { withTimezone: true, mode: 'date' }),
+  },
+  (table) => [
+    check(
+      'evc_status_check',
+      sql`${table.status} IN ('PENDING', 'CONSUMED', 'REVOKED', 'SUPERSEDED')`
+    ),
+    check('evc_attempts_check', sql`${table.failedAttempts} >= 0 AND ${table.failedAttempts} <= ${table.maxAttempts}`),
+    uniqueIndex('idx_evc_one_pending_per_user')
+      .on(table.userId, table.purpose)
+      .where(sql`${table.status} = 'PENDING'`),
+    index('idx_evc_user_issued_at').on(table.userId, table.purpose, table.issuedAt),
+  ]
+);
+
+

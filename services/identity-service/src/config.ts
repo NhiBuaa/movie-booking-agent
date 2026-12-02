@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+
 export interface IdentityConfig {
   nodeEnv: 'development' | 'test' | 'production';
   port: number;
@@ -7,21 +9,26 @@ export interface IdentityConfig {
   redisUrl: string;
   betterAuthSecret: string;
   rateLimitHmacSecret: string;
+  otpHmacSecret: string;
   emailQuotaHmacKey: string;
   mfaRecoveryHmacKey: string;
   claimCheckEncryptionKey: string;
   claimCheckInternalKey: string;
   internalServiceKey: string;
   internalNetworkCidrs: string[];
+  strictVerificationLimiter: boolean;
   trustedWebOrigins: string[];
   trustedNativeSchemes: string[];
   trustProxy: boolean;
+  claimCheckServiceKey?: string;
+  tlsCertPem?: string;
+  tlsKeyPem?: string;
+  auditCollectorUrl?: string;
   isTestMode: boolean;
   bodyLimitBytes: number;
   a03MaxLoginBodyBytes: number;
   a04MaxMutationBodyBytes: number;
   claimCheckRetentionAfterExpiryMinutes: number;
-  auditCollectorUrl?: string;
   argon2MaxConcurrency: number;
   enableDiagnosticExport: boolean;
 }
@@ -161,6 +168,26 @@ function parsePositiveIntInRange(raw: string | undefined, envName: string, fallb
   return parsed;
 }
 
+function loadOptionalPem(pemEnv: string | undefined, fileEnv: string | undefined, label: string): string | undefined {
+  if (pemEnv && pemEnv.trim().length > 0) {
+    return pemEnv.trim();
+  }
+  if (fileEnv && fileEnv.trim().length > 0) {
+    try {
+      const content = fs.readFileSync(fileEnv.trim(), 'utf8').trim();
+      if (!content) {
+        throw new Error(`${label} file is empty.`);
+      }
+      return content;
+    } catch (err) {
+      throw new Error(
+        `Unable to load ${label} from ${fileEnv.trim()}: ${err instanceof Error ? err.message : 'read error'}`
+      );
+    }
+  }
+  return undefined;
+}
+
 const ALLOWED_BIND_HOSTS = new Set(['127.0.0.1', '::1', 'localhost', '0.0.0.0'] as const);
 
 function parseBindHost(raw: string | undefined): '127.0.0.1' | '::1' | 'localhost' | '0.0.0.0' {
@@ -212,13 +239,6 @@ export function loadIdentityConfig(env: NodeJS.ProcessEnv = process.env): Identi
     isTestMode,
     'test-only-claim-check-encrypt-key-32-chars'
   );
-  const claimCheckInternalKey = resolveOptionalTestSecret(
-    env,
-    'IDENTITY_CLAIM_CHECK_INTERNAL_KEY',
-    'CLAIM_CHECK_INTERNAL_KEY',
-    isTestMode,
-    'test-only-claim-check-internal-key-32-chr'
-  );
   const internalServiceKey = resolveOptionalTestSecret(
     env,
     'IDENTITY_INTERNAL_SERVICE_KEY',
@@ -226,11 +246,47 @@ export function loadIdentityConfig(env: NodeJS.ProcessEnv = process.env): Identi
     isTestMode,
     'test-only-internal-service-key-min-32-chars'
   );
+  const rawA04ClaimKey = env.IDENTITY_CLAIM_CHECK_INTERNAL_KEY ?? env.CLAIM_CHECK_INTERNAL_KEY;
+  const rawA02ClaimKey = env.CLAIM_CHECK_SERVICE_KEY;
+  const claimCheckServiceKey =
+    rawA02ClaimKey !== undefined && rawA02ClaimKey.trim().length > 0
+      ? requireSecret(rawA02ClaimKey, 'CLAIM_CHECK_SERVICE_KEY')
+      : nodeEnv === 'production' && !rawA04ClaimKey?.trim()
+        ? requireSecret(undefined, 'CLAIM_CHECK_SERVICE_KEY')
+        : undefined;
+
+  const claimCheckInternalKey =
+    rawA04ClaimKey !== undefined && rawA04ClaimKey.trim().length > 0
+      ? requireSecret(rawA04ClaimKey, 'IDENTITY_CLAIM_CHECK_INTERNAL_KEY')
+      : claimCheckServiceKey ??
+        resolveOptionalTestSecret(
+          env,
+          'IDENTITY_CLAIM_CHECK_INTERNAL_KEY',
+          'CLAIM_CHECK_SERVICE_KEY',
+          isTestMode,
+          'test-only-claim-check-internal-key-32-chr'
+        );
+
+  if (internalServiceKey && claimCheckServiceKey && (internalServiceKey === claimCheckServiceKey || claimCheckServiceKey === betterAuthSecret)) {
+    throw new Error('CLAIM_CHECK_SERVICE_KEY must be distinct from INTERNAL_SERVICE_KEY and BETTER_AUTH_SECRET.');
+  }
   if (claimCheckInternalKey === betterAuthSecret || claimCheckInternalKey === internalServiceKey) {
     throw new Error(
-      'IDENTITY_CLAIM_CHECK_INTERNAL_KEY must remain strictly separated from BETTER_AUTH_SECRET and IDENTITY_INTERNAL_SERVICE_KEY.'
+      'IDENTITY_CLAIM_CHECK_INTERNAL_KEY must remain strictly distinct from BETTER_AUTH_SECRET and IDENTITY_INTERNAL_SERVICE_KEY.'
     );
   }
+
+  const rawOtpHmacSecret = env.OTP_HMAC_SECRET?.trim();
+  const otpHmacSecret =
+    rawOtpHmacSecret && rawOtpHmacSecret.length > 0
+      ? requireSecret(rawOtpHmacSecret, 'OTP_HMAC_SECRET')
+      : nodeEnv === 'production'
+        ? requireSecret(undefined, 'OTP_HMAC_SECRET')
+        : `${betterAuthSecret}:dev-otp-hmac-key`;
+  const strictVerificationLimiter =
+    env.EMAIL_VERIFICATION_STRICT_LIMITER !== undefined
+      ? env.EMAIL_VERIFICATION_STRICT_LIMITER === 'true'
+      : true;
 
   const internalNetworkCidrs = parseCidrList(env.IDENTITY_INTERNAL_NETWORK_CIDRS ?? env.INTERNAL_NETWORK_CIDRS);
   const a03MaxLoginBodyBytes = parsePositiveIntInRange(
@@ -254,12 +310,29 @@ export function loadIdentityConfig(env: NodeJS.ProcessEnv = process.env): Identi
     15,
     1440
   );
-  const auditCollectorUrl =
-    env.IDENTITY_AUDIT_COLLECTOR_URL && env.IDENTITY_AUDIT_COLLECTOR_URL.trim().length > 0
-      ? requireUrl(env.IDENTITY_AUDIT_COLLECTOR_URL, 'IDENTITY_AUDIT_COLLECTOR_URL', ['http:', 'https:'])
-      : undefined;
   const trustedWebOrigins = parseExactOrigins(env.IDENTITY_TRUSTED_WEB_ORIGINS, 'IDENTITY_TRUSTED_WEB_ORIGINS');
   const trustedNativeSchemes = parseNativeSchemes(env.IDENTITY_TRUSTED_NATIVE_SCHEMES);
+
+  const tlsCertPem = loadOptionalPem(env.IDENTITY_TLS_CERT_PEM, env.IDENTITY_TLS_CERT_FILE, 'IDENTITY_TLS_CERT');
+  const tlsKeyPem = loadOptionalPem(env.IDENTITY_TLS_KEY_PEM, env.IDENTITY_TLS_KEY_FILE, 'IDENTITY_TLS_KEY');
+  if ((nodeEnv === 'production' || tlsCertPem || tlsKeyPem) && (!tlsCertPem || !tlsKeyPem)) {
+    throw new Error('Both IDENTITY_TLS_CERT_FILE and IDENTITY_TLS_KEY_FILE must be provided together.');
+  }
+
+  const auditCollectorUrl =
+    env.IDENTITY_AUDIT_COLLECTOR_URL && env.IDENTITY_AUDIT_COLLECTOR_URL.trim().length > 0
+      ? requireUrl(
+          env.IDENTITY_AUDIT_COLLECTOR_URL,
+          'IDENTITY_AUDIT_COLLECTOR_URL',
+          nodeEnv === 'production' ? ['https:'] : ['http:', 'https:']
+        )
+      : undefined;
+  if (auditCollectorUrl) {
+    const parsedAuditUrl = new URL(auditCollectorUrl);
+    if (parsedAuditUrl.protocol === 'http:' && !isLoopbackHostname(parsedAuditUrl.hostname)) {
+      throw new Error('IDENTITY_AUDIT_COLLECTOR_URL may use http:// only on loopback hosts.');
+    }
+  }
 
   const bindHost = parseBindHost(env.IDENTITY_BIND_HOST);
   const port = Number.parseInt(env.IDENTITY_PORT ?? (parsedBase.port || '4010'), 10);
@@ -282,21 +355,26 @@ export function loadIdentityConfig(env: NodeJS.ProcessEnv = process.env): Identi
     redisUrl,
     betterAuthSecret,
     rateLimitHmacSecret,
+    otpHmacSecret,
     emailQuotaHmacKey,
     mfaRecoveryHmacKey,
     claimCheckEncryptionKey,
     claimCheckInternalKey,
     internalServiceKey,
     internalNetworkCidrs,
+    strictVerificationLimiter,
     trustedWebOrigins,
     trustedNativeSchemes,
     trustProxy: env.IDENTITY_TRUST_PROXY === 'true',
+    ...(claimCheckServiceKey ? { claimCheckServiceKey } : {}),
+    ...(tlsCertPem ? { tlsCertPem } : {}),
+    ...(tlsKeyPem ? { tlsKeyPem } : {}),
+    ...(auditCollectorUrl ? { auditCollectorUrl } : {}),
     isTestMode,
     bodyLimitBytes: a03MaxLoginBodyBytes,
     a03MaxLoginBodyBytes,
     a04MaxMutationBodyBytes,
     claimCheckRetentionAfterExpiryMinutes,
-    ...(auditCollectorUrl ? { auditCollectorUrl } : {}),
     argon2MaxConcurrency: FIXED_ARGON2_MAX_CONCURRENCY,
     enableDiagnosticExport: false,
   };

@@ -54,7 +54,7 @@ test.describe('T034 Profile S27, /help Q163, Dual-OTP Paste, Password Modal Esca
       await tab1.goto(`${stack.webBaseUrl}/auth/login?next=%2Fprofile`);
       await tab1.getByLabel(/Email hoặc Số điện thoại/i).fill(mfaEmail);
       await tab1.getByLabel(/^Mật khẩu$/i).fill(mfaPassword);
-      await tab1.getByRole('button', { name: /Đăng Nhập Vào CinoraAgent/i }).click();
+      await tab1.getByRole('button', { name: /Đăng Nhập Vào Cinoragent/i }).click();
       await expect(tab1.getByTestId('login-mfa-step')).toBeVisible();
       await expect(tab1).toHaveURL(/\/auth\/login/);
       expect(await stack.countActiveSessions(mfaEmail)).toBe(0);
@@ -116,14 +116,14 @@ test.describe('T034 Profile S27, /help Q163, Dual-OTP Paste, Password Modal Esca
       await raceTab1.goto(`${stack.webBaseUrl}/auth/login?next=%2Fprofile`);
       await raceTab1.getByLabel(/Email hoặc Số điện thoại/i).fill(mfaEmail);
       await raceTab1.getByLabel(/^Mật khẩu$/i).fill(mfaPassword);
-      await raceTab1.getByRole('button', { name: /Đăng Nhập Vào CinoraAgent/i }).click();
+      await raceTab1.getByRole('button', { name: /Đăng Nhập Vào Cinoragent/i }).click();
       await expect(raceTab1.getByTestId('login-mfa-step')).toBeVisible();
 
       // Tab 2 signs in as verified.customer (updates cinora.auth.coord.v1 epoch & session cookie)
       await raceTab2.goto(`${stack.webBaseUrl}/auth/login?next=%2Fprofile`);
       await raceTab2.getByLabel(/Email hoặc Số điện thoại/i).fill(otherEmail);
       await raceTab2.getByLabel(/^Mật khẩu$/i).fill(otherPassword);
-      await raceTab2.getByRole('button', { name: /Đăng Nhập Vào CinoraAgent/i }).click();
+      await raceTab2.getByRole('button', { name: /Đăng Nhập Vào Cinoragent/i }).click();
       await raceTab2.waitForURL(`${stack.webBaseUrl}/profile`);
       await expect(raceTab2.getByTestId('profile-email-display')).toContainText(otherEmail);
 
@@ -170,7 +170,7 @@ test.describe('T034 Profile S27, /help Q163, Dual-OTP Paste, Password Modal Esca
     await page.goto(`${stack.webBaseUrl}/auth/login?next=%2Fprofile`);
     await page.getByLabel(/Email hoặc Số điện thoại/i).fill('verified.customer@test.cinora.local');
     await page.getByLabel(/^Mật khẩu$/i).fill('correct horse battery staple');
-    await page.getByRole('button', { name: /Đăng Nhập Vào CinoraAgent/i }).click();
+    await page.getByRole('button', { name: /Đăng Nhập Vào Cinoragent/i }).click();
     await page.waitForURL(`${stack.webBaseUrl}/profile`);
     await expect(page.getByTestId('profile-email-display')).toContainText('verified.customer@test.cinora.local');
 

@@ -1015,6 +1015,11 @@ describe('T027 & T028: Email Change Endpoints & Notification Claim Check v2 Live
          VALUES ($1, $2, 'CLAIM_CHECK', $3, 'EMAIL_VERIFICATION', 'claimv2@example.com', 1, 'PENDING', $4::timestamptz, $5::timestamptz, $5::timestamptz)`,
         [v1VerifId, `a02:${v1VerifId}`, uid, v1Exp, fakeNow]
       );
+      await env.pool.query(
+        `INSERT INTO "email_verification_challenges" ("id", "user_id", "purpose", "email_snapshot", "email_version", "otp_hmac", "status", "issued_at", "expires_at")
+         VALUES ($1, $2, 'EMAIL_VERIFICATION', 'claimv2@example.com', 1, $3, 'PENDING', $4::timestamptz, $5::timestamptz)`,
+        [v1VerifId, uid, '0'.repeat(64), fakeNow, v1Exp]
+      );
       const sealedV1 = sealClaimCheckPayload({
         encryptionKeySecret: runtime.config.claimCheckEncryptionKey,
         claimId: v1ClaimId,

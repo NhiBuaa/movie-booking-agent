@@ -1,12 +1,13 @@
 services:
   postgres:
     image: postgres:16-alpine
+    command: ["postgres", "-c", "wal_level=logical", "-c", "max_wal_senders=4", "-c", "max_replication_slots=4"]
     environment:
       POSTGRES_USER: ${DEV_POSTGRES_USER:-identity_dev}
       POSTGRES_PASSWORD: ${DEV_POSTGRES_PASSWORD:-identity_dev_local_pass}
       POSTGRES_DB: ${DEV_POSTGRES_DB:-identity_dev_test}
     ports:
-      - "${DEV_POSTGRES_PORT:-5433}:5432"
+      - "127.0.0.1:${DEV_POSTGRES_PORT:-5433}:5432"
     volumes:
       - dev_pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -18,7 +19,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "${DEV_REDIS_PORT:-6380}:6379"
+      - "127.0.0.1:${DEV_REDIS_PORT:-6380}:6379"
     volumes:
       - dev_redis_data:/data
     healthcheck:
@@ -71,23 +72,29 @@ services:
       IDENTITY_REDIS_URL: redis://redis:6379/0
       BETTER_AUTH_SECRET: ${DEV_BETTER_AUTH_SECRET:-dev_only_better_auth_secret_min_32_characters_ok}
       IDENTITY_RATE_LIMIT_HMAC_SECRET: ${DEV_RATE_LIMIT_HMAC_SECRET:-dev_only_rate_limit_hmac_secret_32_characters}
+      OTP_HMAC_SECRET: ${OTP_HMAC_SECRET:-dev-only-otp-hmac-secret-change-in-prod-min-32}
+      CLAIM_CHECK_ENCRYPTION_KEY: ${CLAIM_CHECK_ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      EMAIL_VERIFICATION_STRICT_LIMITER: ${EMAIL_VERIFICATION_STRICT_LIMITER:-true}
+      INTERNAL_SERVICE_KEY: ${DEV_INTERNAL_SERVICE_KEY:-dev_only_internal_service_key_32_characters_ok}
+      CLAIM_CHECK_SERVICE_KEY: ${DEV_CLAIM_CHECK_SERVICE_KEY:-dev_only_claim_check_service_key_32_characters}
       IDENTITY_TRUSTED_WEB_ORIGINS: ${DEV_TRUSTED_WEB_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       IDENTITY_TRUSTED_NATIVE_SCHEMES: cinora-customer://,exp://
       IDENTITY_EMAIL_QUOTA_HMAC_KEY: ${DEV_IDENTITY_EMAIL_QUOTA_HMAC_KEY:-dev_only_email_quota_hmac_key_32_chars_min}
       IDENTITY_MFA_RECOVERY_HMAC_KEY: ${DEV_IDENTITY_MFA_RECOVERY_HMAC_KEY:-dev_only_mfa_recovery_hmac_key_32_chars_min}
       IDENTITY_CLAIM_CHECK_ENCRYPTION_KEY: ${DEV_IDENTITY_CLAIM_CHECK_ENCRYPTION_KEY:-dev_only_claim_check_encryption_key_32_ch}
       IDENTITY_CLAIM_CHECK_INTERNAL_KEY: ${DEV_IDENTITY_CLAIM_CHECK_INTERNAL_KEY:-dev_only_claim_check_internal_key_32_chars}
-      IDENTITY_INTERNAL_SERVICE_KEY: ${DEV_IDENTITY_INTERNAL_SERVICE_KEY:-dev_only_internal_service_key_32_chars_min}
+      IDENTITY_INTERNAL_SERVICE_KEY: ${DEV_IDENTITY_INTERNAL_SERVICE_KEY:-${DEV_INTERNAL_SERVICE_KEY:-dev_only_internal_service_key_32_characters_ok}}
       IDENTITY_INTERNAL_NETWORK_CIDRS: ${DEV_IDENTITY_INTERNAL_NETWORK_CIDRS:-127.0.0.1/32,::1/128,172.16.0.0/12}
       A04_MAX_MUTATION_BODY_BYTES: ${DEV_A04_MAX_MUTATION_BODY_BYTES:-327680}
       A03_MAX_LOGIN_BODY_BYTES: ${DEV_A03_MAX_LOGIN_BODY_BYTES:-16384}
       CLAIM_CHECK_RETENTION_AFTER_EXPIRY_MINUTES: ${DEV_CLAIM_CHECK_RETENTION_AFTER_EXPIRY_MINUTES:-60}
     ports:
-      - "${DEV_IDENTITY_PORT:-4010}:4010"
+      - "127.0.0.1:${DEV_IDENTITY_PORT:-4010}:4010"
     volumes:
       - ./services/identity-service/src:/app/services/identity-service/src:ro
       - ./services/identity-service/drizzle:/app/services/identity-service/drizzle:ro
       - ./services/identity-service/assets:/app/services/identity-service/assets:ro
+      - ./services/identity-service/data:/app/services/identity-service/data:ro
       - ./packages/contracts/src:/app/packages/contracts/src:ro
     command: ["node", "--watch", "src/runtime.ts"]
     healthcheck:
@@ -114,14 +121,15 @@ services:
       NEXT_TELEMETRY_DISABLED: "1"
       WATCHPACK_POLLING: ${WATCHPACK_POLLING:-true}
       IDENTITY_SERVICE_URL: http://identity-service:4010
+      TRUST_PROXY: "true"
+      VERIFICATION_INGRESS_KEY: ${DEV_VERIFICATION_INGRESS_KEY:-dev_only_verification_ingress_key_32_characters}
       WEB_ALLOWED_ORIGINS: ${DEV_TRUSTED_WEB_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       IDENTITY_TRUSTED_WEB_ORIGINS: ${DEV_TRUSTED_WEB_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      INTERNAL_SERVICE_KEY: ${DEV_INTERNAL_SERVICE_KEY:-dev_only_internal_service_key_32_characters_ok}
       CINEMA_CORE_WEBHOOK_SECRET: ${DEV_CINEMA_CORE_WEBHOOK_SECRET:-dev_only_cinema_core_webhook_secret_32_chars}
       CINEMA_CORE_TICKET_SECRET: ${DEV_CINEMA_CORE_TICKET_SECRET:-dev_only_cinema_core_ticket_secret_32_chars_ok}
       A04_MAX_MUTATION_BODY_BYTES: ${DEV_A04_MAX_MUTATION_BODY_BYTES:-327680}
       A03_MAX_LOGIN_BODY_BYTES: ${DEV_A03_MAX_LOGIN_BODY_BYTES:-16384}
-    ports:
-      - "${DEV_WEB_PORT:-3000}:3000"
     volumes:
       - ./apps/customer-web/src:/app/apps/customer-web/src
       - ./apps/customer-web/public:/app/apps/customer-web/public:ro
@@ -130,6 +138,171 @@ services:
       identity-service:
         condition: service_healthy
 
+  caddy:
+    image: caddy:2-alpine
+    environment:
+      SITE_ADDRESS: ":80"
+      VERIFICATION_INGRESS_KEY: ${DEV_VERIFICATION_INGRESS_KEY:-dev_only_verification_ingress_key_32_characters}
+    ports:
+      - "${DEV_WEB_BIND_HOST:-127.0.0.1}:${DEV_WEB_PORT:-3000}:80"
+    volumes:
+      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      customer-web:
+        condition: service_started
+
+  notification-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${DEV_NOTIFICATION_POSTGRES_USER:-notification_dev}
+      POSTGRES_PASSWORD: ${DEV_NOTIFICATION_POSTGRES_PASSWORD:-notification_dev_local_pass}
+      POSTGRES_DB: ${DEV_NOTIFICATION_POSTGRES_DB:-notification_dev}
+    ports:
+      - "127.0.0.1:${DEV_NOTIFICATION_POSTGRES_PORT:-5434}:5432"
+    volumes:
+      - dev_notification_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  kafka:
+    image: apache/kafka:3.9.0
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: "broker,controller"
+      KAFKA_LISTENERS: "PLAINTEXT://:9092,CONTROLLER://:9093"
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://kafka:9092"
+      KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@kafka:9093"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_LOG_DIRS: "/var/lib/kafka/data"
+      CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+    ports:
+      - "127.0.0.1:${DEV_KAFKA_PORT:-9092}:9092"
+    volumes:
+      - dev_kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+
+  debezium-connect:
+    image: quay.io/debezium/connect:3.0
+    environment:
+      BOOTSTRAP_SERVERS: kafka:9092
+      GROUP_ID: "1"
+      CONFIG_STORAGE_TOPIC: "connect_configs"
+      OFFSET_STORAGE_TOPIC: "connect_offsets"
+      STATUS_STORAGE_TOPIC: "connect_statuses"
+      CONFIG_STORAGE_REPLICATION_FACTOR: "1"
+      OFFSET_STORAGE_REPLICATION_FACTOR: "1"
+      STATUS_STORAGE_REPLICATION_FACTOR: "1"
+      KEY_CONVERTER: "org.apache.kafka.connect.storage.StringConverter"
+      VALUE_CONVERTER: "org.apache.kafka.connect.json.JsonConverter"
+      CONNECT_CONFIG_PROVIDERS: "env"
+      CONNECT_CONFIG_PROVIDERS_ENV_CLASS: "org.apache.kafka.common.config.provider.EnvVarConfigProvider"
+      CONNECT_CONFIG_PROVIDERS_ENV_PARAM_ALLOWLIST_PATTERN: "^IDENTITY_CDC_PASSWORD$"
+      IDENTITY_CDC_PASSWORD: ${DEV_IDENTITY_CDC_PASSWORD:-identity_cdc_dev_local_pass_minimum_32}
+    ports:
+      - "127.0.0.1:${DEV_DEBEZIUM_PORT:-8083}:8083"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8083/connectors >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+  identity-cdc-provision:
+    image: postgres:16-alpine
+    restart: "no"
+    environment:
+      PGHOST: postgres
+      PGDATABASE: ${DEV_POSTGRES_DB:-identity_dev_test}
+      PGUSER: ${DEV_POSTGRES_USER:-identity_dev}
+      PGPASSWORD: ${DEV_POSTGRES_PASSWORD:-identity_dev_local_pass}
+      IDENTITY_CDC_PASSWORD: ${DEV_IDENTITY_CDC_PASSWORD:-identity_cdc_dev_local_pass_minimum_32}
+    volumes:
+      - ./infra/debezium/provision-identity-cdc.sql:/provision-identity-cdc.sql:ro
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        if [ "$${#IDENTITY_CDC_PASSWORD}" -lt 32 ] || [ "$$IDENTITY_CDC_PASSWORD" = "$$PGPASSWORD" ]; then
+          echo "IDENTITY_CDC_PASSWORD must be independent and at least 32 characters" >&2
+          exit 1
+        fi
+        psql -X -q --single-transaction --set ON_ERROR_STOP=1 --file /provision-identity-cdc.sql >/dev/null 2>&1 ||
+          { echo "Identity CDC role provisioning failed" >&2; exit 1; }
+    depends_on:
+      identity-migrate:
+        condition: service_completed_successfully
+
+  debezium-init:
+    image: node:24.19.0-slim
+    restart: "no"
+    environment:
+      DEBEZIUM_CONNECT_URL: http://debezium-connect:8083
+      IDENTITY_DB_HOST: postgres
+      IDENTITY_DB_NAME: ${DEV_POSTGRES_DB:-identity_dev_test}
+    volumes:
+      - ./infra/debezium:/debezium:ro
+    entrypoint: ["node", "/debezium/register-connectors.mjs"]
+    depends_on:
+      debezium-connect:
+        condition: service_healthy
+      identity-cdc-provision:
+        condition: service_completed_successfully
+
+  notification-service:
+    build:
+      context: .
+      dockerfile: services/notification-service/Dockerfile
+      target: dev
+    environment:
+      NODE_ENV: development
+      NOTIFICATION_BIND_HOST: "0.0.0.0"
+      NOTIFICATION_PORT: "4020"
+      NOTIFICATION_DATABASE_URL: postgresql://${DEV_NOTIFICATION_POSTGRES_USER:-notification_dev}:${DEV_NOTIFICATION_POSTGRES_PASSWORD:-notification_dev_local_pass}@notification-db:5432/${DEV_NOTIFICATION_POSTGRES_DB:-notification_dev}
+      IDENTITY_INTERNAL_URL: ${IDENTITY_INTERNAL_URL:-http://identity-service:4010}
+      IDENTITY_INTERNAL_ALLOW_DEV_HTTP: ${IDENTITY_INTERNAL_ALLOW_DEV_HTTP:-true}
+      CLAIM_CHECK_SERVICE_KEY: ${DEV_CLAIM_CHECK_SERVICE_KEY:-dev_only_claim_check_service_key_32_characters}
+      KAFKA_BROKERS: kafka:9092
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RESEND_FROM_EMAIL: ${RESEND_FROM_EMAIL:-}
+      RESEND_WEBHOOK_SECRET: ${RESEND_WEBHOOK_SECRET:-}
+    ports:
+      - "127.0.0.1:${DEV_NOTIFICATION_PORT:-4020}:4020"
+    volumes:
+      - ./services/notification-service/src:/app/services/notification-service/src:ro
+      - ./services/notification-service/drizzle:/app/services/notification-service/drizzle:ro
+      - ./packages/contracts/src:/app/packages/contracts/src:ro
+    command: ["node", "--watch", "src/runtime.ts"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4020/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      start_period: 15s
+      retries: 5
+    depends_on:
+      notification-db:
+        condition: service_healthy
+      identity-service:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
 volumes:
   dev_pg_data:
   dev_redis_data:
+  dev_notification_pg_data:
+  dev_kafka_data:

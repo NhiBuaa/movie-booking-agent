@@ -75,6 +75,8 @@ export async function startIsolatedIdentityEnvironment(
             'email_change_recipient_locks',
             'email_change_recipient_intent_ledger',
             'email_change_user_quota_ledger',
+            'email_verification_challenges',
+            'email_verification_request_receipts',
             'password_recovery_reset_grants',
             'two_factor_challenges',
             'two_factor_backup_codes',

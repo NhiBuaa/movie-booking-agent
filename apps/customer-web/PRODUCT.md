@@ -74,7 +74,7 @@ vẫn là mặc định và dữ liệu/đường lệnh giao dịch thuộc Cor
 
 ## Brand Commitments
 
-Tên nền tảng là Movie Booking Platform; metadata Web hiện dùng CinoraAgent và tên trợ lý Buaa AI.
+Tên thương hiệu của nền tảng là Cinoragent. Trợ lý có tên Buaa AI.
 Kế thừa bản sắc Ferrari Dark Cinema — Cinematic Kinetic Editorial tại [DESIGN.md](../../DESIGN.md) và token dùng chung;
 không tạo bộ nhận diện riêng trong tài liệu này. Tên bản sắc không chứng minh quan hệ với thương hiệu
 bên ngoài hoặc quyền sử dụng tài sản của họ.
@@ -83,10 +83,11 @@ bên ngoài hoặc quyền sử dụng tài sản của họ.
 
 - Web đã có màn hình và dữ liệu mẫu; ảnh nằm trong [artworks](public/images/artworks/),
   [cinemas](public/images/cinemas/) và [icons](public/icons/).
-- [CONTEXT.md](../../CONTEXT.md), [đặc tả BFF](../../docs/05-specs/002-web-bff-routes/spec.md)
-  và [đặc tả A-03](../../docs/05-specs/006-customer-login/spec.md) phân biệt phần đã xác thực thật với phần còn mô phỏng:
-  đăng nhập và phiên khách hàng Web đã nối tới `services/identity-service` cùng `AuthContext` kiểm tra phía máy chủ,
-  trong khi adapter hold/đơn/thanh toán vẫn dùng bộ nhớ tiến trình và chưa tích hợp Core, LLM, email hoặc thanh toán thật.
+- [CONTEXT.md](../../CONTEXT.md), [đặc tả BFF](../../docs/05-specs/002-web-bff-routes/spec.md),
+  [đặc tả A-03](../../docs/05-specs/006-customer-login/spec.md) và
+  [đặc tả A-01](../../docs/05-specs/007-customer-registration/spec.md) phân biệt phần đã xác thực thật với phần còn mô phỏng:
+  đăng nhập (`/auth/login`) và đăng ký (`/auth/register`, `POST /api/auth/register`) khách hàng Web đã nối tới `services/identity-service` cùng `AuthContext` kiểm tra phía máy chủ.
+  [A-02 Giai đoạn 1](../../docs/05-specs/009-email-verification/spec.md) trên checkout tính năng thêm gửi lại sau đăng ký, xác minh tại `/auth/verify-email` và từ Hồ sơ, cùng bước quay lại chọn ghế sau xác minh. Cổng xác minh tại API Web dùng phiên Identity. Adapter hold/đơn/thanh toán vẫn dùng bộ nhớ tiến trình và đồng bộ `loyalty_members` phía Core còn mở.
 - Màn hình, dữ liệu/ảnh mẫu và hợp đồng không chứng minh đối tác rạp, quyền nội dung,
   lời chứng thực của khách hàng, hiệu năng hay giao dịch thật. Init không tái kiểm chứng runtime.
 

@@ -95,18 +95,41 @@ describe('T008 & T009 Incremental A-04 migrations across 0000/0001/0002 baseline
         [verId, `pwd-reset:${uid}`, 'a'.repeat(64)]
       );
 
-      // Run 0003 & 0004
+      await runIdentityMigrations(env.databaseUrl);
+      await env.resetDb();
+    } finally {
+      await fs.rm(slice2, { recursive: true, force: true });
+    }
+
+    // 4. Test clean upgrade directly from A-02 0006 snapshot -> 0007/0008
+    await env.pool.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public; DROP SCHEMA IF EXISTS drizzle CASCADE;');
+    const slice6 = await prepareSliceDir(6);
+    try {
+      await runIdentityMigrations(env.databaseUrl, slice6);
+
+      const uid = generateUUIDv7();
+      const verId = generateUUIDv7();
+      await env.pool.query(
+        'INSERT INTO "users" ("id", "name", "email", "email_verified") VALUES ($1, $2, $3, true)',
+        [uid, 'A02 Legacy User', 'a02-legacy@example.com']
+      );
+      await env.pool.query(
+        'INSERT INTO "verifications" ("id", "identifier", "value", "expires_at") VALUES ($1, $2, $3, clock_timestamp() + interval \'15 minutes\')',
+        [verId, `pwd-reset:${uid}`, 'a'.repeat(64)]
+      );
+
+      // Run 0007 & 0008 atop 0006
       await runIdentityMigrations(env.databaseUrl);
 
-      // Simulate inserting legacy NULL issued_credential_version OTP + grant, then re-verify idempotent 0003 SQL statement semantics:
+      // Simulate inserting legacy NULL issued_credential_version OTP, then re-verify idempotent 0007 SQL statement semantics:
       await env.pool.query(
         `UPDATE "verifications"
             SET "user_id" = $1, "purpose" = 'PASSWORD_RESET', "status" = 'PENDING', "issued_credential_version" = NULL
           WHERE "id" = $2`,
         [uid, verId]
       );
-      const mig0003 = await fs.readFile(path.join(MIGRATIONS_DIR, '0003_profile_password_foundation.sql'), 'utf8');
-      for (const stmt of mig0003.split('--> statement-breakpoint')) {
+      const mig0007 = await fs.readFile(path.join(MIGRATIONS_DIR, '0007_profile_password_foundation.sql'), 'utf8');
+      for (const stmt of mig0007.split('--> statement-breakpoint')) {
         const trimmed = stmt.trim();
         if (trimmed) await env.pool.query(trimmed);
       }
@@ -120,7 +143,7 @@ describe('T008 & T009 Incremental A-04 migrations across 0000/0001/0002 baseline
         revocation_reason: 'CREDENTIAL_VERSION_MIGRATION',
       });
     } finally {
-      await fs.rm(slice2, { recursive: true, force: true });
+      await fs.rm(slice6, { recursive: true, force: true });
     }
   });
 

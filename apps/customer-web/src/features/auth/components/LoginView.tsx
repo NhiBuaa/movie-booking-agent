@@ -531,7 +531,7 @@ export const LoginView: React.FC = () => {
           disabled={isLoading}
           aria-describedby={isLoading ? statusId : undefined}
         >
-          <span>{isLoading ? 'Đang xác thực...' : 'Đăng Nhập Vào CinoraAgent'}</span>
+          <span>{isLoading ? 'Đang xác thực...' : 'Đăng Nhập Vào Cinoragent'}</span>
         </button>
 
         {isLoading && (
@@ -553,7 +553,7 @@ export const LoginView: React.FC = () => {
       <p className={styles.termsText}>
         Bằng việc tiếp tục đăng nhập, bạn đồng ý với{' '}
         <Link href="/help">Điều khoản dịch vụ</Link> và{' '}
-        <Link href="/help">Chính sách bảo mật dữ liệu</Link> của CinoraAgent.
+        <Link href="/help">Chính sách bảo mật dữ liệu</Link> của Cinoragent.
       </p>
 
       <canvas

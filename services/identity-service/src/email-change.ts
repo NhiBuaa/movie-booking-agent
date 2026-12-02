@@ -697,16 +697,14 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
 
       await client.query(
         `INSERT INTO "claim_check_payloads" (
-           "claim_id", "challenge_id", "reference_id", "user_id", "purpose", "status", "encrypted_payload", "expires_at", "created_at"
+           "claim_id", "reference_id", "user_id", "purpose", "status", "encrypted_payload", "expires_at", "created_at"
          )
          VALUES
-           ($1, $3, $5, $6, 'EMAIL_CHANGE_OLD', 'ACTIVE', $7, $9::timestamptz, $10::timestamptz),
-           ($2, $4, $5, $6, 'EMAIL_CHANGE_NEW', 'ACTIVE', $8, $9::timestamptz, $10::timestamptz)`,
+           ($1, $3, $4, 'EMAIL_CHANGE_OLD', 'ACTIVE', $5, $7::timestamptz, $8::timestamptz),
+           ($2, $3, $4, 'EMAIL_CHANGE_NEW', 'ACTIVE', $6, $7::timestamptz, $8::timestamptz)`,
         [
           oldClaimId,
           newClaimId,
-          oldVerifId,
-          newVerifId,
           requestId,
           userRow.id,
           oldCiphertext,

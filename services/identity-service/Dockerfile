@@ -13,6 +13,7 @@ COPY --chown=node:node packages/design-tokens/package.json ./packages/design-tok
 COPY --chown=node:node packages/shared-logic/package.json ./packages/shared-logic/package.json
 COPY --chown=node:node packages/ui/package.json ./packages/ui/package.json
 COPY --chown=node:node services/identity-service/package.json ./services/identity-service/package.json
+COPY --chown=node:node services/notification-service/package.json ./services/notification-service/package.json
 RUN npm ci --ignore-scripts
 
 FROM base AS prd-deps
@@ -24,6 +25,7 @@ COPY --chown=node:node packages/design-tokens/package.json ./packages/design-tok
 COPY --chown=node:node packages/shared-logic/package.json ./packages/shared-logic/package.json
 COPY --chown=node:node packages/ui/package.json ./packages/ui/package.json
 COPY --chown=node:node services/identity-service/package.json ./services/identity-service/package.json
+COPY --chown=node:node services/notification-service/package.json ./services/notification-service/package.json
 RUN npm ci --omit=dev --workspace=@platform/identity-service --workspace=@platform/contracts --include-workspace-root --ignore-scripts
 
 FROM deps AS dev
@@ -46,9 +48,10 @@ COPY --chown=node:node services/identity-service/package.json ./services/identit
 COPY --chown=node:node services/identity-service/src ./services/identity-service/src
 COPY --chown=node:node services/identity-service/drizzle ./services/identity-service/drizzle
 COPY --chown=node:node services/identity-service/assets ./services/identity-service/assets
+COPY --chown=node:node services/identity-service/data ./services/identity-service/data
 COPY --chown=node:node services/identity-service/test-data ./services/identity-service/test-data
 WORKDIR /app/services/identity-service
 EXPOSE 4010
 HEALTHCHECK --interval=10s --timeout=3s --start-period=15s --retries=5 \
-  CMD node -e "fetch('http://127.0.0.1:' + (process.env.IDENTITY_PORT || '4010') + '/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+  CMD ["node", "src/healthcheck.ts"]
 CMD ["node", "src/runtime.ts"]

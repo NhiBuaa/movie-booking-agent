@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ChangePasswordModal } from './ChangePasswordModal.tsx';
@@ -29,6 +29,7 @@ import {
   type CustomerProfileView,
   type ProfileGender,
 } from '@platform/contracts';
+import { authClient } from '../../../lib/auth-client.ts';
 import { useSessionSnapshot } from '../../auth/model/session-context.ts';
 import {
   ProfileClientError,
@@ -100,6 +101,11 @@ export const ProfileView: React.FC = () => {
   const [cinePrefs, setCinePrefs] = useState<CinePreferencesState>(() => loadCinePreferences());
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const [isSendingVerification, setIsSendingVerification] = useState(false);
+  const [verificationCooldown, setVerificationCooldown] = useState(0);
+  const [verificationBannerNotice, setVerificationBannerNotice] = useState<string | null>(null);
+  const [verificationBannerError, setVerificationBannerError] = useState<string | null>(null);
+  const verificationRequestRef = useRef<AbortController | null>(null);
 
   const syncFormFromProfile = useCallback((nextProfile: CustomerProfileView) => {
     setProfile(nextProfile);
@@ -173,6 +179,63 @@ export const ProfileView: React.FC = () => {
       cancelled = true;
     };
   }, [pendingLogout, status, snapshot, syncFormFromProfile]);
+
+  const verificationIdentity = status === 'authenticated' && snapshot
+    ? JSON.stringify([snapshot.user.id, snapshot.user.email, snapshot.session.id])
+    : null;
+  // Bind the request scope before the newly rendered account becomes interactive.
+  useLayoutEffect(() => {
+    setIsSendingVerification(false);
+    setVerificationCooldown(0);
+    setVerificationBannerNotice(null);
+    setVerificationBannerError(null);
+    const scope = new AbortController();
+    verificationRequestRef.current = scope;
+    return () => scope.abort();
+  }, [verificationIdentity]);
+
+  useEffect(() => {
+    if (verificationCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setVerificationCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [verificationCooldown]);
+
+  const handleSendProfileVerification = async () => {
+    const signal = verificationRequestRef.current?.signal;
+    if (!verificationIdentity || !snapshot || !signal || signal.aborted ||
+        isSendingVerification || verificationCooldown > 0) return;
+    setIsSendingVerification(true);
+    setVerificationBannerNotice(null);
+    setVerificationBannerError(null);
+    try {
+      const res = await authClient.sendAuthenticatedVerification({ email: snapshot.user.email }, signal);
+      if (signal.aborted) return;
+      if (!res.ok) {
+        setVerificationBannerError(res.message);
+        if (res.code === 'AUTH_REQUIRED' || res.code === 'USER_MISMATCH') {
+          await refresh();
+          return;
+        }
+        if (res.retryAfterSeconds) {
+          setVerificationCooldown(res.retryAfterSeconds);
+        }
+        return;
+      }
+      if (res.data.alreadyVerified) {
+        await refresh();
+        if (!signal.aborted) showToast(res.data.message);
+        return;
+      }
+      setVerificationBannerNotice(res.data.message);
+      if (res.data.cooldownSeconds > 0) {
+        setVerificationCooldown(res.data.cooldownSeconds);
+      }
+    } finally {
+      if (!signal.aborted) setIsSendingVerification(false);
+    }
+  };
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -472,8 +535,62 @@ export const ProfileView: React.FC = () => {
   return (
     <div className={styles.pageWrapper} data-testid="profile-view">
       <div className={styles.container}>
-        {/* Reserved clean slot for A-02 email verification banner upon branch merge */}
-        <div id="a02-verification-banner-slot" data-testid="a02-verification-banner-slot" className={styles.bannerSlot} />
+        {/* Slot for A-02 email verification banner (empty when already verified or PENDING_CLOSURE) */}
+        <div id="a02-verification-banner-slot" data-testid="a02-verification-banner-slot" className={styles.bannerSlot}>
+          {!profile.emailVerified && profile.accountStatus === AccountStatus.ACTIVE && (
+            <div
+              className={`${styles.statusBanner} ${styles.statusBannerWarning}`}
+              data-testid="profile-email-unverified-banner"
+            >
+              <strong>
+                <AlertTriangle
+                  size={15}
+                  style={{ display: 'inline', marginRight: 6, verticalAlign: 'middle' }}
+                  aria-hidden="true"
+                />
+                Email chưa xác minh
+              </strong>
+              <span>
+                Bạn vẫn có thể xem tài khoản và quản lý vé đã có, nhưng hệ thống yêu cầu xác minh email bằng mã OTP 6 chữ
+                số trước khi giữ ghế hoặc tạo đơn thanh toán mới (BR-02).
+              </span>
+              {verificationBannerError && (
+                <span role="alert" style={{ color: '#ffb4ad', fontWeight: 600 }}>
+                  {verificationBannerError}
+                </span>
+              )}
+              {verificationBannerNotice && (
+                <span role="status" style={{ color: '#e5e5e5', fontWeight: 500 }}>
+                  {verificationBannerNotice}
+                </span>
+              )}
+              <div className={styles.bannerActionsRow}>
+                <button
+                  type="button"
+                  className={styles.bannerPrimaryBtn}
+                  onClick={handleSendProfileVerification}
+                  disabled={isSendingVerification || verificationCooldown > 0}
+                  data-testid="profile-send-verification-btn"
+                  data-sakuga-confirm
+                >
+                  {isSendingVerification
+                    ? 'Đang gửi mã...'
+                    : verificationCooldown > 0
+                      ? `Gửi lại sau ${verificationCooldown}s`
+                      : 'Gửi mã xác minh'}
+                </button>
+                <Link
+                  href="/auth/verify-email?returnTo=/profile"
+                  className={styles.secondaryActionBtn}
+                  data-testid="profile-verify-email-link"
+                  data-sakuga-auth-button
+                >
+                  Nhập mã OTP xác minh
+                </Link>
+              </div>
+            </div>
+          )}
+        </div>
 
         {/* Breadcrumb */}
         <div className={styles.breadcrumb}>

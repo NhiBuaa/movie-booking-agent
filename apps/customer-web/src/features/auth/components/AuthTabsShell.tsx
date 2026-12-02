@@ -3,9 +3,6 @@
 import React, { useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { SakugaWedges } from '../../../components/motion/SakugaWedges.tsx';
-import { startSakugaButtons } from '../../../components/motion/sakuga-button.ts';
-import sakugaStyles from '../../../components/motion/sakuga-button.module.css';
 import { playSakugaTab } from '../../../components/motion/sakuga-tabs.ts';
 import { SubNavHeader } from './SubNavHeader.tsx';
 import { AuthStageLeft } from './AuthStageLeft.tsx';
@@ -81,15 +78,8 @@ export const AuthStageFrame: React.FC<AuthStageFrameProps> = ({
   breadcrumbCurrent = 'Xác thực & Tài khoản người dùng',
   children,
 }) => {
-  const scopeRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const scope = scopeRef.current;
-    if (scope) return startSakugaButtons(scope);
-  }, []);
-
   return (
-    <div ref={scopeRef} className={`${styles.pageWrapper} ${sakugaStyles.scope}`}>
+    <div className={styles.pageWrapper}>
       <SubNavHeader
         backHref={backHref}
         backLabel={backLabel}
@@ -110,8 +100,6 @@ export const AuthStageFrame: React.FC<AuthStageFrameProps> = ({
 
         <AuthSecurityPledge />
       </div>
-
-      <SakugaWedges />
     </div>
   );
 };

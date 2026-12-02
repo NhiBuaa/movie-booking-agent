@@ -26,15 +26,43 @@
     {
       "idx": 3,
       "version": "7",
-      "when": 1795959195272,
-      "tag": "0003_profile_password_foundation",
+      "when": 1796034762007,
+      "tag": "0003_abnormal_mister_fear",
       "breakpoints": true
     },
     {
       "idx": 4,
       "version": "7",
-      "when": 1795959195273,
-      "tag": "0004_revocation_cdc_pub",
+      "when": 1796041033335,
+      "tag": "0004_email_verification_a02",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796048577207,
+      "tag": "0005_outbox_pub_and_retention",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796090649528,
+      "tag": "0006_public_verification_request_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796090649529,
+      "tag": "0007_profile_password_foundation",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796090649530,
+      "tag": "0008_revocation_cdc_pub",
       "breakpoints": true
     }
   ]

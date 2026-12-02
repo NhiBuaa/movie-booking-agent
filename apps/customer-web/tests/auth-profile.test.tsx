@@ -1,7 +1,8 @@
 import React from 'react';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import {
   AccountStatus,
+  AUTHENTICATED_VERIFICATION_SENT_MESSAGE,
   AuthErrorCode,
   SessionMode,
   type AuthSnapshot,
@@ -237,5 +238,47 @@ describe('T017 Minimum identity wiring & no-mock-leakage', () => {
     });
     expect(logoutSpy).toHaveBeenCalledTimes(2);
     window.localStorage.removeItem(PENDING_LOGOUT_STORAGE_KEY);
+  });
+
+  it('ProfileView renders A-02 verification CTA for unverified account and sends code cleanly', async () => {
+    vi.spyOn(authClient, 'getSession').mockResolvedValueOnce(accountA);
+    vi.spyOn(profileClient, 'getProfile').mockResolvedValueOnce(makeMockProfileResponse(accountA));
+    const sendSpy = vi
+      .spyOn(authClient, 'sendAuthenticatedVerification')
+      .mockResolvedValueOnce({
+        ok: true,
+        data: {
+          sent: true,
+          alreadyVerified: false,
+          message: AUTHENTICATED_VERIFICATION_SENT_MESSAGE,
+          cooldownSeconds: 60,
+        },
+      });
+
+    render(<ProfileView />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /gửi mã xác minh/i })).toBeInTheDocument();
+    });
+    expect(screen.getByRole('link', { name: /nhập mã otp xác minh/i })).toHaveAttribute(
+      'href',
+      '/auth/verify-email?returnTo=/profile'
+    );
+
+    await act(async () => {
+      screen.getByRole('button', { name: /gửi mã xác minh/i }).click();
+    });
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+    expect(sendSpy).toHaveBeenCalledWith({ email: accountA.user.email }, expect.any(AbortSignal));
+    expect(screen.getByRole('status')).toHaveTextContent(AUTHENTICATED_VERIFICATION_SENT_MESSAGE);
+
+    cleanup();
+    vi.spyOn(authClient, 'getSession').mockResolvedValueOnce(accountB);
+    vi.spyOn(profileClient, 'getProfile').mockResolvedValueOnce(makeMockProfileResponse(accountB));
+    render(<ProfileView />);
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Khách Hàng Beta' })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('button', { name: /gửi mã xác minh/i })).toBeNull();
   });
 });

@@ -2,7 +2,7 @@ import React from 'react';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { CinemaDetailView } from '@/features/cinemas/components/CinemaDetailView.tsx';
-import { CINEMA_DETAIL_FIXTURES, CINEMA_DIRECTORY_FIXTURES } from '@/features/cinemas/model/cinema-fixtures.ts';
+import { getCinemaSchedule, getCinemaVenue } from '@/server/catalog-adapter.ts';
 
 interface CinemaDetailPageProps {
   params: Promise<{
@@ -12,27 +12,27 @@ interface CinemaDetailPageProps {
 
 export async function generateMetadata({ params }: CinemaDetailPageProps): Promise<Metadata> {
   const { cinemaId } = await params;
-  const cinema = CINEMA_DETAIL_FIXTURES[cinemaId] || CINEMA_DETAIL_FIXTURES['cgv-vincom-dong-khoi'];
+  const cinema = getCinemaVenue(cinemaId);
 
   if (!cinema) {
     return {
-      title: 'Không tìm thấy rạp chiếu | CinoraAgent',
+      title: 'Không tìm thấy rạp chiếu | CINORAGENT',
     };
   }
 
   return {
-    title: `${cinema.name} — Chi tiết rạp & Lịch chiếu | CinoraAgent`,
-    description: `Lịch chiếu phim hôm nay và tuần này tại ${cinema.name}. Trải nghiệm phòng chiếu IMAX, Dolby Atmos đỉnh cao.`,
+    title: `${cinema.name} — Chi tiết rạp & Lịch chiếu | CINORAGENT`,
+    description: `Thông tin rạp và lịch chiếu được công bố tại ${cinema.name}.`,
   };
 }
 
 export default async function CinemaDetailPage({ params }: CinemaDetailPageProps) {
   const { cinemaId } = await params;
-  const cinema = CINEMA_DETAIL_FIXTURES[cinemaId] || CINEMA_DETAIL_FIXTURES['cgv-vincom-dong-khoi'];
+  const cinema = getCinemaVenue(cinemaId);
 
   if (!cinema) {
     notFound();
   }
 
-  return <CinemaDetailView cinema={cinema} />;
+  return <CinemaDetailView cinema={cinema} schedule={getCinemaSchedule(cinema.id)} />;
 }

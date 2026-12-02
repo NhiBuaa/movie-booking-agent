@@ -588,7 +588,7 @@ export function startAuditMaintenanceLoop(input: {
   let inFlight: Promise<void> | null = null;
 
   const timer = setInterval(() => {
-    if (stopped || inFlight) return;
+    if (stopped || inFlight) return inFlight ?? Promise.resolve();
     const promise = runAuditMaintenanceCycle({
       pool,
       transport,
@@ -602,6 +602,7 @@ export function startAuditMaintenanceLoop(input: {
       }
     });
     inFlight = promise;
+    return promise;
   }, Math.max(minIntervalMs, intervalMs));
   timer.unref?.();
 

@@ -22,6 +22,7 @@ import {
 } from '@platform/contracts';
 import type { z } from 'zod';
 import { loadCustomerWebEnvConfig } from '../config/env.ts';
+import { fetchIdentity } from './identity-transport.ts';
 import {
   buildBffSecurityHeaders,
   checkWebCsrf,
@@ -207,7 +208,7 @@ function mapUpstreamProfileError(status: number, rawPayload: unknown, retryAfter
 }
 
 export function createProfileBffHandler(options: ProfileBffOptions = {}) {
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = options.fetchImpl ?? fetchIdentity;
 
   return async function handleProfileBff(request: Request, endpointKey: ProfileBffEndpointKey): Promise<Response> {
     const spec = PROFILE_ENDPOINT_SPECS[endpointKey];

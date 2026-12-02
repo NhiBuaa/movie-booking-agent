@@ -5,7 +5,8 @@ test.describe('T026 Customer Web Session Lifecycle, Cross-Tab Sync, Logout Fault
   test.setTimeout(180_000);
   let stack: RealE2EStack;
 
-  test.beforeAll(async () => {
+  test.beforeAll(async ({}, testInfo) => {
+    testInfo.setTimeout(180_000);
     stack = await startRealAuthE2EStack();
   });
 
@@ -20,7 +21,6 @@ test.describe('T026 Customer Web Session Lifecycle, Cross-Tab Sync, Logout Fault
 
   test('shares session across tabs, enforces Web Locks, isolates independent native session, handles LOGOUT_UNCONFIRMED retry, and clears A data on B switch/Back', async ({
     browser,
-    request,
   }) => {
     const context = await browser.newContext();
     const tab1 = await context.newPage();
@@ -37,7 +37,7 @@ test.describe('T026 Customer Web Session Lifecycle, Cross-Tab Sync, Logout Fault
     await tab1.getByLabel(/Email hoặc Số điện thoại/i).fill('verified.customer@test.cinora.local');
     await tab1.getByLabel(/^Mật khẩu$/i).fill('correct horse battery staple');
     await tab1.getByRole('checkbox', { name: /Ghi nhớ đăng nhập trên thiết bị này/i }).check();
-    await tab1.getByRole('button', { name: /Đăng Nhập Vào CinoraAgent/i }).click();
+    await tab1.getByRole('button', { name: /Đăng Nhập Vào Cinoragent/i }).click();
     await tab1.waitForURL(`${stack.webBaseUrl}/profile`);
     await expect(tab1.getByText('Ghi nhớ (REMEMBERED)')).toBeVisible();
 
@@ -48,24 +48,24 @@ test.describe('T026 Customer Web Session Lifecycle, Cross-Tab Sync, Logout Fault
     await expect(tab2.getByText('Ghi nhớ (REMEMBERED)')).toBeVisible();
 
     // 3. Independent native test client signs in for the SAME customer -> separate DB session row!
-    const nativeLoginRes = await request.post(`${stack.identityBaseUrl}/api/auth/sign-in/email`, {
+    const nativeLoginRes = await stack.requestIdentity('/api/auth/sign-in/email', {
+      method: 'POST',
       headers: {
         'content-type': 'application/json',
         'x-client-origin': 'cinora-customer://app',
       },
-      data: {
+      body: JSON.stringify({
         email: 'verified.customer@test.cinora.local',
         password: 'correct horse battery staple',
         rememberMe: false,
-      },
+      }),
     });
-    expect(nativeLoginRes.status()).toBe(200);
+    expect(nativeLoginRes.status).toBe(200);
     const nativeBody = (await nativeLoginRes.json()) as { token?: string; session?: { id: string } };
     expect(nativeBody.token).toBeTruthy();
     const nativeSetCookies = nativeLoginRes
-      .headersArray()
-      .filter((h) => h.name.toLowerCase() === 'set-cookie')
-      .map((h) => h.value.split(';')[0])
+      .headers.getSetCookie()
+      .map((value) => value.split(';')[0])
       .join('; ');
     expect(nativeSetCookies).toContain('better-auth.session_token=');
 
@@ -97,10 +97,10 @@ test.describe('T026 Customer Web Session Lifecycle, Cross-Tab Sync, Logout Fault
 
     // Native client session MUST remain active (1 remaining active DB session)
     expect(await stack.countActiveSessions('verified.customer@test.cinora.local')).toBe(1);
-    const nativeCheck = await request.get(`${stack.identityBaseUrl}/api/auth/get-session`, {
+    const nativeCheck = await stack.requestIdentity('/api/auth/get-session', {
       headers: { cookie: nativeSetCookies },
     });
-    expect(nativeCheck.status()).toBe(200);
+    expect(nativeCheck.status).toBe(200);
     const nativeSnap = (await nativeCheck.json()) as { user?: { email: string } } | null;
     expect(nativeSnap?.user?.email).toBe('verified.customer@test.cinora.local');
 
@@ -109,7 +109,7 @@ test.describe('T026 Customer Web Session Lifecycle, Cross-Tab Sync, Logout Fault
     await tab1.goto(`${stack.webBaseUrl}/auth/login?next=%2Fprofile`);
     await tab1.getByLabel(/Email hoặc Số điện thoại/i).fill('registered.007@test.cinora.local');
     await tab1.getByLabel(/^Mật khẩu$/i).fill('m\u1EADt kh\u1EA9u r\u1EA5t d\u00E0i v\u00E0 an to\u00E0n');
-    await tab1.getByRole('button', { name: /Đăng Nhập Vào CinoraAgent/i }).click();
+    await tab1.getByRole('button', { name: /Đăng Nhập Vào Cinoragent/i }).click();
     await tab1.waitForURL(`${stack.webBaseUrl}/profile`);
 
     await expect(tab1.getByRole('heading', { name: 'Khách Đăng Ký 007' })).toBeVisible();
@@ -137,7 +137,7 @@ test.describe('T026 Customer Web Session Lifecycle, Cross-Tab Sync, Logout Fault
     await page.getByLabel(/Email hoặc Số điện thoại/i).fill('legacy.customer@test.cinora.local');
     await page.getByLabel(/^Mật khẩu$/i).fill('Cinema99A');
     // rememberMe remains unchecked (STANDARD: 30m idle / 12h max)
-    await page.getByRole('button', { name: /Đăng Nhập Vào CinoraAgent/i }).click();
+    await page.getByRole('button', { name: /Đăng Nhập Vào Cinoragent/i }).click();
     await page.waitForURL(`${stack.webBaseUrl}/profile`);
     await expect(page.getByText('Tiêu chuẩn (STANDARD)')).toBeVisible();
 

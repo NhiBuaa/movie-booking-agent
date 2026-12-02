@@ -1,5 +1,7 @@
 import React from 'react';
 import type { Metadata } from 'next';
+import { notFound } from 'next/navigation';
+import { normalizeSeatRouteQueryValue } from '@platform/contracts';
 import { SeatSelectionView } from '@/features/booking/components/SeatSelectionView';
 
 export const metadata: Metadata = {
@@ -11,14 +13,21 @@ interface ShowtimeSeatsPageProps {
   params: Promise<{
     showtimeId: string;
   }>;
+  searchParams: Promise<{
+    movie?: string | string[];
+    cinema?: string | string[];
+    time?: string | string[];
+  }>;
 }
 
-export default async function ShowtimeSeatsPage({ params }: ShowtimeSeatsPageProps) {
+export default async function ShowtimeSeatsPage({ params, searchParams }: ShowtimeSeatsPageProps) {
   const { showtimeId } = await params;
+  const sp = await searchParams;
+  if (!normalizeSeatRouteQueryValue('showtimeId', showtimeId)) notFound();
 
   return (
     <SeatSelectionView
-      initialMovieId="chuyen-tau-cuoi-he"
+      initialMovieId={normalizeSeatRouteQueryValue('movie', sp.movie)}
       initialShowtimeId={showtimeId}
     />
   );

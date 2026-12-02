@@ -18,8 +18,10 @@ import {
   type SignInMfaChallengeResponse,
 } from '@platform/contracts';
 import { loadCustomerWebEnvConfig, resolveCustomerWebIdentityBaseUrl } from '../config/env.ts';
+import { fetchIdentity } from './identity-transport.ts';
 
-const DEFAULT_IDENTITY_TIMEOUT_MS = 8_000;
+export const AUTH_BODY_CAP_BYTES = A03_MAX_LOGIN_BODY_BYTES;
+export const DEFAULT_IDENTITY_TIMEOUT_MS = 8_000;
 
 type FacadeEndpointKey =
   | 'sign-in/identifier'
@@ -46,10 +48,30 @@ export interface AuthFacadeOptions {
 }
 
 export function resolveIdentityBaseUrl(explicit?: string): string | null {
-  return resolveCustomerWebIdentityBaseUrl(explicit);
+  const origin = resolveCustomerWebIdentityBaseUrl(explicit);
+  if (!origin) return null;
+  if (process.env.NODE_ENV === 'production') {
+    try {
+      const raw = explicit ?? process.env.IDENTITY_SERVICE_URL ?? '';
+      const parsed = new URL(raw.trim());
+      if (
+        parsed.protocol !== 'https:' ||
+        parsed.username ||
+        parsed.password ||
+        parsed.pathname !== '/' ||
+        parsed.search ||
+        parsed.hash
+      ) {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return origin;
 }
 
-export function resolveTrustedOriginsForRequest(request: Request, explicit?: string[]): string[] {
+export function resolveTrustedOrigins(request: Request, explicit?: string[]): string[] {
   if (explicit && explicit.length > 0) {
     return explicit;
   }
@@ -66,7 +88,9 @@ export function resolveTrustedOriginsForRequest(request: Request, explicit?: str
   return Array.from(new Set(combined.filter(Boolean)));
 }
 
-export function buildBffSecurityHeaders(extra?: HeadersInit): Headers {
+export const resolveTrustedOriginsForRequest = resolveTrustedOrigins;
+
+export function buildSecurityHeaders(extra?: HeadersInit): Headers {
   const headers = new Headers(extra);
   headers.set('Cache-Control', 'no-store, private');
   headers.set('Pragma', 'no-cache');
@@ -75,6 +99,8 @@ export function buildBffSecurityHeaders(extra?: HeadersInit): Headers {
   headers.set('Content-Type', 'application/json; charset=utf-8');
   return headers;
 }
+
+export const buildBffSecurityHeaders = buildSecurityHeaders;
 
 export async function readBoundedUtf8Body(
   request: Request,
@@ -211,7 +237,7 @@ function mapUpstreamErrorCode(rawCode: unknown, fallback: AuthErrorCode): AuthEr
 }
 
 export function createAuthFacadeHandler(options: AuthFacadeOptions = {}) {
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = options.fetchImpl ?? fetchIdentity;
   const timeoutMs = options.timeoutMs ?? DEFAULT_IDENTITY_TIMEOUT_MS;
 
   return async function handleAuthFacade(request: Request, pathSegments: string[]): Promise<Response> {

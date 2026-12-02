@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import {
   InternalClaimCheckAuthorizeSendResponseSchema,
-  InternalClaimCheckConsumeRequestSchema,
-  InternalClaimCheckConsumeResponseSchema,
+  InternalClaimCheckConsumeV2RequestSchema,
+  InternalClaimCheckConsumeV2ResponseSchema,
   InternalClaimCheckReleaseRequestSchema,
   InternalClaimCheckReleaseResponseSchema,
   InternalClaimCheckTurnOutcomeRequestSchema,
   InternalClaimCheckTurnOutcomeResponseSchema,
-  OutboxNotificationClaimCheckEventSchema,
+  OutboxNotificationClaimCheckUnionEventSchema,
   classifyClaimCheckV2ErrorResponse,
   evaluateClaimCheckPreSendGuard,
   planClaimCheckV2PostClassifyAction,
@@ -130,17 +130,17 @@ export class NotificationClaimCheckV2Harness {
       readonly beforeRecordTurnOutcome?: () => Promise<void> | void;
     } = {}
   ): Promise<ProcessClaimCheckResult> {
-    const outboxEvent = OutboxNotificationClaimCheckEventSchema.parse(rawEvent);
+    const outboxEvent = OutboxNotificationClaimCheckUnionEventSchema.parse(rawEvent);
     const attemptNumber = options.attemptNumber ?? 1;
 
     const consumePayload =
       outboxEvent.schemaVersion === 1
-        ? InternalClaimCheckConsumeRequestSchema.parse({
+        ? InternalClaimCheckConsumeV2RequestSchema.parse({
             claimId: outboxEvent.claimId,
             attemptNumber,
           })
         : options.action === 'REPLAY_LEASE'
-          ? InternalClaimCheckConsumeRequestSchema.parse({
+          ? InternalClaimCheckConsumeV2RequestSchema.parse({
               claimId: outboxEvent.claimId,
               attemptNumber,
               action: 'REPLAY_LEASE',
@@ -148,7 +148,7 @@ export class NotificationClaimCheckV2Harness {
               leaseEpoch: options.replayLease?.leaseEpoch ?? 1,
               leaseToken: options.replayLease?.leaseToken ?? randomUUID(),
             })
-          : InternalClaimCheckConsumeRequestSchema.parse({
+          : InternalClaimCheckConsumeV2RequestSchema.parse({
               claimId: outboxEvent.claimId,
               attemptNumber,
               action: options.action ?? 'ACQUIRE',
@@ -168,7 +168,7 @@ export class NotificationClaimCheckV2Harness {
       };
     }
 
-    const ready = InternalClaimCheckConsumeResponseSchema.parse(consumeRes.body);
+    const ready = InternalClaimCheckConsumeV2ResponseSchema.parse(consumeRes.body);
     if (!ready.deliver) {
       const classification = classifyClaimCheckV2ErrorResponse(consumeRes.status, ready);
       const plannedAction = planClaimCheckV2PostClassifyAction(classification);

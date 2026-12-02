@@ -108,6 +108,8 @@ interface ClaimCheckRow {
 interface EcrBackingRow {
   id: string;
   status: string;
+  old_otp_verification_id: string;
+  new_otp_verification_id: string;
   old_verified_at: Date | null;
   new_verified_at: Date | null;
   expires_at: Date;
@@ -244,7 +246,7 @@ export function createClaimCheckInternalHandlers(deps: ClaimCheckInternalDeps): 
         ptr.purpose === 'EMAIL_CHANGE_CONFIRMED_NOTICE')
     ) {
       const ecrRes = await client.query<EcrBackingRow>(
-        `SELECT "id", "status", "old_verified_at", "new_verified_at", "expires_at"
+        `SELECT "id", "status", "old_otp_verification_id", "new_otp_verification_id", "old_verified_at", "new_verified_at", "expires_at"
            FROM "email_change_requests"
           WHERE "id" = $1
           FOR SHARE`,
@@ -254,13 +256,25 @@ export function createClaimCheckInternalHandlers(deps: ClaimCheckInternalDeps): 
     }
 
     let verifStatus: string | undefined;
-    const targetVerifId = ptr.challenge_id ?? (ptr.purpose === 'EMAIL_VERIFICATION' ? ptr.reference_id : null);
+    const targetVerifId =
+      ptr.purpose === 'EMAIL_CHANGE_OLD'
+        ? (ecr?.old_otp_verification_id ?? ptr.challenge_id)
+        : ptr.purpose === 'EMAIL_CHANGE_NEW'
+          ? (ecr?.new_otp_verification_id ?? ptr.challenge_id)
+          : (ptr.challenge_id ?? (ptr.purpose === 'EMAIL_VERIFICATION' ? ptr.reference_id : null));
     if (targetVerifId && ptr.purpose !== 'EMAIL_CHANGE_CONFIRMED_NOTICE') {
       const vRes = await client.query<{ status: string | null }>(
         'SELECT "status" FROM "verifications" WHERE "id" = $1 FOR SHARE',
         [targetVerifId]
       );
       verifStatus = vRes.rows[0]?.status ?? undefined;
+      if (!verifStatus && ptr.purpose === 'EMAIL_VERIFICATION') {
+        const evcRes = await client.query<{ status: string | null }>(
+          'SELECT "status" FROM "email_verification_challenges" WHERE "id" = $1 FOR SHARE',
+          [targetVerifId]
+        );
+        verifStatus = evcRes.rows[0]?.status ?? undefined;
+      }
     }
 
     const claimRes = await client.query<ClaimCheckRow>(
@@ -1295,4 +1309,44 @@ export function createClaimCheckInternalHandlers(deps: ClaimCheckInternalDeps): 
   };
 
   return { consume, authorizeSend, release, turnOutcome };
+}
+
+/**
+ * Composes A-02 v1 Claim Check consumer (verification-crypto `v1:` + email_verification_challenges)
+ * with A-04 v2 Claim Check state machine (`ACQUIRE` | `TAKE_OVER` | `REPLAY_LEASE` | A-04 harness v1).
+ */
+export function createComposedClaimCheckConsumeHandler(deps: {
+  pool: pg.Pool;
+  a02Consume?: IdentityRouteHandler;
+  a04Consume: IdentityRouteHandler;
+}): IdentityRouteHandler {
+  const { pool, a02Consume, a04Consume } = deps;
+  return async (ctx: IdentityRouteContext): Promise<Response> => {
+    let body: { claimId?: unknown; action?: unknown; workerId?: unknown } | null = null;
+    try {
+      const parsed = JSON.parse(ctx.bodyBuffer.toString('utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        body = parsed as { claimId?: unknown; action?: unknown; workerId?: unknown };
+      }
+    } catch {
+      // Let downstream validator return 400 malformed JSON.
+    }
+
+    if (body && ('action' in body || 'workerId' in body)) {
+      return a04Consume(ctx);
+    }
+
+    if (a02Consume && body && typeof body.claimId === 'string') {
+      const rowRes = await pool.query<{ purpose: string; encrypted_payload: string | null }>(
+        'SELECT "purpose", "encrypted_payload" FROM "claim_check_payloads" WHERE "claim_id" = $1 LIMIT 1',
+        [body.claimId]
+      );
+      const row = rowRes.rows[0];
+      if (!row || (row.purpose === 'EMAIL_VERIFICATION' && !row.encrypted_payload?.startsWith('v2gcm:'))) {
+        return a02Consume(ctx);
+      }
+    }
+
+    return a04Consume(ctx);
+  };
 }

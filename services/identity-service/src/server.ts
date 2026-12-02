@@ -1,4 +1,5 @@
 import http, { type IncomingMessage, type RequestListener, type ServerResponse } from 'node:http';
+import https from 'node:https';
 import { pathToFileURL } from 'node:url';
 import { AuthErrorCode } from '@platform/contracts';
 import { loadIdentityConfig, type IdentityConfig } from './config.ts';
@@ -15,6 +16,7 @@ import {
   matchAllowedRoute,
   PayloadTooLargeError,
   readBoundedBody,
+  resolveRegistrationClientIp,
   writeAuthErrorResponse,
   type AllowedRouteId,
   type AuthLogSink,
@@ -35,6 +37,11 @@ export interface IdentityServerHandlers {
   signInIdentifier?: IdentityRouteHandler;
   signInEmail?: IdentityRouteHandler;
   verifyMfa?: IdentityRouteHandler;
+  registerV1?: IdentityRouteHandler;
+  emailVerificationRequest?: IdentityRouteHandler;
+  emailVerificationSendAuth?: IdentityRouteHandler;
+  emailVerificationVerify?: IdentityRouteHandler;
+  internalClaimCheckConsume?: IdentityRouteHandler;
   getSession?: IdentityRouteHandler;
   sessionTouch?: IdentityRouteHandler;
   logoutCurrent?: IdentityRouteHandler;
@@ -240,6 +247,10 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
       sign_in_identifier: handlers.signInIdentifier,
       sign_in_email: handlers.signInEmail,
       verify_mfa: handlers.verifyMfa,
+      register_v1: handlers.registerV1,
+      email_verification_request: handlers.emailVerificationRequest,
+      email_verification_send_auth: handlers.emailVerificationSendAuth,
+      email_verification_verify: handlers.emailVerificationVerify,
       get_session: handlers.getSession,
       session_touch: handlers.sessionTouch,
       logout_current: handlers.logoutCurrent,
@@ -251,7 +262,7 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
       profile_email_change_verify_otp: handlers.emailChangeVerifyOtp,
       profile_email_change_cancel: handlers.emailChangeCancel,
       profile_email_change_commit: handlers.emailChangeCommit,
-      internal_claim_check_consume: handlers.claimCheckConsume,
+      internal_claim_check_consume: handlers.claimCheckConsume ?? handlers.internalClaimCheckConsume,
       internal_claim_check_authorize_send: handlers.claimCheckAuthorizeSend,
       internal_claim_check_release: handlers.claimCheckRelease,
       internal_claim_check_turn_outcome: handlers.claimCheckTurnOutcome,
@@ -282,6 +293,37 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
       return;
     }
 
+    let resolvedClientIp = extractClientIp(req, config);
+    if (
+      routeId === 'register_v1' ||
+      routeId === 'email_verification_request' ||
+      routeId === 'email_verification_send_auth' ||
+      routeId === 'email_verification_verify'
+    ) {
+      const ipResolution = resolveRegistrationClientIp(req, config);
+      if (!ipResolution.ok) {
+        logger.record({
+          component: 'http-boundary',
+          step: 'ip_forwarding',
+          durationMs: performance.now() - startedAt,
+          code: ipResolution.code,
+          outcome: 'rejected',
+        });
+        applyAuthSecurityHeaders(res, allowedCorsOrigin);
+        res.statusCode = ipResolution.status;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(
+          JSON.stringify({
+            success: false,
+            code: ipResolution.code,
+            message: ipResolution.message,
+          })
+        );
+        return;
+      }
+      resolvedClientIp = ipResolution.clientIp;
+    }
+
     try {
       const webRequest = new Request(requestUrl.toString(), {
         method,
@@ -292,7 +334,7 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
       const response = await targetHandler({
         request: webRequest,
         bodyBuffer,
-        clientIp,
+        clientIp: resolvedClientIp,
         config,
         internalServicePrincipal,
         logStep: (step, durationMs, code, outcome) => {
@@ -314,14 +356,24 @@ export function createIdentityRequestListener(options: CreateIdentityListenerOpt
   };
 }
 
-export function createIdentityHttpServer(options: CreateIdentityListenerOptions): http.Server {
-  return http.createServer(createIdentityRequestListener(options));
+export function createIdentityHttpServer(options: CreateIdentityListenerOptions): http.Server | https.Server {
+  const listener = createIdentityRequestListener(options);
+  if (options.config.tlsCertPem && options.config.tlsKeyPem) {
+    return https.createServer(
+      {
+        cert: options.config.tlsCertPem,
+        key: options.config.tlsKeyPem,
+      },
+      listener
+    );
+  }
+  return http.createServer(listener);
 }
 
 export async function startIdentityServer(
   env: NodeJS.ProcessEnv = process.env,
   handlers: IdentityServerHandlers = {}
-): Promise<http.Server> {
+): Promise<http.Server | https.Server> {
   const config = loadIdentityConfig(env);
   const server = createIdentityHttpServer({ config, handlers });
   await new Promise<void>((resolve) => {

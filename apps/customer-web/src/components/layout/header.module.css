@@ -89,11 +89,6 @@
   transform: var(--active-press-scale);
 }
 
-.brandIcon {
-  width: 20px;
-  height: 20px;
-  color: var(--color-bianco-ferrari);
-}
 
 .brandName {
   font-family: var(--font-family-display);

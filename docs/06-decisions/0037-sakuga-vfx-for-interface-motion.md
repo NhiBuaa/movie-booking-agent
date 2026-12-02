@@ -50,7 +50,15 @@ commit `07e1b2f9adfa222ddd2dbc7340ac891f6b479313`.
 | **S01 — Tìm kiếm và đặt vé nhanh** | Nút xóa truy vấn và các nút mở bộ chọn dùng **Button – Secondary**. Trường nhập giữ phản hồi focus. **Tìm phim**, **Đặt ngay**, **Đặt vé ngay** và các liên kết mở trang khác trong nội dung Home dùng hành vi điều hướng trực tiếp vì hiệu ứng tại nút sẽ bị cắt khi rời trang. |
 | **S01 — Lưu voucher** | Dùng **Button – Secondary** khi người dùng nhấn **Lưu voucher**. Trạng thái lưu do luồng xử lý hiện có quyết định. Dấu xác nhận bằng hiệu ứng chỉ được dùng sau khi hệ thống xác nhận lưu thành công. |
 | **S01 — Hero và cuộn trang** | Giữ chuyển động mở màn và hé lộ khi cuộn đã duyệt. **Xem trailer** áp dụng mẫu nút khi có trình phát thật. |
-| **S31 — Đăng nhập (`/auth/login`) và chuyển tab Đăng nhập / Đăng ký** | Thanh chuyển tab **Đăng nhập / Đăng ký tài khoản** dùng **Tabs** trong layout dùng chung giữa `/auth/login` và `/auth/register` để hiệu ứng không bị cắt khi chuyển route; điều hướng diễn ra ngay. Nút **Tiếp tục với Google**, **Tiếp tục với Apple** và nút hiện/ẩn mật khẩu dùng **Button – Secondary**. Hộp kiểm **Ghi nhớ đăng nhập trên thiết bị này** dùng **Checkbox** khi nhấp hoặc chạm. Ô nhập liệu, nút gửi biểu mẫu **Đăng Nhập Vào CinoraAgent** và các liên kết rời trang không gắn hiệu ứng Sakuga. |
+| **S31 — Đăng nhập (`/auth/login`), Đăng ký (`/auth/register`) và chuyển tab** | Thanh chuyển tab **Đăng nhập / Đăng ký tài khoản** dùng **Tabs** trong layout dùng chung giữa `/auth/login` và `/auth/register` để hiệu ứng không bị cắt khi chuyển route; điều hướng diễn ra ngay. Trên cả hai màn hình, nút **Tiếp tục với Google**, **Tiếp tục với Apple** và các nút hiện/ẩn mật khẩu (1 nút ở đăng nhập; cả 2 nút **Mật khẩu khởi tạo** và **Xác nhận mật khẩu** ở đăng ký) dùng **Button – Secondary**. Hộp kiểm **Ghi nhớ đăng nhập trên thiết bị này** và hộp kiểm **Đồng ý Điều khoản dịch vụ & Chính sách bảo mật** dùng **Checkbox** khi nhấp hoặc chạm (bỏ qua VFX với bàn phím `Space` và `prefers-reduced-motion: reduce`, đồng thời tách liên kết điều khoản ra ngoài `<label>` để giữ truy cập). Nút **Gửi lại email xác minh** trên màn tiếp nhận đăng ký dùng **Button – Secondary** khi ở trạng thái khả dụng (`không` gọi `done()`), còn khi dịch vụ email (A-02) chưa sẵn sàng thì vô hiệu hóa trung thực không gắn Sakuga. Form Đăng ký dùng **Input** cho năm ô nhập và **Button – Primary** cho **TẠO TÀI KHOẢN CINEMEMBER NGAY** khi nhấp hoặc chạm. Phản hồi nhấn chạy ngay, không gọi `done()` vì phản hồi đăng ký là trung tính. Form Đăng nhập, chỉ báo hướng dẫn mật khẩu và các liên kết rời trang giữ phạm vi như trước. |
+
+Trên màn tiếp nhận đăng ký, **Nhập mã OTP xác minh email** dùng **Button – Primary**.
+**Quay về đăng nhập**, **Khôi phục mật khẩu** và **Gửi lại email xác minh** khi khả dụng dùng
+**Button – Secondary**. Trên màn xác minh, **Xác nhận mã OTP** dùng **Button – Primary** khi
+nhấn nút và các ô email/OTP có thể chỉnh sửa dùng **Input**. Màn kết quả dùng Primary cho
+đăng nhập hoặc tiếp tục về hồ sơ/đặt vé, và Secondary cho khám phá lịch chiếu.
+Layout Web giữ lớp vẽ riêng của luồng xác thực qua điều hướng tức thì.
+Xem [chuẩn chuyển động A-02](../04-standards/motion-design.md).
 
 Phản hồi Sakuga ở đợt tích hợp này dành cho nhấp và chạm. Điều hướng bằng bàn phím và chế độ giảm
 chuyển động vẫn thực hiện tác vụ tức thì và giữ chỉ báo focus.
@@ -68,7 +76,7 @@ chuyển động vẫn thực hiện tác vụ tức thì và giữ chỉ báo f
   bộ token chung cho màu sắc.
 - Sakuga VFX cung cấp các mẫu phản hồi cho điều khiển Web. Khả năng áp dụng vào các chuyển cảnh như
   hé lộ tiêu đề, hé lộ khi cuộn và đổi nền header cần được đối chiếu theo từng mẫu.
-- Phạm vi tích hợp đã triển khai gồm S01, header Customer Web và bề mặt đăng nhập S31 cùng thanh chuyển tab
+- Phạm vi tích hợp đã triển khai gồm S01, header Customer Web, bề mặt đăng nhập và đăng ký S31 cùng thanh chuyển tab
   `/auth/login` ↔ `/auth/register`. Các bề mặt khác tiếp tục dùng chuyển động đã duyệt cho đến khi có mẫu phù hợp.
 - Customer Web tích hợp các mẫu đã chọn từ mã nguồn cùng thông báo MIT. Thêm gói hoặc áp dụng mẫu
   cho bề mặt khác tiếp tục theo chuẩn chuyển động và phạm vi đã duyệt.

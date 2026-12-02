@@ -272,7 +272,7 @@ describe('T022 Web MFA AUTH_LOCK_NAME Serialization, cinora.auth.coord.v1 & Chan
       target: { value: 'mfa-ui@test.cinora.local' },
     });
     fireEvent.change(screen.getByLabelText(/^Mật khẩu$/i), { target: { value: 'Secret#2026_Strong' } });
-    fireEvent.click(screen.getByRole('button', { name: /Đăng Nhập Vào CinoraAgent/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Đăng Nhập Vào Cinoragent/i }));
 
     // MFA step rendered, ZERO redirect before completion
     await waitFor(() => {
