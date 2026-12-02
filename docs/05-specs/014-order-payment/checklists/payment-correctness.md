@@ -4,7 +4,7 @@
 
 **Ngày** · 2026-12-02
 
-**Feature** · [Đặc tả B-05 v0.1.0](../spec.md)
+**Feature** · [Đặc tả B-05](../spec.md)
 
 **Quyền đánh dấu** · Reviewer đánh dấu `[x]` khi tiêu chí chất lượng yêu cầu đã được xem xét và đạt. Nội dung kiểm chứng thực thi thuộc các ca nghiệm thu và kế hoạch kiểm chứng.
 
@@ -27,6 +27,11 @@
 - [ ] CHK009 · Nhánh 0đ có yêu cầu xác nhận riêng, không phát sinh tác dụng phụ tiền, và nêu mốc B-06 kiểm lại ưu đãi/quyền ghế/lượt không? [Độ đầy đủ, FR-05/08 và AC-06–AC-08]
 - [ ] CHK010 · Spec có nêu rõ dữ liệu và quyền ở biên B-05/B-06/R-03, kể cả kết quả chưa rõ và khoản đã thu khi mất quyền ghế không? [Ranh giới, FR-10 và AC-11]
 - [ ] CHK011 · Yêu cầu có tách chính sách sản phẩm đã duyệt khỏi phụ thuộc merchant/cổng còn mở, đồng thời nêu trạng thái của nguồn B-01/B-04/B-06 không? [Phụ thuộc, Assumptions và AC-02]
+
+## Audit và thu hồi voucher
+
+- [ ] CHK012 · Yêu cầu có phân biệt collector lỗi, mất khả năng giữ bền và phục hồi, đồng thời nêu cách xử lý kết quả bên ngoài đã xảy ra với 0 tác dụng phụ trùng không? [Độ đầy đủ, NFR-B05-04, SC-05 và AC-15–AC-17]
+- [ ] CHK013 · Yêu cầu có phân biệt thu hồi đã có hiệu lực, Q107 đang hoãn và voucher tự hết hạn, đồng thời giữ quyền xét lại của L-10 không? [Độ rõ, FR-12, SC-06 và AC-18–AC-20]
 
 ## Notes
 
