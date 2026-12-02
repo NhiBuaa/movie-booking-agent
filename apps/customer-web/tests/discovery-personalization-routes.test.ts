@@ -1,19 +1,34 @@
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
+import { createHash } from 'node:crypto';
 import { after, before, describe, it } from 'node:test';
 import { GET as getPersonalization } from '../src/app/api/discovery/personalization/route.ts';
 import { POST as postPersonalizationState } from '../src/app/api/discovery/personalization/state/route.ts';
 import { POST as postPersonalizationReset } from '../src/app/api/discovery/personalization/reset/route.ts';
 import { POST as postDiscoverySignal } from '../src/app/api/discovery/signals/route.ts';
 import { shouldAcceptDiscoveryResponse } from '../src/features/discovery/model/personalization-context.ts';
+import { signGuestLeaseToken } from '../src/server/discovery-client.ts';
 
 describe('T038/T039 Personalization BFF Routes & Late-Response Guard', () => {
   let coreServer: Server;
   let coreUrl = '';
+  const forwardedSignals: Array<{ scope: string | string[] | undefined; body: unknown }> = [];
   const prevUrl = process.env.CINEMA_CORE_URL;
+  const accountId = '01955000-0000-7000-8000-000000000002';
 
   before(async () => {
     coreServer = createServer((req, res) => {
+      if (req.url === '/api/auth/get-session' && req.headers.cookie === 'auth_session=active') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          user: { id: accountId, email: 'fixture@example.com', name: 'Fixture User', emailVerified: true, accountStatus: 'ACTIVE' },
+          session: {
+            id: 'sess-fixture', mode: 'STANDARD', expiresAt: '2026-12-05T00:00:00.000Z',
+            absoluteExpiresAt: '2026-12-05T01:00:00.000Z',
+          },
+        }));
+        return;
+      }
       if (req.url === '/internal/discovery/personalization' && req.method === 'GET') {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(
@@ -84,8 +99,13 @@ describe('T038/T039 Personalization BFF Routes & Late-Response Guard', () => {
         return;
       }
       if (req.url === '/internal/discovery/signals' && req.method === 'POST') {
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ accepted: true }));
+        let raw = '';
+        req.on('data', (chunk) => { raw += chunk; });
+        req.on('end', () => {
+          forwardedSignals.push({ scope: req.headers['x-discovery-scope-marker'], body: JSON.parse(raw) });
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ accepted: true }));
+        });
         return;
       }
       res.writeHead(404);
@@ -164,12 +184,79 @@ describe('T038/T039 Personalization BFF Routes & Late-Response Guard', () => {
           origin: 'http://localhost:3000',
           'content-type': 'application/json',
         },
-        body: JSON.stringify({ signalType: 'MOVIE_VIEW', movieId: 'mov_1' }),
+        body: JSON.stringify({
+          signalType: 'MOVIE_VIEW', movieId: 'mov_1',
+          snapshot: { scopeMarker: 'public:default', stateRevision: 1 },
+        }),
       }),
     );
     assert.equal(ignoredPublic.status, 200);
     const body = (await ignoredPublic.json()) as { data: { accepted: boolean } };
     assert.equal(body.data.accepted, false);
+  });
+
+  it('PR-28-R02 preserves the observed revision and drops signals for a previous scope', async () => {
+    const leaseId = 'lease_r02_guest';
+    const scopeMarker = `guest:${createHash('sha256').update(leaseId).digest('hex').slice(0, 16)}`;
+    const send = (marker: string, extra?: object) => postDiscoverySignal(new Request(
+      'http://localhost:3000/api/discovery/signals',
+      {
+        method: 'POST',
+        headers: {
+          origin: 'http://localhost:3000',
+          'content-type': 'application/json',
+          cookie: `d01_guest_lease=${signGuestLeaseToken(leaseId)}`,
+          'x-discovery-scope-marker': 'account:forged',
+        },
+        body: JSON.stringify({
+          snapshot: { scopeMarker: marker, stateRevision: 5 },
+          signalType: 'MOVIE_VIEW', movieId: 'mov_1', ...extra,
+        }),
+      },
+    ));
+    const before = forwardedSignals.length;
+    const stale = await send('guest:old');
+    assert.equal((await stale.json()).data.accepted, false);
+    assert.equal((await send(scopeMarker, { accountId: 'usr_other' })).status, 400);
+    assert.equal(forwardedSignals.length, before);
+    const ok = await send(scopeMarker);
+    assert.equal((await ok.json()).data.accepted, true);
+    assert.deepEqual(forwardedSignals.at(-1), {
+      scope: scopeMarker,
+      body: { snapshot: { scopeMarker, stateRevision: 5 }, signalType: 'MOVIE_VIEW', movieId: 'mov_1' },
+    });
+  });
+
+  it('PR-28-R02 requires the observed account epoch and forwards it unchanged', async () => {
+    const originalIdentity = process.env.IDENTITY_SERVICE_URL;
+    process.env.IDENTITY_SERVICE_URL = coreUrl;
+    const scopeMarker = `account:${createHash('sha256').update(accountId).digest('hex').slice(0, 16)}`;
+    const send = (resetEpoch?: number) => postDiscoverySignal(new Request(
+      'http://localhost:3000/api/discovery/signals',
+      {
+        method: 'POST',
+        headers: {
+          origin: 'http://localhost:3000', 'content-type': 'application/json', cookie: 'auth_session=active',
+        },
+        body: JSON.stringify({
+          snapshot: { scopeMarker, stateRevision: 4, resetEpoch },
+          signalType: 'MOVIE_VIEW', movieId: 'mov_1',
+        }),
+      },
+    ));
+    try {
+      const before = forwardedSignals.length;
+      assert.equal((await (await send()).json()).data.accepted, false);
+      assert.equal(forwardedSignals.length, before);
+      assert.equal((await (await send(2)).json()).data.accepted, true);
+      assert.deepEqual(forwardedSignals.at(-1), {
+        scope: scopeMarker,
+        body: { snapshot: { scopeMarker, stateRevision: 4, resetEpoch: 2 }, signalType: 'MOVIE_VIEW', movieId: 'mov_1' },
+      });
+    } finally {
+      if (originalIdentity === undefined) delete process.env.IDENTITY_SERVICE_URL;
+      else process.env.IDENTITY_SERVICE_URL = originalIdentity;
+    }
   });
 
   it('rejects late personalized responses arriving after opt-out, reset, or scope change', () => {

@@ -5,7 +5,7 @@ import { CinemaDetailView } from '@/features/cinemas/components/CinemaDetailView
 import { mapCinemaDetailToViewProps } from '@/features/discovery/model/owner-mappers.ts';
 import { DiscoveryStatusBanner } from '@/features/discovery/components/DiscoveryStatusBanner.tsx';
 import panelStyles from '@/features/discovery/styles/discovery-panels.module.css';
-import { loadCinemaDetailData } from '@/server/discovery-public.ts';
+import { loadCinemaDetailData, loadSignalPersonalization } from '@/server/discovery-public.ts';
 
 export const dynamic = 'force-dynamic';
 
@@ -29,7 +29,9 @@ export async function generateMetadata({
 
 export default async function CinemaDetailPage({ params }: CinemaDetailPageProps) {
   const { cinemaId } = await params;
-  const data = await loadCinemaDetailData(cinemaId);
+  const [data, personalization] = await Promise.all([
+    loadCinemaDetailData(cinemaId), loadSignalPersonalization(),
+  ]);
 
   if (data.coreStatus === 'NOT_FOUND') {
     notFound();
@@ -50,7 +52,7 @@ export default async function CinemaDetailPage({ params }: CinemaDetailPageProps
   return (
     <>
       <DiscoveryStatusBanner issues={data.issues} />
-      <CinemaDetailView cinema={cinema} />
+      <CinemaDetailView cinema={cinema} personalization={personalization} />
     </>
   );
 }

@@ -132,7 +132,7 @@ export class CatalogOwnerClient {
   }
 
   async resolveCandidates(
-    payload: { query?: string; movieIds?: string[] },
+    payload: { query?: string; movieIds?: string[]; matchScope?: 'NAME' },
     opts?: { testFault?: string },
   ): Promise<
     | { ok: true; candidates: CatalogCandidateBrief[] }

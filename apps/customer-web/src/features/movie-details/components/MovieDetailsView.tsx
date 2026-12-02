@@ -5,8 +5,8 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { ChevronLeft, ChevronRight, Ticket, ArrowRight } from 'lucide-react';
 import {
-  fetchPersonalizationState,
   sendDiscoverySignalIfActive,
+  type SignalPersonalizationSnapshot,
 } from '../../discovery/model/personalization-context.ts';
 import type { MovieDetailData } from '../model/types.ts';
 import { MovieHero } from './MovieHero.tsx';
@@ -18,31 +18,26 @@ import styles from '../styles/movie-details.module.css';
 
 interface MovieDetailsViewProps {
   movie: MovieDetailData;
+  personalization?: SignalPersonalizationSnapshot | null;
   communityStatus?: 'OK' | 'UNCONFIGURED' | 'DEGRADED';
 }
 
 export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
   movie,
+  personalization,
   communityStatus = 'OK',
 }) => {
   const [isTrailerOpen, setIsTrailerOpen] = useState(false);
   const [carouselOffset, setCarouselOffset] = useState(0);
 
   useEffect(() => {
-    let active = true;
-    void fetchPersonalizationState().then((state) => {
-      if (!active || !state || state.mode !== 'ON') return;
-      void sendDiscoverySignalIfActive({
-        activeMode: state.mode,
-        signalType: 'MOVIE_VIEW',
-        movieId: movie.id,
-        genre: movie.genres[0],
-      });
+    void sendDiscoverySignalIfActive({
+      personalization,
+      signalType: 'MOVIE_VIEW',
+      movieId: movie.id,
+      genre: movie.genres[0],
     });
-    return () => {
-      active = false;
-    };
-  }, [movie.id, movie.genres]);
+  }, [movie.id, movie.genres, personalization]);
 
   // Carousel navigation (5 items total)
   const maxOffset = Math.max(0, movie.relatedMovies.length - 5);

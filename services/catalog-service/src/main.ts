@@ -20,6 +20,7 @@ const PublicationPatchSchema = z.strictObject({
 const ResolveCandidatesSchema = z.strictObject({
   query: z.string().trim().max(200).optional(),
   movieIds: z.array(z.string().min(1)).max(100).optional(),
+  matchScope: z.literal('NAME').optional(),
 });
 
 export function buildCatalogServer(options: CatalogServerOptions = {}): FastifyInstance {

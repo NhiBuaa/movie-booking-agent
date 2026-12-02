@@ -375,6 +375,7 @@ export const PersonalizationStateSchema = z.object({
   scopeType: PersonalizationScopeTypeSchema,
   scopeMarker: z.string().min(1).max(128),
   stateRevision: z.number().int().nonnegative(),
+  resetEpoch: z.number().int().positive().optional(),
   mode: z.enum(['ON', 'OFF']),
   status: z.enum([
     'ACTIVE',
@@ -432,6 +433,11 @@ export type PersonalizationResetRequest = z.infer<
 >;
 
 export const DiscoverySignalRequestSchema = z.strictObject({
+  snapshot: z.strictObject({
+    scopeMarker: z.string().min(1).max(128),
+    stateRevision: z.number().int().positive(),
+    resetEpoch: z.number().int().positive().optional(),
+  }),
   signalType: z.enum([
     'SEARCH_QUERY_MINIMIZED',
     'MOVIE_VIEW',

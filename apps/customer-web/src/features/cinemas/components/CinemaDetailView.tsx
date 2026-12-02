@@ -6,8 +6,8 @@ import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import { ArrowLeft, ArrowRight, MapPin, Phone, Car, Utensils, Accessibility, Film } from 'lucide-react';
 import {
-  fetchPersonalizationState,
   sendDiscoverySignalIfActive,
+  type SignalPersonalizationSnapshot,
 } from '../../discovery/model/personalization-context.ts';
 import {
   buildSeatBoundaryHref,
@@ -20,9 +20,10 @@ import styles from '../styles/cinema-detail.module.css';
 
 interface CinemaDetailViewProps {
   cinema: CinemaDetail;
+  personalization?: SignalPersonalizationSnapshot | null;
 }
 
-export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) => {
+export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema, personalization }) => {
   const router = useRouter();
   const [selectedDateId, setSelectedDateId] = useState(cinema.availableDates[0]?.id);
   const activeDateId = cinema.availableDates.find((date) => date.id === selectedDateId)?.id ?? cinema.availableDates[0]?.id;
@@ -40,20 +41,16 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
   useEffect(() => {
     const detail = detailRef.current;
     const cleanupReveal = detail ? observeCinemaReveal(detail) : undefined;
-    let active = true;
-    void fetchPersonalizationState().then((state) => {
-      if (!active || !state || state.mode !== 'ON') return;
-      void sendDiscoverySignalIfActive({
-        activeMode: state.mode,
-        signalType: 'CINEMA_VIEW',
-        cinemaId: cinema.id,
-      });
-    });
-    return () => {
-      active = false;
-      cleanupReveal?.();
-    };
+    return cleanupReveal;
   }, [cinema.id]);
+
+  useEffect(() => {
+    void sendDiscoverySignalIfActive({
+      personalization,
+      signalType: 'CINEMA_VIEW',
+      cinemaId: cinema.id,
+    });
+  }, [cinema.id, personalization]);
 
   const renderAmenityIcon = (iconName: string) => {
     switch (iconName) {
@@ -279,6 +276,7 @@ export const CinemaDetailView: React.FC<CinemaDetailViewProps> = ({ cinema }) =>
                                     seenOfferRevision: slot.offerRevision,
                                     seatHref,
                                     format: slot.format,
+                                    personalization,
                                   });
                                   if (!outcome.ok) {
                                     setSlotError(outcome.message);

@@ -1,3 +1,4 @@
+import { headers } from 'next/headers';
 import type {
   DiscoveryCinemaDetailDto,
   DiscoveryCinemaSummaryDto,
@@ -14,10 +15,31 @@ import type {
 import {
   callOwnerServiceJson,
   resolveDiscoveryOwnerUrls,
+  resolveDiscoveryScope,
   type DiscoveryScopeContext,
 } from './discovery-client.ts';
+import type { SignalPersonalizationSnapshot } from '../features/discovery/model/personalization-context.ts';
+
+export async function loadSignalPersonalization(): Promise<SignalPersonalizationSnapshot | null> {
+  const { cinemaCoreUrl } = resolveDiscoveryOwnerUrls();
+  if (!cinemaCoreUrl) return null;
+  const request = new Request('http://localhost/', { headers: await headers() });
+  const scope = await resolveDiscoveryScope(request);
+  if (scope.scopeType === 'PUBLIC') return null;
+  const result = await callOwnerServiceJson<PersonalizationState>(
+    cinemaCoreUrl, '/internal/discovery/personalization',
+    { method: 'GET', scope, diagnosticService: 'cinema-core' },
+  );
+  if (
+    !result.ok || result.data.mode !== 'ON' || result.data.status !== 'ACTIVE' ||
+    result.data.scopeMarker !== scope.scopeMarker
+  ) return null;
+  const { scopeMarker, stateRevision, resetEpoch, mode, status } = result.data;
+  return { scopeMarker, stateRevision, resetEpoch, mode, status };
+}
 
 export type OwnerSourceStatus = 'OK' | 'UNCONFIGURED' | 'DEGRADED' | 'NOT_FOUND';
+type ScheduleStatus = 'CONFIRMED' | 'PARTIAL' | 'UNAVAILABLE';
 
 export interface HomeDiscoveryPageData {
   movies: DiscoveryMovieCard[];
@@ -40,6 +62,7 @@ export interface MovieDetailPageData {
   ratingSummary: MovieRatingSummary | null;
   catalogStatus: OwnerSourceStatus;
   coreStatus: OwnerSourceStatus;
+  scheduleStatus: ScheduleStatus;
   communityStatus: OwnerSourceStatus;
   issues: DiscoveryIssueCode[];
 }
@@ -68,6 +91,7 @@ export interface SeatBoundaryPageData {
   message: string;
   returnToPath?: string;
   requiresEmailVerification?: boolean;
+  scheduleStatus?: ScheduleStatus;
 }
 
 async function fetchRatingSummariesMap(
@@ -247,6 +271,7 @@ export async function loadMovieDetailData(
       ratingSummary: null,
       catalogStatus: 'UNCONFIGURED',
       coreStatus: urls.cinemaCoreUrl ? 'OK' : 'UNCONFIGURED',
+      scheduleStatus: 'UNAVAILABLE',
       communityStatus: urls.communityServiceUrl ? 'OK' : 'UNCONFIGURED',
       issues: ['CATALOG_DEGRADED'],
     };
@@ -268,6 +293,7 @@ export async function loadMovieDetailData(
       ratingSummary: null,
       catalogStatus: movieRes.status === 404 ? 'NOT_FOUND' : 'DEGRADED',
       coreStatus: urls.cinemaCoreUrl ? 'OK' : 'UNCONFIGURED',
+      scheduleStatus: 'UNAVAILABLE',
       communityStatus: urls.communityServiceUrl ? 'OK' : 'UNCONFIGURED',
       issues: movieRes.status === 404 ? [] : ['CATALOG_DEGRADED'],
     };
@@ -289,7 +315,7 @@ export async function loadMovieDetailData(
         )
       : Promise.resolve(null),
     urls.cinemaCoreUrl
-      ? callOwnerServiceJson<{ showtimes: PublicShowtimeSnippet[] }>(
+      ? callOwnerServiceJson<{ showtimes: PublicShowtimeSnippet[]; issues?: DiscoveryIssueCode[] }>(
           urls.cinemaCoreUrl,
           `/internal/public/showtimes?movieId=${encodeURIComponent(movie.movieId)}`,
           { method: 'GET', scope, diagnosticService: 'cinema-core' },
@@ -315,6 +341,18 @@ export async function loadMovieDetailData(
   if (urls.cinemaCoreUrl && coreStatus === 'DEGRADED') {
     issues.push('CORE_DEGRADED');
   }
+  const schedule = showtimesRes?.ok ? showtimesRes.data : null;
+  const confirmedShowtimes = Array.isArray(schedule?.showtimes) ? schedule.showtimes : null;
+  const scheduleIssues = Array.isArray(schedule?.issues) ? schedule.issues : [];
+  const scheduleStatus: ScheduleStatus = !confirmedShowtimes
+    ? 'UNAVAILABLE'
+    : scheduleIssues.length === 0
+      ? 'CONFIRMED'
+      : confirmedShowtimes.length > 0 ? 'PARTIAL' : 'UNAVAILABLE';
+  issues.push(...scheduleIssues);
+  if (scheduleStatus === 'UNAVAILABLE' && !issues.includes('SCHEDULE_UNAVAILABLE')) {
+    issues.push('SCHEDULE_UNAVAILABLE');
+  }
 
   let communityStatus: OwnerSourceStatus = !urls.communityServiceUrl
     ? 'UNCONFIGURED'
@@ -334,13 +372,14 @@ export async function loadMovieDetailData(
       ...movie,
       ...(reviewsRes?.ok ? { ratingSummary: reviewsRes.data.ratingSummary } : {}),
     },
-    showtimes: showtimesRes?.ok ? showtimesRes.data.showtimes : [],
+    showtimes: confirmedShowtimes ?? [],
     cinemas: cinemasRes?.ok ? cinemasRes.data.cinemas : [],
     relatedMovies,
     reviews: reviewsRes?.ok ? reviewsRes.data.reviews : [],
     ratingSummary: reviewsRes?.ok ? reviewsRes.data.ratingSummary : null,
     catalogStatus: 'OK',
     coreStatus,
+    scheduleStatus,
     communityStatus,
     issues,
   };
@@ -441,7 +480,7 @@ export async function loadSeatBoundaryData(params: {
   scope?: DiscoveryScopeContext;
 }): Promise<SeatBoundaryPageData> {
   const urls = resolveDiscoveryOwnerUrls();
-  if (!urls.cinemaCoreUrl || !urls.catalogServiceUrl) {
+  if (!urls.catalogServiceUrl || (!urls.cinemaCoreUrl && params.showtimeId)) {
     return {
       mode: 'UNCONFIGURED',
       movie: null,
@@ -601,6 +640,7 @@ export async function loadSeatBoundaryData(params: {
       showtimes: movieData.showtimes,
       selectionResult: null,
       issues: movieData.issues,
+      scheduleStatus: movieData.scheduleStatus,
       message:
         'Vui lòng chọn rạp và suất chiếu mở bán để hệ thống xác minh hợp lệ trước khi chuyển sang bước chọn ghế B-01.',
     };

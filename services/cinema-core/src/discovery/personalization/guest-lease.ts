@@ -4,6 +4,7 @@ import type { Redis } from 'ioredis';
 
 const IDLE_TTL_MS = 30 * 60 * 1000;
 const ABSOLUTE_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_UPDATE_ATTEMPTS = 8;
 
 export interface GuestLeaseRecord {
   leaseId: string;
@@ -24,8 +25,9 @@ export interface GuestLeaseRecord {
 
 export interface LeaseKvAdapter {
   get(key: string): Promise<string | null>;
-  set(key: string, value: string, ttlSeconds: number): Promise<void>;
-  del(key: string): Promise<void>;
+  compareAndSwap(
+    key: string, expected: string | null, value: string | null, ttlMs?: number,
+  ): Promise<boolean>;
 }
 
 export class InMemoryLeaseKv implements LeaseKvAdapter {
@@ -33,11 +35,11 @@ export class InMemoryLeaseKv implements LeaseKvAdapter {
   async get(key: string): Promise<string | null> {
     return this.store.get(key) ?? null;
   }
-  async set(key: string, value: string): Promise<void> {
-    this.store.set(key, value);
-  }
-  async del(key: string): Promise<void> {
-    this.store.delete(key);
+  async compareAndSwap(key: string, expected: string | null, value: string | null): Promise<boolean> {
+    if ((this.store.get(key) ?? null) !== expected) return false;
+    if (value === null) this.store.delete(key);
+    else this.store.set(key, value);
+    return true;
   }
 }
 
@@ -49,12 +51,29 @@ export class RedisLeaseKv implements LeaseKvAdapter {
   async get(key: string): Promise<string | null> {
     return this.redis.get(key);
   }
-  async set(key: string, value: string, ttlSeconds: number): Promise<void> {
-    await this.redis.set(key, value, 'EX', Math.max(1, ttlSeconds));
+  async compareAndSwap(
+    key: string, expected: string | null, value: string | null, ttlMs = 0,
+  ): Promise<boolean> {
+    const changed = await this.redis.eval(
+      `local current = redis.call('GET', KEYS[1])
+       if (current or '') ~= ARGV[1] then return 0 end
+       if ARGV[2] == '' then
+         redis.call('DEL', KEYS[1])
+       else
+         redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
+       end
+       return 1`,
+      1, key, expected ?? '', value ?? '', ttlMs,
+    );
+    return changed === 1;
   }
-  async del(key: string): Promise<void> {
-    await this.redis.del(key);
-  }
+}
+
+function revisionConflict() {
+  return Object.assign(new Error('REVISION_CONFLICT'), {
+    statusCode: 409,
+    code: 'REVISION_CONFLICT',
+  });
 }
 
 function guestScopeMarker(leaseId?: string | null): string {
@@ -158,15 +177,17 @@ export class GuestLeaseStore {
     now: Date = new Date(),
   ): Promise<PersonalizationState> {
     if (!leaseId) return this.toState(null);
-    const raw = await this.kv.get(this.key(leaseId));
-    if (!raw) return this.toState(null);
-
-    const rec = JSON.parse(raw) as GuestLeaseRecord;
-    if (this.isExpired(rec, now)) {
-      await this.kv.del(this.key(leaseId));
-      return this.toState(null, { expired: true });
+    const key = this.key(leaseId);
+    for (let attempt = 0; attempt < MAX_UPDATE_ATTEMPTS; attempt++) {
+      const raw = await this.kv.get(key);
+      if (!raw) return this.toState(null);
+      const record = JSON.parse(raw) as GuestLeaseRecord;
+      if (!this.isExpired(record, now)) return this.toState(record);
+      if (await this.kv.compareAndSwap(key, raw, null)) {
+        return this.toState(null, { expired: true });
+      }
     }
-    return this.toState(rec);
+    throw revisionConflict();
   }
 
   async setMode(
@@ -178,103 +199,54 @@ export class GuestLeaseStore {
     },
     now: Date = new Date(),
   ): Promise<PersonalizationState & { leaseId?: string }> {
-    let rec: GuestLeaseRecord | null = null;
-    if (input.leaseId) {
-      const raw = await this.kv.get(this.key(input.leaseId));
-      if (raw) {
-        const parsed = JSON.parse(raw) as GuestLeaseRecord;
-        if (!this.isExpired(parsed, now)) {
-          rec = parsed;
-        } else {
-          await this.kv.del(this.key(input.leaseId));
-        }
-      }
-    }
-
+    const started = performance.now();
+    const key = input.leaseId ? this.key(input.leaseId) : null;
     const digest = `mode:${input.mode}`;
-    if (rec && input.operationId && rec.lastOperationId === input.operationId) {
-      if (rec.lastOperationDigest === digest) {
-        return { ...this.toState(rec), leaseId: rec.leaseId };
-      }
-      const conflict = new Error('IDEMPOTENCY_OPERATION_CONFLICT') as Error & {
-        statusCode?: number;
-        code?: string;
-      };
-      conflict.statusCode = 409;
-      conflict.code = 'REVISION_CONFLICT';
-      throw conflict;
-    }
+    let expectedRevision = input.expectedRevision;
 
-    const currentRev = rec?.stateRevision ?? 0;
-    if (input.expectedRevision !== undefined && input.expectedRevision !== currentRev) {
-      const conflict = new Error('REVISION_CONFLICT') as Error & {
-        statusCode?: number;
-        code?: string;
-      };
-      conflict.statusCode = 409;
-      conflict.code = 'REVISION_CONFLICT';
-      throw conflict;
-    }
+    for (let attempt = 0; attempt < MAX_UPDATE_ATTEMPTS; attempt++) {
+      const raw = key ? await this.kv.get(key) : null;
+      const record = raw ? JSON.parse(raw) as GuestLeaseRecord : null;
+      if (record && this.isExpired(record, now)) {
+        if (!(await this.kv.compareAndSwap(key!, raw, null))) continue;
+      }
+      const current = record && !this.isExpired(record, now) ? record : null;
+      if (current && input.operationId && current.lastOperationId === input.operationId) {
+        if (current.lastOperationDigest !== digest) throw revisionConflict();
+        return { ...this.toState(current), leaseId: current.leaseId };
+      }
 
-    if (input.mode === 'OFF') {
-      if (!rec) {
-        return { ...this.toState(null) };
-      }
-      rec.mode = 'OFF';
-      rec.status = 'OFF';
-      rec.stateRevision += 1;
-      if (input.operationId) {
-        rec.lastOperationId = input.operationId;
-        rec.lastOperationDigest = digest;
-      }
-      const ttlMs =
-        Math.min(
-          new Date(rec.idleExpiresAt).getTime(),
-          new Date(rec.absoluteExpiresAt).getTime(),
-        ) - now.getTime();
-      const ttlSec = Math.ceil(ttlMs / 1000);
-      if (ttlSec > 0) {
-        await this.kv.set(this.key(rec.leaseId), JSON.stringify(rec), ttlSec);
-      }
-      return { ...this.toState(rec), leaseId: rec.leaseId };
-    }
+      expectedRevision ??= current?.stateRevision ?? 0;
+      if (expectedRevision !== (current?.stateRevision ?? 0)) throw revisionConflict();
+      if (!current && input.mode === 'OFF') return this.toState(null);
 
-    if (!rec) {
-      const leaseId = `lease_${randomUUID().replace(/-/g, '')}`;
-      const absIso = new Date(now.getTime() + ABSOLUTE_TTL_MS).toISOString();
-      const idleIso = this.computeIdleExpiry(now, absIso).toISOString();
-      rec = {
+      const leaseId = current?.leaseId ?? `lease_${randomUUID().replace(/-/g, '')}`;
+      const absoluteExpiresAt = current?.absoluteExpiresAt ??
+        new Date(now.getTime() + ABSOLUTE_TTL_MS).toISOString();
+      const next: GuestLeaseRecord = {
+        ...current,
         leaseId,
-        mode: 'ON',
-        status: 'ACTIVE',
-        stateRevision: 1,
-        firstEnabledAt: now.toISOString(),
-        idleExpiresAt: idleIso,
-        absoluteExpiresAt: absIso,
-        genres: {},
-        cinemas: {},
-        formats: {},
-        signalCount: 0,
-        ...(input.operationId
-          ? { lastOperationId: input.operationId, lastOperationDigest: digest }
-          : {}),
+        mode: input.mode,
+        status: input.mode === 'ON' ? 'ACTIVE' : 'OFF',
+        stateRevision: expectedRevision + 1,
+        firstEnabledAt: current?.firstEnabledAt ?? now.toISOString(),
+        idleExpiresAt: input.mode === 'ON'
+          ? this.extendIdleExpiry(now, absoluteExpiresAt, current?.idleExpiresAt)
+          : current!.idleExpiresAt,
+        absoluteExpiresAt,
+        genres: current?.genres ?? {},
+        cinemas: current?.cinemas ?? {},
+        formats: current?.formats ?? {},
+        signalCount: current?.signalCount ?? 0,
+        ...(input.operationId ? { lastOperationId: input.operationId, lastOperationDigest: digest } : {}),
       };
-    } else {
-      rec.mode = 'ON';
-      rec.status = 'ACTIVE';
-      rec.stateRevision += 1;
-      if (input.operationId) {
-        rec.lastOperationId = input.operationId;
-        rec.lastOperationDigest = digest;
+      const ttlMs = this.remainingTtl(next, now, started);
+      if (ttlMs <= 0) throw revisionConflict();
+      if (await this.kv.compareAndSwap(this.key(leaseId), current ? raw : null, JSON.stringify(next), ttlMs)) {
+        return { ...this.toState(next), leaseId };
       }
-      rec.idleExpiresAt = this.computeIdleExpiry(now, rec.absoluteExpiresAt).toISOString();
     }
-
-    const ttlSec = Math.ceil(
-      (new Date(rec.idleExpiresAt).getTime() - now.getTime()) / 1000,
-    );
-    await this.kv.set(this.key(rec.leaseId), JSON.stringify(rec), Math.max(1, ttlSec));
-    return { ...this.toState(rec), leaseId: rec.leaseId };
+    throw revisionConflict();
   }
 
   async recordSignal(
@@ -288,77 +260,67 @@ export class GuestLeaseStore {
       minimizedTopic?: string;
     },
     now: Date = new Date(),
+    expectedRevision?: number,
   ): Promise<{ accepted: boolean; reason?: string }> {
-    const raw = await this.kv.get(this.key(leaseId));
-    if (!raw) return { accepted: false, reason: 'LEASE_NOT_FOUND' };
-    const rec = JSON.parse(raw) as GuestLeaseRecord;
-    if (rec.mode !== 'ON' || rec.status !== 'ACTIVE' || this.isExpired(rec, now)) {
-      if (this.isExpired(rec, now)) await this.kv.del(this.key(leaseId));
-      return { accepted: false, reason: 'LEASE_EXPIRED_OR_OFF' };
-    }
-
-    const hasMetadata = Boolean(
-      signal.movieId || signal.genre || signal.cinemaId || signal.format || signal.minimizedTopic,
-    );
-    if (!hasMetadata) {
-      return { accepted: false, reason: 'EMPTY_SIGNAL_METADATA' };
-    }
-
+    const started = performance.now();
+    const key = this.key(leaseId);
     const bucket = Math.floor(now.getTime() / (5 * 60 * 1000));
     const dedupeKey = `${signal.signalType}:${signal.movieId ?? ''}:${signal.cinemaId ?? ''}:${signal.format ?? ''}:${signal.genre ?? ''}:${signal.minimizedTopic ?? ''}:${bucket}`;
-    const seen = rec.recentSignalKeys ?? [];
-    if (seen.includes(dedupeKey)) {
-      return { accepted: false, reason: 'DUPLICATE_SIGNAL' };
+    for (let attempt = 0; attempt < MAX_UPDATE_ATTEMPTS; attempt++) {
+      const raw = await this.kv.get(key);
+      if (!raw) return { accepted: false, reason: 'LEASE_NOT_FOUND' };
+      const record = JSON.parse(raw) as GuestLeaseRecord;
+      if (this.isExpired(record, now)) {
+        if (!(await this.kv.compareAndSwap(key, raw, null))) continue;
+        return { accepted: false, reason: 'LEASE_EXPIRED_OR_OFF' };
+      }
+      expectedRevision ??= record.stateRevision;
+      if (record.stateRevision !== expectedRevision || record.mode !== 'ON' || record.status !== 'ACTIVE') {
+        return { accepted: false, reason: 'LEASE_EXPIRED_OR_OFF' };
+      }
+      if (!(signal.movieId || signal.genre || signal.cinemaId || signal.format || signal.minimizedTopic)) {
+        return { accepted: false, reason: 'EMPTY_SIGNAL_METADATA' };
+      }
+      const seen = record.recentSignalKeys ?? [];
+      if (seen.includes(dedupeKey)) return { accepted: false, reason: 'DUPLICATE_SIGNAL' };
+
+      if (signal.genre) record.genres[signal.genre] = (record.genres[signal.genre] ?? 0) + 1;
+      if (signal.cinemaId) record.cinemas[signal.cinemaId] = (record.cinemas[signal.cinemaId] ?? 0) + 1;
+      if (signal.format) record.formats[signal.format] = (record.formats[signal.format] ?? 0) + 1;
+      record.signalCount++;
+      record.recentSignalKeys = [...seen.slice(-63), dedupeKey];
+      record.idleExpiresAt = this.extendIdleExpiry(now, record.absoluteExpiresAt, record.idleExpiresAt);
+      const ttlMs = this.remainingTtl(record, now, started);
+      if (ttlMs <= 0) return { accepted: false, reason: 'LEASE_EXPIRED_OR_OFF' };
+      if (await this.kv.compareAndSwap(key, raw, JSON.stringify(record), ttlMs)) return { accepted: true };
     }
+    return { accepted: false, reason: 'REVISION_CONFLICT' };
+  }
 
-    if (signal.genre) rec.genres[signal.genre] = (rec.genres[signal.genre] ?? 0) + 1;
-    if (signal.cinemaId) rec.cinemas[signal.cinemaId] = (rec.cinemas[signal.cinemaId] ?? 0) + 1;
-    if (signal.format) rec.formats[signal.format] = (rec.formats[signal.format] ?? 0) + 1;
-    rec.signalCount += 1;
-    rec.recentSignalKeys = [...seen.slice(-63), dedupeKey];
-    rec.idleExpiresAt = this.computeIdleExpiry(now, rec.absoluteExpiresAt).toISOString();
+  private extendIdleExpiry(now: Date, absoluteExpiresAt: string, currentIdle?: string): string {
+    const next = this.computeIdleExpiry(now, absoluteExpiresAt).toISOString();
+    return currentIdle && currentIdle > next ? currentIdle : next;
+  }
 
-    const ttlSec = Math.ceil(
-      (new Date(rec.idleExpiresAt).getTime() - now.getTime()) / 1000,
-    );
-    await this.kv.set(this.key(rec.leaseId), JSON.stringify(rec), Math.max(1, ttlSec));
-    return { accepted: true };
+  private remainingTtl(record: GuestLeaseRecord, now: Date, started: number): number {
+    return Date.parse(record.idleExpiresAt) - now.getTime() - Math.floor(performance.now() - started);
   }
 
   async resetLease(
     leaseId: string,
     options: { expectedRevision?: number } = {},
   ): Promise<PersonalizationState> {
-    if (options.expectedRevision !== undefined) {
-      const raw = await this.kv.get(this.key(leaseId));
-      if (raw) {
-        const rec = JSON.parse(raw) as GuestLeaseRecord;
-        if (rec.stateRevision !== options.expectedRevision) {
-          const conflict = new Error('REVISION_CONFLICT') as Error & {
-            statusCode?: number;
-            code?: string;
-          };
-          conflict.statusCode = 409;
-          conflict.code = 'REVISION_CONFLICT';
-          throw conflict;
-        }
+    const key = this.key(leaseId);
+    for (let attempt = 0; attempt < MAX_UPDATE_ATTEMPTS; attempt++) {
+      const raw = await this.kv.get(key);
+      if (raw && options.expectedRevision !== undefined &&
+          (JSON.parse(raw) as GuestLeaseRecord).stateRevision !== options.expectedRevision) {
+        throw revisionConflict();
+      }
+      if (!raw || await this.kv.compareAndSwap(key, raw, null)) {
+        return { ...this.toState(null), status: 'RESET' };
       }
     }
-    await this.kv.del(this.key(leaseId));
-    return {
-      scopeType: 'PUBLIC',
-      scopeMarker: 'public:default',
-      stateRevision: 0,
-      mode: 'OFF',
-      status: 'RESET',
-      guestLease: null,
-      learnedSummary: {
-        preferredGenres: [],
-        preferredCinemas: [],
-        preferredFormats: [],
-        signalCount: 0,
-      },
-      issues: [],
-    };
+    throw revisionConflict();
   }
 }

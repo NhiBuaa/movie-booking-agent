@@ -1,4 +1,8 @@
-import type { DiscoveryPage, PersonalizationState } from '@platform/contracts';
+import type { DiscoveryPage, DiscoverySignalRequest, PersonalizationState } from '@platform/contracts';
+
+export type SignalPersonalizationSnapshot = Pick<
+  PersonalizationState, 'scopeMarker' | 'stateRevision' | 'resetEpoch' | 'mode' | 'status'
+>;
 
 export interface ActivePersonalizationSnapshot {
   scopeMarker: string;
@@ -42,25 +46,25 @@ export async function fetchPersonalizationState(): Promise<PersonalizationState 
 }
 
 export async function sendDiscoverySignalIfActive(params: {
-  activeMode: 'ON' | 'OFF';
-  signalType:
-    | 'SEARCH_QUERY_MINIMIZED'
-    | 'MOVIE_VIEW'
-    | 'CINEMA_VIEW'
-    | 'SHOWTIME_SELECT'
-    | 'FORMAT_SELECT'
-    | 'DECLARED_PREFERENCE';
+  personalization: SignalPersonalizationSnapshot | null | undefined;
+  signalType: DiscoverySignalRequest['signalType'];
   movieId?: string;
   cinemaId?: string;
   genre?: string;
   format?: string;
 }): Promise<void> {
-  if (params.activeMode !== 'ON') return;
+  const state = params.personalization;
+  if (!state || state.mode !== 'ON' || state.status !== 'ACTIVE') return;
   try {
     await fetch('/api/discovery/signals', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
+        snapshot: {
+          scopeMarker: state.scopeMarker,
+          stateRevision: state.stateRevision,
+          resetEpoch: state.resetEpoch,
+        },
         signalType: params.signalType,
         ...(params.movieId ? { movieId: params.movieId } : {}),
         ...(params.cinemaId ? { cinemaId: params.cinemaId } : {}),

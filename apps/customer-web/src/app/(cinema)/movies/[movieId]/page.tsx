@@ -5,7 +5,7 @@ import { MovieDetailsView } from '@/features/movie-details/components/MovieDetai
 import { mapMovieDetailToViewProps } from '@/features/discovery/model/owner-mappers.ts';
 import { DiscoveryStatusBanner } from '@/features/discovery/components/DiscoveryStatusBanner.tsx';
 import panelStyles from '@/features/discovery/styles/discovery-panels.module.css';
-import { loadMovieDetailData } from '@/server/discovery-public.ts';
+import { loadMovieDetailData, loadSignalPersonalization } from '@/server/discovery-public.ts';
 
 export const dynamic = 'force-dynamic';
 
@@ -29,7 +29,9 @@ export async function generateMetadata({
 
 export default async function MovieDetailsPage({ params }: MovieDetailsPageProps) {
   const { movieId } = await params;
-  const data = await loadMovieDetailData(movieId);
+  const [data, personalization] = await Promise.all([
+    loadMovieDetailData(movieId), loadSignalPersonalization(),
+  ]);
 
   if (data.catalogStatus === 'NOT_FOUND') {
     notFound();
@@ -52,6 +54,7 @@ export default async function MovieDetailsPage({ params }: MovieDetailsPageProps
       <DiscoveryStatusBanner issues={data.issues} />
       <MovieDetailsView
         movie={movie}
+        personalization={personalization}
         communityStatus={
           data.communityStatus === 'NOT_FOUND' ? 'DEGRADED' : data.communityStatus
         }

@@ -39,6 +39,12 @@ export async function POST(request: Request): Promise<Response> {
   ) {
     return discoveryJsonSuccess({ accepted: false, reason: 'OPT_OUT_OR_UNCONFIRMED' }, 200);
   }
+  if (
+    parsed.data.snapshot.scopeMarker !== scope.scopeMarker ||
+    (scope.scopeType === 'ACCOUNT' && parsed.data.snapshot.resetEpoch === undefined)
+  ) {
+    return discoveryJsonSuccess({ accepted: false, reason: 'STALE_PERSONALIZATION_STATE' }, 200);
+  }
 
   const urls = resolveDiscoveryOwnerUrls();
   if (!urls.cinemaCoreUrl) {

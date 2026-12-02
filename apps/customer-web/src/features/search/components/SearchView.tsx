@@ -99,6 +99,7 @@ export function SearchView({
     initialPage.personalizationApplied ? 'ON' : 'OFF',
   );
   const personalizationSyncedRef = useRef(false);
+  const signalStateRef = useRef<Awaited<ReturnType<typeof fetchPersonalizationState>>>(null);
   const resultsRegionRef = useRef<HTMLDivElement>(null);
   const latestQueryRef = useRef(query);
   const latestFiltersRef = useRef(filters);
@@ -124,6 +125,7 @@ export function SearchView({
           const freshState = await fetchPersonalizationState();
           if (controller.signal.aborted || seq !== requestSeqRef.current) return;
           if (freshState) {
+            signalStateRef.current = freshState;
             activeScopeMarkerRef.current = freshState.scopeMarker;
             activeRevisionRef.current = Math.max(
               activeRevisionRef.current,
@@ -231,6 +233,7 @@ export function SearchView({
   useEffect(() => {
     const syncAndRefresh = async () => {
       const latest = await fetchPersonalizationState();
+      signalStateRef.current = latest;
       if (!latest) return;
       const scopeChanged =
         latest.scopeMarker !== activeScopeMarkerRef.current ||
@@ -283,14 +286,14 @@ export function SearchView({
     }
     if (patch.format) {
       void sendDiscoverySignalIfActive({
-        activeMode: activeModeRef.current,
+        personalization: signalStateRef.current,
         signalType: 'FORMAT_SELECT',
         format: patch.format,
       });
     }
     if (patch.cinemaId) {
       void sendDiscoverySignalIfActive({
-        activeMode: activeModeRef.current,
+        personalization: signalStateRef.current,
         signalType: 'CINEMA_VIEW',
         cinemaId: patch.cinemaId,
       });
@@ -310,8 +313,10 @@ export function SearchView({
     void runSearch('', filters);
   };
 
+  const unconfirmedEmpty = items.length === 0 && page.issues.includes('RESULT_INCOMPLETE');
   const summaryText = (() => {
     if (isLoading && items.length === 0) return 'Đang tìm kiếm danh sách phim phù hợp...';
+    if (unconfirmedEmpty) return 'Chưa thể xác nhận đầy đủ kết quả tìm kiếm.';
     const modeNote =
       page.executionMode === 'SOURCE_FALLBACK'
         ? ' · Đang đối chiếu trực tiếp từ nguồn chính'
@@ -340,7 +345,7 @@ export function SearchView({
             const topic = toSafeMinimizedTopic(q);
             if (topic) {
               void sendDiscoverySignalIfActive({
-                activeMode: activeModeRef.current,
+                personalization: signalStateRef.current,
                 signalType: 'SEARCH_QUERY_MINIMIZED',
               });
             }
@@ -354,6 +359,7 @@ export function SearchView({
         <PersonalizationControls
           compact
           onStateChanged={(next) => {
+            signalStateRef.current = next;
             const changed =
               next.scopeMarker !== activeScopeMarkerRef.current ||
               next.stateRevision > activeRevisionRef.current ||
@@ -414,7 +420,7 @@ export function SearchView({
         <div ref={resultsRegionRef} tabIndex={-1} style={{ outline: 'none' }}>
           {isLoading && items.length === 0 ? (
             <SearchLoadingState />
-          ) : errorMessage && items.length === 0 ? (
+          ) : (errorMessage || unconfirmedEmpty) && items.length === 0 ? (
             <SearchErrorState onRetry={() => void runSearch(query, filters)} />
           ) : items.length > 0 ? (
             <>
@@ -424,7 +430,7 @@ export function SearchView({
                   const matchedCard = items.find((c) => c.slug === selected.id);
                   if (matchedCard) {
                     void sendDiscoverySignalIfActive({
-                      activeMode: activeModeRef.current,
+                      personalization: signalStateRef.current,
                       signalType: 'MOVIE_VIEW',
                       movieId: matchedCard.movieId,
                       genre: matchedCard.genres[0],

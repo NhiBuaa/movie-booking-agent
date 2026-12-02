@@ -623,21 +623,27 @@ export class PublicDiscoveryController {
     }
     const scope = this.parseScopeHeaders(headers);
     const now = resolveClockNow(headers['x-test-clock-iso'] as string | undefined);
-    const rawEpoch = headers['x-discovery-reset-epoch'] as string | undefined;
-    const expectedEpoch =
-      rawEpoch !== undefined && /^\d+$/.test(rawEpoch) ? Number(rawEpoch) : undefined;
+    const { snapshot, ...signal } = parsed.data;
 
     if (scope.accountStatus === 'PENDING_CLOSURE') {
       return reply.code(200).send({ accepted: false, reason: 'PENDING_CLOSURE' });
     }
+    if (snapshot.scopeMarker !== scope.scopeMarker ||
+        scope.accountStatus === 'LOCKED' || scope.accountStatus === 'DELETED' ||
+        scope.accountStatus === 'UNCONFIRMED') {
+      return reply.code(200).send({ accepted: false, reason: 'STALE_PERSONALIZATION_STATE' });
+    }
 
     try {
-      if (scope.scopeType === 'ACCOUNT' && scope.accountId) {
+      if (scope.scopeType === 'ACCOUNT' && scope.accountId && snapshot.resetEpoch !== undefined) {
+        if (process.env.D01_RECOVERY_UNCONFIRMED === 'true') {
+          return reply.code(200).send({ accepted: false, reason: 'PERSONALIZATION_UNCONFIRMED' });
+        }
         const res = await this.signalsService.recordAccountSignal(
           scope.accountId,
-          parsed.data,
+          signal,
           now,
-          { expectedEpoch },
+          { expectedEpoch: snapshot.resetEpoch, expectedRevision: snapshot.stateRevision },
         );
         if (res.accepted) {
           await this.learnService.aggregatePendingForAccount(scope.accountId, now);
@@ -648,8 +654,9 @@ export class PublicDiscoveryController {
       if (scope.scopeType === 'GUEST' && scope.guestLeaseId) {
         const res = await this.guestLease.recordSignal(
           scope.guestLeaseId,
-          parsed.data,
+          signal,
           now,
+          snapshot.stateRevision,
         );
         return reply.code(200).send(res);
       }

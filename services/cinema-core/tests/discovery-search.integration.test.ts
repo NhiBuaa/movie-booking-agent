@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
 import { Pool } from 'pg';
@@ -6,6 +6,8 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { runCinemaCoreMigrations } from '../src/db/migrate.ts';
 import { seedCinemaCoreDiscoveryFixtures } from '../src/db/seed.ts';
 import { createCinemaCoreApp } from '../src/main.ts';
+import { PublicShowtimesRepository } from '../src/discovery/public-showtimes.ts';
+import { SemanticSearchAdapter } from '../src/discovery/semantic-search.ts';
 
 describe('T016 Cinema Core — Hybrid Search, Exact-First Ranking, Post-Filter Pagination & Fallback', () => {
   let pgContainer: StartedPostgreSqlContainer | null = null;
@@ -35,6 +37,21 @@ describe('T016 Cinema Core — Hybrid Search, Exact-First Ranking, Post-Filter P
       isPublished: true,
     },
     {
+      movieId: 'mov_only_synopsis',
+      slug: 'only-synopsis',
+      title: 'Cuộc phiêu lưu',
+      synopsis: 'Chuyen tau dem',
+      genres: ['Tâm lý'],
+      formats: ['IMAX Laser'],
+      aliases: [],
+      durationMinutes: 105,
+      ageRating: 'P',
+      releaseStatus: 'NOW_SHOWING',
+      catalogVersion: 1,
+      contentHash: 'sha256:only_synopsis',
+      isPublished: true,
+    },
+    {
       movieId: 'mov_thanh_pho_khong_ngu',
       slug: 'thanh-pho-khong-ngu',
       title: 'Thành phố không ngủ',
@@ -42,7 +59,7 @@ describe('T016 Cinema Core — Hybrid Search, Exact-First Ranking, Post-Filter P
       synopsis: 'Mật mã lúc nửa đêm tại Sài Gòn.',
       genres: ['Hành động', 'Hồi hộp'],
       formats: ['2D', 'IMAX', 'Dolby Atmos'],
-      aliases: ['Thanh pho khong ngu'],
+      aliases: ['Thanh pho khong ngu', 'Nhip song chuyen tau cuoi he'],
       durationMinutes: 126,
       ageRating: 'T16',
       releaseStatus: 'NOW_SHOWING',
@@ -115,6 +132,7 @@ describe('T016 Cinema Core — Hybrid Search, Exact-First Ranking, Post-Filter P
                     !q ||
                     m.exactMatchKind ||
                     m.title.toLowerCase().includes(q) ||
+                    m.synopsis.toLowerCase().includes(q) ||
                     m.aliases.some((a) => a.toLowerCase().includes(q)),
                 );
           res.writeHead(200, { 'content-type': 'application/json' });
@@ -251,5 +269,106 @@ describe('T016 Cinema Core — Hybrid Search, Exact-First Ranking, Post-Filter P
     const page2 = second.json();
     expect(page2.items).toHaveLength(1);
     expect(page2.items[0].movieId).not.toBe(page1.items[0].movieId);
+  });
+
+  it('PR-28-R03 applies format alone and alongside the other predicates on a single Core showtime', async () => {
+    const search = (payload: object) => app.inject({
+      method: 'POST', url: '/internal/discovery/search',
+      headers: {
+        'x-internal-service-key': 'test_internal_key',
+        'x-test-clock-iso': '2026-12-05T00:00:00+07:00',
+      },
+      payload,
+    });
+    for (const mode of ['BROWSE', 'LEXICAL', 'SOURCE_FALLBACK']) {
+      failTypesense = mode === 'SOURCE_FALLBACK';
+      try {
+        const formatOnly = (await search({
+          format: 'IMAX Laser',
+          ...(mode === 'BROWSE' ? {} : { query: 'Chuyen tau dem' }),
+        })).json();
+        expect(formatOnly.executionMode).toBe(mode);
+        expect(formatOnly.items.map((m: { movieId: string }) => m.movieId)).toEqual(['mov_chuyen_tau_cuoi_he']);
+      } finally {
+        failTypesense = false;
+      }
+    }
+    const combined = (await search({
+      format: 'IMAX Laser', cinemaId: 'cin_cgv_vincom_dong_khoi', localDate: '2026-12-05',
+      timeFrom: '14:00', timeTo: '14:30',
+    })).json();
+    expect(combined.items).toEqual([]);
+  });
+
+  it('PR-28-R03 excludes unverified format matches when Core schedule is unavailable', async () => {
+    const schedule = vi.spyOn(PublicShowtimesRepository.prototype, 'listShowtimes');
+    const search = () => app.inject({
+      method: 'POST', url: '/internal/discovery/search',
+      headers: { 'x-internal-service-key': 'test_internal_key' },
+      payload: { query: 'Chuyen tau dem', format: 'IMAX Laser' },
+    });
+    try {
+      for (const unavailable of [false, true]) {
+        failTypesense = unavailable;
+        schedule.mockRejectedValueOnce(new Error('test schedule outage'));
+        const page = (await search()).json();
+        expect(page.items).toEqual([]);
+        expect(page).toMatchObject({
+          executionMode: unavailable ? 'SOURCE_FALLBACK' : 'LEXICAL',
+          completeness: 'PARTIAL', totalEstimate: null, nextCursor: null,
+        });
+        expect(page.issues).toEqual(expect.arrayContaining(['SCHEDULE_UNAVAILABLE', 'RESULT_INCOMPLETE']));
+      }
+    } finally {
+      schedule.mockRestore();
+      failTypesense = false;
+    }
+  });
+
+  it('PR-28-R04 retains alias matches and drops synopsis-only candidates only in fallback', async () => {
+    const request = () => app.inject({
+      method: 'POST', url: '/internal/discovery/search',
+      headers: { 'x-internal-service-key': 'test_internal_key' },
+      payload: { query: 'Chuyen tau dem' },
+    });
+    const normal = (await request()).json();
+    expect(normal.items.map((m: { movieId: string }) => m.movieId)).toContain('mov_only_synopsis');
+    failTypesense = true;
+    const embed = vi.spyOn(SemanticSearchAdapter.prototype, 'embedQuery');
+    try {
+      const fallback = (await request()).json();
+      expect(fallback.executionMode).toBe('SOURCE_FALLBACK');
+      expect(fallback.items.map((m: { movieId: string }) => m.movieId)).toEqual(['mov_chuyen_tau_cuoi_he']);
+      expect(fallback.items[0].matchReason).toBe('EXACT_ALIAS');
+      expect(embed).not.toHaveBeenCalled();
+    } finally {
+      embed.mockRestore();
+      failTypesense = false;
+    }
+  });
+
+  it('PR-28-R04 paginates the exact title and alias set after combined schedule filters', async () => {
+    failTypesense = true;
+    const search = (cursor?: string) => app.inject({
+      method: 'POST', url: '/internal/discovery/search',
+      headers: {
+        'x-internal-service-key': 'test_internal_key',
+        'x-test-clock-iso': '2026-12-05T00:00:00+07:00',
+      },
+      payload: {
+        query: 'Chuyen tau cuoi he', cinemaId: 'cin_cgv_vincom_dong_khoi',
+        localDate: '2026-12-05', timeFrom: '19:00', timeTo: '22:00', limit: 1, cursor,
+      },
+    });
+    try {
+      const first = (await search()).json();
+      expect(first.items).toMatchObject([{ movieId: 'mov_chuyen_tau_cuoi_he', matchReason: 'EXACT_TITLE' }]);
+      expect(first.nextCursor).toBeTruthy();
+      const last = (await search(first.nextCursor)).json();
+      expect(last.items).toMatchObject([{ movieId: 'mov_thanh_pho_khong_ngu', matchReason: 'LEXICAL' }]);
+      expect(last.nextCursor).toBeNull();
+    } finally {
+      failTypesense = false;
+    }
   });
 });

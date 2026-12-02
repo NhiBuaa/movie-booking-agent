@@ -247,6 +247,7 @@ export class CatalogPublicMoviesRepository {
   async resolveCandidates(input: {
     query?: string;
     movieIds?: string[];
+    matchScope?: 'NAME';
   }): Promise<CatalogCandidateRecord[]> {
     const normalizedQuery = input.query ? normalizeVietnameseText(input.query) : '';
 
@@ -328,16 +329,14 @@ export class CatalogPublicMoviesRepository {
     });
 
     if (normalizedQuery && !input.movieIds) {
+      const tokens = normalizedQuery.split(/\s+/);
       return mapped.filter((c) => {
         if (c.exactMatchKind) return true;
-        const haystack = [
-          normalizeVietnameseText(c.title),
-          c.originalTitle ? normalizeVietnameseText(c.originalTitle) : '',
-          ...c.aliases.map(normalizeVietnameseText),
-          ...c.genres.map(normalizeVietnameseText),
-          normalizeVietnameseText(c.synopsis),
-        ].join(' ');
-        const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
+        const names = [c.title, c.originalTitle ?? '', ...c.aliases].map(normalizeVietnameseText);
+        if (input.matchScope === 'NAME') {
+          return names.some((name) => tokens.every((token) => name.includes(token)));
+        }
+        const haystack = [...names, ...c.genres.map(normalizeVietnameseText), normalizeVietnameseText(c.synopsis)].join(' ');
         return tokens.every((t) => haystack.includes(t));
       });
     }

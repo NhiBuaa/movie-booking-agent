@@ -158,7 +158,6 @@ export class DiscoverySearchService {
     query: string;
     vector?: number[];
     genres?: string;
-    formats?: string;
     generationMeta?: GenerationMetadata | null;
     targetCollection?: string;
     testFault?: string;
@@ -178,7 +177,6 @@ export class DiscoverySearchService {
     const activeGen = params.generationMeta?.generation ?? 1;
     const filterClauses = [`is_tombstone:=false`, `target_generation:=${activeGen}`];
     if (params.genres) filterClauses.push(`genres:=[${params.genres}]`);
-    if (params.formats) filterClauses.push(`formats:=[${params.formats}]`);
 
     const allHits: Array<{ movieId: string; score: number; fromVector: boolean }> = [];
     let totalFound = 0;
@@ -338,7 +336,6 @@ export class DiscoverySearchService {
     // 1. Authoritative published movies from Catalog
     const allPublishedRes = await this.catalogClient.listPublishedMovies({
       genre: queryInput.genre,
-      format: queryInput.format,
       releaseStatus: queryInput.releaseStatus,
       testFault: options.testFault,
     });
@@ -361,31 +358,6 @@ export class DiscoverySearchService {
       allPublishedRes.movies.map((m) => [m.movieId, m]),
     );
 
-    // 2. Exact title/alias + candidate lookup from Catalog owner
-    const exactMatchMap = new Map<string, 'EXACT_TITLE' | 'EXACT_ALIAS'>();
-    const catalogCandidateIds = new Set<string>();
-    if (hasQuery) {
-      const candRes = await this.catalogClient.resolveCandidates(
-        { query: rawQuery },
-        { testFault: options.testFault },
-      );
-      if (candRes.ok) {
-        for (const c of candRes.candidates) {
-          if (!publishedMap.has(c.movieId)) continue;
-          catalogCandidateIds.add(c.movieId);
-          if (c.exactMatchKind) {
-            exactMatchMap.set(c.movieId, c.exactMatchKind);
-          }
-        }
-      } else {
-        issues.push('CATALOG_DEGRADED');
-      }
-    } else {
-      for (const m of allPublishedRes.movies) {
-        catalogCandidateIds.add(m.movieId);
-      }
-    }
-
     const generationMeta = await this.loadActiveGenerationMetadata();
     const activeGen = generationMeta?.generation ?? 1;
 
@@ -404,7 +376,6 @@ export class DiscoverySearchService {
       const lexicalTsRes = await this.queryTypesense({
         query: rawQuery,
         genres: queryInput.genre,
-        formats: queryInput.format,
         generationMeta,
         targetCollection: generationMeta?.collectionName,
         testFault: options.testFault,
@@ -445,7 +416,6 @@ export class DiscoverySearchService {
               query: rawQuery,
               vector: embedRes.embedding,
               genres: queryInput.genre,
-              formats: queryInput.format,
               generationMeta,
               targetCollection: generationMeta?.collectionName,
               testFault: options.testFault,
@@ -496,20 +466,40 @@ export class DiscoverySearchService {
       }
     }
 
-    // Fallback keyword match inside published catalog movies if Typesense unavailable
-    if (hasQuery && !typesenseOk) {
-      for (const m of allPublishedRes.movies) {
-        const hay = normalizeVi(
-          [m.title, m.originalTitle ?? '', m.synopsis ?? '', ...m.genres, ...m.formats].join(' '),
+    const exactMatchMap = new Map<string, 'EXACT_TITLE' | 'EXACT_ALIAS'>();
+    const catalogCandidateIds = new Set<string>();
+    if (!hasQuery) {
+      for (const movieId of publishedMap.keys()) catalogCandidateIds.add(movieId);
+    } else {
+      const isFallback = executionMode === 'SOURCE_FALLBACK';
+      const candidates = await this.catalogClient.resolveCandidates(
+        isFallback ? { query: rawQuery, matchScope: 'NAME' } : { query: rawQuery },
+        { testFault: options.testFault },
+      );
+      if (!candidates.ok) {
+        issues.push('CATALOG_DEGRADED', 'RESULT_INCOMPLETE');
+      }
+
+      if (isFallback) {
+        // Titles from published Catalog cards remain usable if alias lookup is unavailable.
+        const aliasesByMovie = new Map(
+          candidates.ok ? candidates.candidates.map((movie) => [movie.movieId, movie.aliases]) : [],
         );
-        if (
-          normalizeVi(m.title) === normalizedQ ||
-          (m.originalTitle && normalizeVi(m.originalTitle) === normalizedQ)
-        ) {
-          exactMatchMap.set(m.movieId, 'EXACT_TITLE');
-          catalogCandidateIds.add(m.movieId);
-        } else if (normalizedQ.split(/\s+/).every((tok) => hay.includes(tok))) {
-          catalogCandidateIds.add(m.movieId);
+        const tokens = normalizedQ.split(/\s+/).filter(Boolean);
+        for (const movie of publishedMap.values()) {
+          if (tokens.length === 0) break;
+          const titles = [movie.title, movie.originalTitle ?? ''].map(normalizeVi);
+          const aliases = (aliasesByMovie.get(movie.movieId) ?? []).map(normalizeVi);
+          if (![...titles, ...aliases].some((name) => tokens.every((token) => name.includes(token)))) continue;
+          catalogCandidateIds.add(movie.movieId);
+          if (titles.includes(normalizedQ)) exactMatchMap.set(movie.movieId, 'EXACT_TITLE');
+          else if (aliases.includes(normalizedQ)) exactMatchMap.set(movie.movieId, 'EXACT_ALIAS');
+        }
+      } else if (candidates.ok) {
+        for (const movie of candidates.candidates) {
+          if (!publishedMap.has(movie.movieId)) continue;
+          catalogCandidateIds.add(movie.movieId);
+          if (movie.exactMatchKind) exactMatchMap.set(movie.movieId, movie.exactMatchKind);
         }
       }
     }
@@ -520,7 +510,6 @@ export class DiscoverySearchService {
 
     // 4. Authoritative Cinema Core showtimes check with fault isolation (Edge Case #6)
     let showtimesRes: { showtimes: PublicShowtimeSnippet[]; issues: DiscoveryIssueCode[] };
-    let scheduleFailed = false;
     try {
       showtimesRes = await this.showtimesRepo.listShowtimes({
         cinemaId: queryInput.cinemaId,
@@ -537,7 +526,6 @@ export class DiscoverySearchService {
         }
       }
     } catch {
-      scheduleFailed = true;
       showtimesRes = {
         showtimes: [],
         issues: ['CORE_DEGRADED', 'SCHEDULE_UNAVAILABLE'],
@@ -558,19 +546,9 @@ export class DiscoverySearchService {
     }
 
     const requiresShowtimeMatch = Boolean(
-      !scheduleFailed &&
-        (queryInput.localDate ||
-          queryInput.timeFrom ||
-          queryInput.timeTo ||
-          queryInput.cinemaId),
+      queryInput.format || queryInput.localDate || queryInput.timeFrom || queryInput.timeTo || queryInput.cinemaId,
     );
-    if (
-      scheduleFailed &&
-      (queryInput.localDate ||
-        queryInput.timeFrom ||
-        queryInput.timeTo ||
-        queryInput.cinemaId)
-    ) {
+    if (requiresShowtimeMatch && showtimesRes.issues.length > 0) {
       issues.push('RESULT_INCOMPLETE');
     }
 

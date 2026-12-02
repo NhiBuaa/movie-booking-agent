@@ -105,6 +105,27 @@ describe('T009 Catalog Service — Public Movies & Same-Commit Outbox Integratio
     expect(outboxRows.rows[0].payload_json.catalogVersion).toBe(updated.catalogVersion);
   });
 
+  it('PR-28-R04 limits fallback candidates to titles and aliases while keeping normal metadata matches', async () => {
+    const candidates = async (query: string, matchScope?: 'NAME') => {
+      const response = await app.inject({
+        method: 'POST', url: '/internal/public/movies/resolve-candidates',
+        headers: { 'x-internal-service-key': 'test_internal_key' },
+        payload: { query, matchScope },
+      });
+      expect(response.statusCode).toBe(200);
+      return response.json().candidates;
+    };
+    expect(await candidates('thợ sửa đồng hồ')).toEqual(
+      expect.arrayContaining([expect.objectContaining({ movieId: 'mov_thanh_pho_khong_ngu' })]),
+    );
+    expect(await candidates('thợ sửa đồng hồ', 'NAME')).toEqual([]);
+    expect(await candidates('chuyen tau cuoi he', 'NAME')).toEqual(
+      expect.arrayContaining([expect.objectContaining({
+        movieId: 'mov_chuyen_tau_cuoi_he', exactMatchKind: 'EXACT_TITLE',
+      })]),
+    );
+  });
+
   it('covers alias lookup, no-media movie separation, invalid ID 404, and catalog fault 503 (T009)', async () => {
     const aliasRes = await app.inject({
       method: 'POST',

@@ -1,6 +1,7 @@
 'use client';
 
 import type { SelectionResult } from '@platform/contracts';
+import { sendDiscoverySignalIfActive, type SignalPersonalizationSnapshot } from './personalization-context.ts';
 
 export interface SelectionNavigationInput {
   movieId: string;
@@ -9,7 +10,7 @@ export interface SelectionNavigationInput {
   expectedBasePriceVnd?: number | null;
   seenOfferRevision?: number;
   seatHref?: string;
-  activePersonalizationMode?: 'ON' | 'OFF';
+  personalization?: SignalPersonalizationSnapshot | null;
   format?: string;
 }
 
@@ -45,18 +46,13 @@ export async function verifyShowtimeSelection(
   input: SelectionNavigationInput,
 ): Promise<SelectionNavigationOutcome> {
   try {
-    if (input.activePersonalizationMode === 'ON') {
-      void fetch('/api/discovery/signals', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          signalType: 'SHOWTIME_SELECT',
-          movieId: input.movieId,
-          cinemaId: input.cinemaId,
-          ...(input.format ? { format: input.format } : {}),
-        }),
-      }).catch(() => {});
-    }
+    void sendDiscoverySignalIfActive({
+      personalization: input.personalization,
+      signalType: 'SHOWTIME_SELECT',
+      movieId: input.movieId,
+      cinemaId: input.cinemaId,
+      format: input.format,
+    });
 
     const res = await fetch('/api/discovery/selection', {
       method: 'POST',

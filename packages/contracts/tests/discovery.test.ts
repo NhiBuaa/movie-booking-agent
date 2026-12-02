@@ -164,6 +164,7 @@ describe('@platform/contracts — D-01 Discovery Contracts (T004/T006)', () => {
     expect(PersonalizationResetRequestSchema.parse({ expectedRevision: 4 }).expectedRevision).toBe(4);
 
     const rejectedSignal = DiscoverySignalRequestSchema.safeParse({
+      snapshot: { scopeMarker: 'account:abcdef', stateRevision: 2, resetEpoch: 1 },
       signalType: 'MOVIE_VIEW',
       movieId: 'mov_1',
       rawQuery: 'email@example.com',

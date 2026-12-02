@@ -8,13 +8,14 @@ import {
   buildSeatBoundaryHref,
   verifyShowtimeSelection,
 } from '../model/selection-client.ts';
+import type { SignalPersonalizationSnapshot } from '../model/personalization-context.ts';
 import styles from '../styles/discovery-panels.module.css';
 
 interface ShowtimeSelectionActionProps {
   movieId: string;
   showtime: PublicShowtimeSnippet;
   compact?: boolean;
-  activePersonalizationMode?: 'ON' | 'OFF';
+  personalization?: SignalPersonalizationSnapshot | null;
 }
 
 function formatPriceVnd(price: number | null, confirmed: boolean): string {
@@ -26,7 +27,7 @@ export function ShowtimeSelectionAction({
   movieId,
   showtime,
   compact = false,
-  activePersonalizationMode,
+  personalization,
 }: ShowtimeSelectionActionProps) {
   const router = useRouter();
   const [checking, setChecking] = useState(false);
@@ -73,7 +74,7 @@ export function ShowtimeSelectionAction({
         expectedBasePriceVnd: showtime.basePriceVnd,
         seenOfferRevision: showtime.offerRevision,
         seatHref,
-        activePersonalizationMode,
+        personalization,
         format: showtime.format,
       });
 

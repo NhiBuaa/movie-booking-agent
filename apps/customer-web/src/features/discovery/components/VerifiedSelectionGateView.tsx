@@ -14,18 +14,28 @@ export function VerifiedSelectionGateView({ data }: VerifiedSelectionGateViewPro
     const openShowtimes = data.showtimes.filter(
       (s) => s.salesState === 'OPEN' && s.availabilityState !== 'SALES_STOPPED',
     );
+    const scheduleNotice = data.scheduleStatus === 'UNAVAILABLE'
+      ? 'Chưa thể xác nhận lịch chiếu của phim này. Vui lòng thử lại sau.'
+      : data.scheduleStatus === 'PARTIAL'
+        ? 'Lịch chiếu mới xác nhận được một phần.'
+        : null;
     return (
-      <main className={styles.pageContainer}>
+      <div className={styles.pageContainer}>
         <div className={styles.panelCard}>
           <p className={styles.eyebrowDanger}>Xác minh trước bước chọn ghế B-01</p>
           <h1 className={styles.panelTitle}>
             Chọn rạp và suất chiếu cho {data.movie.title}
           </h1>
-          <p className={styles.bodyCopy}>{data.message}</p>
+          {data.scheduleStatus !== 'UNAVAILABLE' && <p className={styles.bodyCopy}>{data.message}</p>}
+          {scheduleNotice && (
+            <p role="status" className={styles.searchNotice}>{scheduleNotice}</p>
+          )}
 
           {openShowtimes.length === 0 ? (
             <div className={styles.innerBox}>
-              <p>Hiện chưa có suất chiếu mở bán nào cho phim này.</p>
+              {data.scheduleStatus === 'CONFIRMED' && (
+                <p>Hiện chưa có suất chiếu mở bán nào cho phim này.</p>
+              )}
               <div className={styles.actionRow}>
                 <Link
                   href={`/movies/${encodeURIComponent(data.movie.slug)}`}
@@ -48,7 +58,7 @@ export function VerifiedSelectionGateView({ data }: VerifiedSelectionGateViewPro
             </div>
           )}
         </div>
-      </main>
+      </div>
     );
   }
 
@@ -58,7 +68,7 @@ export function VerifiedSelectionGateView({ data }: VerifiedSelectionGateViewPro
   const sel = data.selectionResult;
   if (data.mode === 'VERIFIED_HANDOFF' && sel?.eligibleForBooking) {
     return (
-      <main className={styles.pageContainerNarrow}>
+      <div className={styles.pageContainerNarrow}>
         <div
           data-testid="d01-selection-verified-boundary"
           className={styles.panelCardSuccess}
@@ -130,7 +140,7 @@ export function VerifiedSelectionGateView({ data }: VerifiedSelectionGateViewPro
             </Link>
           </div>
         </div>
-      </main>
+      </div>
     );
   }
 
@@ -148,7 +158,7 @@ export function VerifiedSelectionGateView({ data }: VerifiedSelectionGateViewPro
   const needsVerification = data.issues.includes('EMAIL_VERIFICATION_REQUIRED');
 
   return (
-    <main className={styles.pageContainerNarrow}>
+    <div className={styles.pageContainerNarrow}>
       <div
         data-testid="d01-selection-blocked-boundary"
         className={styles.panelCardDanger}
@@ -175,6 +185,6 @@ export function VerifiedSelectionGateView({ data }: VerifiedSelectionGateViewPro
           </Link>
         </div>
       </div>
-    </main>
+    </div>
   );
 }

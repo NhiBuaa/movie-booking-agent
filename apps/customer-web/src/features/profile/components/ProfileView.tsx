@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
@@ -18,10 +18,9 @@ import {
   ShieldAlert,
   User,
 } from 'lucide-react';
-import { AccountStatus, SessionMode } from '@platform/contracts';
+import { AccountStatus, SessionMode, type PersonalizationState } from '@platform/contracts';
 import { PersonalizationControls } from '../../discovery/components/PersonalizationControls.tsx';
 import {
-  fetchPersonalizationState,
   sendDiscoverySignalIfActive,
 } from '../../discovery/model/personalization-context.ts';
 import { authClient } from '../../../lib/auth-client.ts';
@@ -58,6 +57,10 @@ export const ProfileView: React.FC = () => {
   const [verificationBannerNotice, setVerificationBannerNotice] = useState<string | null>(null);
   const [verificationBannerError, setVerificationBannerError] = useState<string | null>(null);
   const verificationRequestRef = useRef<AbortController | null>(null);
+  const personalizationRef = useRef<PersonalizationState | null>(null);
+  const rememberPersonalization = useCallback((state: PersonalizationState) => {
+    personalizationRef.current = state;
+  }, []);
 
   // Isolate local preference state whenever the authenticated user changes or signs out
   const currentUserId = snapshot?.user.id ?? null;
@@ -71,6 +74,7 @@ export const ProfileView: React.FC = () => {
     : null;
   // Bind the request scope before the newly rendered account becomes interactive.
   useLayoutEffect(() => {
+    personalizationRef.current = null;
     setIsSendingVerification(false);
     setVerificationCooldown(0);
     setVerificationBannerNotice(null);
@@ -161,7 +165,7 @@ export const ProfileView: React.FC = () => {
   };
 
   const handleSaveCinePreferences = async () => {
-    const state = await fetchPersonalizationState();
+    const state = personalizationRef.current;
     if (state?.mode === 'ON') {
       const genreLabel = GENRE_OPTIONS.find(
         (g) => g.id === cinePrefs.preferredGenres[0],
@@ -170,7 +174,7 @@ export const ProfileView: React.FC = () => {
         (f) => f.id === cinePrefs.preferredFormats[0],
       )?.label;
       await sendDiscoverySignalIfActive({
-        activeMode: 'ON',
+        personalization: state,
         signalType: 'DECLARED_PREFERENCE',
         ...(genreLabel ? { genre: genreLabel } : {}),
         ...(formatLabel ? { format: formatLabel } : {}),
@@ -523,7 +527,7 @@ export const ProfileView: React.FC = () => {
                 data-testid="cine-preferences-section"
               >
                 <div style={{ marginBottom: 20 }}>
-                  <PersonalizationControls compact />
+                  <PersonalizationControls compact onStateChanged={rememberPersonalization} />
                 </div>
                 <div className={styles.prefHeaderRow}>
                   <div>
