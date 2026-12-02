@@ -14,7 +14,7 @@
 
 - [x] Hai quyết định nghiệp vụ còn thiếu đã ghi ở [Clarifications](../spec.md#clarifications).
 - [x] Có ca bỏ qua, sửa, thay, lỗi, xung đột, điều kiện đổi, cạnh tranh và mất phản hồi.
-- [x] Khoản dương, đơn 0đ và mã giảm 0đ có các kết quả khác nhau được quy định.
+- [x] Khoản dương, đơn 0đ và mã giảm 0đ có kết quả riêng. Thu hồi Q107 phân biệt trước mua, đang xử lý/chưa rõ và sau kết quả dứt khoát.
 - [x] Các phép tính minh họa có đầu vào, đầu ra và số thực trả đối chiếu được.
 - [x] Có căn cứ xác nhận phiên bản và chặn bản cũ kể cả khi tổng bằng nhau.
 - [x] Các yêu cầu được truy vết tới ca nghiệm thu và nguồn nghiệp vụ.
@@ -23,7 +23,7 @@
 
 ## Sẵn sàng để review
 
-- [x] Ranh giới B-01/B-03, M-02/L-02, B-05/B-06 và R-02/R-07 được chỉ rõ.
-- [x] Phân bổ được truy vết tới căn cứ hủy và phần hưởng voucher.
+- [x] Ranh giới B-01/B-03, M-02/M-10, L-02/L-09/L-10, B-05/B-06 và R-02/R-07 được chỉ rõ.
+- [x] Phân bổ được truy vết tới phần hưởng và tiền hoàn gốc. Nhánh còn hạn, hết hạn, sự cố và điều chỉnh cấp bù được đối chiếu Q79–Q87.
 - [x] Hai PR phụ thuộc được ghim SHA. Chênh lệch thiết kế/hiện trạng được ghi cho Plan.
 - [x] Diff chỉ gồm tài liệu feature B-04.

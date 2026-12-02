@@ -9,7 +9,7 @@
 - [ ] CHK001 Có định nghĩa rõ EP-VOUCHER tùy chọn và đường tiếp tục B-01 cho đơn chỉ vé hoặc có combo không? [FR-01, AC-01]
 - [ ] CHK002 Có nói rõ giới hạn một mã, kể cả voucher đổi điểm, và phân biệt chọn thêm, bỏ và thay mã không? [FR-01, AC-02]
 - [ ] CHK003 Có quy định đủ lỗi sai, hết hạn, đã dùng, hết lượt, thu hồi, khác chủ, lỗi tra cứu tạm thời và giới hạn thông tin được tiết lộ không? [FR-02, AC-03/22]
-- [ ] CHK004 Có phân biệt chính sách công bố M-02 với quyền, điều kiện lúc cấp và thu hồi voucher của L-02 không? [FR-12, AC-04]
+- [ ] CHK004 Có phân định chính sách M-02/M-10, đổi điểm và cấp voucher L-02, đề nghị L-09, duyệt sửa sai/điều kiện cấp bù L-10 và việc B-04 dùng kết quả có hiệu lực không? [FR-12, AC-04/23/26/32, ranh giới nghiệp vụ]
 
 ## Chọn và phân bổ ưu đãi
 
@@ -23,15 +23,15 @@
 ## Ghi nhận, cạnh tranh và tích hợp
 
 - [ ] CHK011 Có rõ thời điểm giá thay đổi, giá được giữ, lúc báo lại toàn đơn và trường hợp tổng bằng nhau vẫn cần xác nhận không? [FR-06/07, AC-11/12]
-- [ ] CHK012 Có tách báo giá, dành, trả, chuyển giao và tiêu lượt, gồm hạn trước khi bắt đầu mua và khi kết quả chưa rõ không? [FR-08/09, AC-13…AC-16]
+- [ ] CHK012 Có tách báo giá, dành, trả, chuyển giao và tiêu lượt, gồm hạn trước khi bắt đầu mua và khi kết quả chưa rõ không? [FR-08/09, AC-13…AC-16, AC-23…AC-26]
 - [ ] CHK013 Tiêu chí cho sửa/bỏ, mất lượt và hai lệnh mua cạnh tranh có ràng buộc trạng thái lưu của cả yêu cầu thắng và thua không? [FR-08/09, AC-13/14/15]
-- [ ] CHK014 Hợp đồng 0đ với B-05/B-06 có đủ xác nhận riêng, quyền tại mốc ghi, thử lại và kết quả khi hết hạn không? [FR-09, AC-16]
+- [ ] CHK014 Yêu cầu 0đ có phân biệt thu hồi có hiệu lực trước mua, hết hold/hạn mã lúc ghi, yêu cầu Q107 khi giao dịch đang xử lý/chưa rõ và kết quả dứt khoát không? Có đủ xác nhận riêng, trả kết quả khi lặp và giới hạn không gọi cổng, ghi khoản thu giả hay đối soát thu muộn không? [FR-07/08/09/12, AC-16/23/24/25/26]
 - [ ] CHK015 Ranh giới B-01/B-03 có nguồn ghim, chủ sở hữu và cách giữ điểm còn mở nhất quán không? [Assumptions, nguồn đối chiếu]
 
 ## Hủy, phục hồi và yêu cầu phi chức năng
 
 - [ ] CHK016 Dữ liệu gốc và tiêu chí hủy một phần có đủ để tính nghĩa vụ hoàn, kể cả 0đ, mà không định giá lại không? [FR-10, AC-17]
-- [ ] CHK017 Có nêu đủ phần còn hưởng, quyền đã dùng, mã còn/hết hạn, xử lý trễ, ngoại lệ sự cố và chống cấp bù lặp không? [FR-11, AC-18/19]
+- [ ] CHK017 Có tiêu chí riêng cho khôi phục lượt gốc khi còn hạn, cấp bù khi hết hạn đủ Q82/Q86, tự hủy xử lý đúng hạn, sự cố giữ lịch sử soát, phần hưởng giữ lại, điều chỉnh Q87 và chống khôi phục/cấp bù lặp không? [FR-11/12, AC-18/19/27/28/29/30/31/32, SC-04]
 - [ ] CHK018 Phục hồi sau mất phản hồi/restart, quyền, bảo mật, kiểm toán, trợ năng, hiệu năng và cô lập AI có nguồn và kết quả quan sát rõ không? [NFR-B04-01…03, AC-20/21, SC-05]
 
 ## Ghi chú
