@@ -62,17 +62,17 @@ Kiểm tại SHA tích hợp của B-01/Core trên PostgreSQL cô lập bằng `
 | --- | --- | --- |
 | M01 | DB trống | Một lịch sử duy nhất theo 0001 → 0002 → 0003 → 0004 → Booking. |
 | M02 | DB D-01 có 0001–0003 và `schema_migrations(id, applied_at)` | Đối chiếu nguồn và schema/dữ liệu, giữ ID/timestamp gốc và dữ liệu discovery. Nâng ledger tại chỗ, gắn version/checksum theo manifest đã xác minh rồi chỉ áp 0004 và các bước còn thiếu. |
-| M03 | DB chỉ có 0004 từ runner cũ, chưa có ledger tương ứng | Chứng minh nguồn đã áp dụng, schema/cột/ràng buộc/chỉ mục và dữ liệu revocation/sequence/sync đúng A-05. Ghi nhận 0004 đúng một lần dưới khóa, giữ dữ liệu và phân biệt thời điểm áp dụng gốc với thời điểm tiếp nhận. Chỉ áp các bước thiếu theo thứ tự. |
+| M03 | DB chỉ có 0004 từ runner cũ, chưa có ledger tương ứng | Chứng minh nguồn đã áp dụng, schema/cột/ràng buộc/chỉ mục và dữ liệu revocation/sequence/sync đúng A-05. Ghi nhận 0004 đúng một lần dưới khóa. Cả hai nhánh có và thiếu applied time gốc đều ghi `adopted_at`/`legacy_source`. Chỉ ghi `applied_at` khi có bằng chứng. Đối chiếu sequence, epoch/SID, watermark, prune và trusted reseed theo chứng cứ A-05. Chỉ áp các bước thiếu theo thứ tự. |
 | M04 | DB có cả 0001–0003 và 0004 cũ | Xác minh độc lập từng nhóm theo M02/M03. Giữ lịch sử D-01, tiếp nhận 0004 một lần và chỉ áp phần thiếu. Nếu một trong hai nhóm chưa xác minh đủ thì dừng theo M05. |
-| M05 | Thiếu bằng chứng, ledger/schema/checksum lệch, ID trùng hoặc 0004 áp dở | Dừng trước DDL Booking và khi chưa mở traffic. Ghi nguyên nhân truy vết được, giữ nguyên dữ liệu và lịch sử đã commit. |
+| M05 | Thiếu bằng chứng, ledger/schema/checksum lệch, ID trùng, provenance/timestamp sai, `core_schema_migrations`, 0004 áp dở hoặc Booking DDL ngoài manifest | Dừng trước DDL Booking và khi chưa mở traffic. Ghi nguyên nhân truy vết được, giữ nguyên dữ liệu và lịch sử đã commit. |
 | M06 | Hai tiến trình migration cạnh tranh trên cùng DB | Một khóa chung và một connection giữ khóa. Bên đến sau đọc lại ledger dưới khóa, 0 DDL hoặc bản ghi lặp. |
 | M07 | Ngắt trước commit trong migration | DDL/DML có thể rollback và bản ghi ledger cùng hoàn nguyên cho bước lỗi, giữ nguyên bước đã commit. |
 | M08 | Chạy lại sau rollback hoặc mất phản hồi commit | Xác minh ledger/schema dưới khóa, chạy đúng phần còn thiếu. Nếu chưa xác định được trạng thái, dừng để phục hồi theo quy trình có quyền. |
 | M09 | Chạy lại sau thành công | No-op. Lịch sử, checksum và dữ liệu giữ nguyên. |
-| M10 | Build image production | Kiểm đủ bytes/hash của 0001–0004 và Booking trong `dist/db/migrations/` theo manifest của `dist/db/migrate.js`. |
-| M11 | Compose migration dev, prod và Core startup | Dev gọi `src/db/migrate.ts`, prod gọi `dist/db/migrate.js`, startup dùng cùng runner/ledger trước khi mở HTTP. Kiểm đường gọi trong artifact, lần gọi lặp sau one-shot và chặn startup khi thiếu SQL hoặc DB chưa xác minh được. Xác nhận các caller cũ đã dừng trước cắt đổi. |
+| M10 | Build image production | Kiểm đủ bytes/hash 0001–0004 và Booking ở một thư mục `dist/db/migrations/`, cùng manifest của `dist/db/migrate.js`. Kiểm bytes 0004 giữ cùng ID/checksum lịch sử. Kiểm image ghim để diễn tập rollback trên DB cô lập. |
+| M11 | Compose migration dev, prod và Core startup | Job dev gọi `src/db/migrate.ts`, prod gọi `dist/db/migrate.js` với quyền DDL. Compose đợi job thành công. Startup xác minh schema và quyền qua runtime role trước HTTP, chặn khi thiếu SQL, schema/ledger/fingerprint lệch hoặc quyền không hợp lệ. Bao phủ trực tiếp/gián tiếp, `PUBLIC`, ACL cột, ownership, DDL, quyền trigger và thiếu DML cần thiết. Kiểm lại sau one-shot và dừng caller cũ trước cắt đổi. |
 | M12 | So dữ liệu trước/sau trên từng trạng thái có dữ liệu | Giữ discovery và trạng thái/sequence/phiên bị thu hồi của Identity tại Core. Xác minh kết quả đọc liên quan sau nâng cấp. |
-| M13 | Kiểm lịch sử và bất biến sau M01–M12 | Mỗi version ghi đúng một lần, checksum đúng, 0 mất dữ liệu có trước và giữ phân quyền DB từng service. |
+| M13 | Kiểm lịch sử và bất biến sau M01–M12 | Mỗi version ghi đúng một lần. Kiểm `applied_at` gốc 0001–0003, provenance của 0004 tiếp nhận, timestamp thật của bước mới, checksum, quyền hiệu lực và 0 mất dữ liệu. Giữ phân quyền DB từng service. |
 | M14 | Tách dữ liệu thử | Seed D-01 chỉ dùng trong DB thử có quyền riêng và tắt ở production. Fixture Web/D-01 không đi vào dữ liệu Booking thật. |
 
 ## V-02 và V-09 — Ma trận quyền CREATE
