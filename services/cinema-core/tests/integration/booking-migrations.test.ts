@@ -7,6 +7,7 @@ import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testconta
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as migrations from '../../src/infrastructure/migrate.ts';
+import { inspectMigrationSchema } from '../../src/infrastructure/migration-schema.ts';
 
 // Fixtures reproduce the old deploy paths using the exact historical SQL and independently
 // pinned checksums. They do not share the candidate engine's ledger or inference.
@@ -95,6 +96,27 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
       pool.query('SELECT * FROM core_applied_revocation_seqs ORDER BY revocation_seq'),
       pool.query('SELECT * FROM core_revocation_sync_state'),
     ]).then((results) => results.map(({ rows }) => rows));
+  }
+
+  async function expectRevocationAdoptionRejected(proof: migrations.LegacyMigrationEvidence) {
+    const tables = [
+      'schema_migrations', 'core_identity_revocations', 'core_identity_session_revocations',
+      'core_applied_revocation_seqs', 'core_revocation_sync_state', 'cinemas',
+    ];
+    const client = await pool.connect();
+    try {
+      const schemaBefore = await inspectMigrationSchema(client, tables);
+      const identityBefore = await readIdentityHistory();
+      const hasLedger = (await client.query("SELECT to_regclass('public.schema_migrations') IS NOT NULL AS present")).rows[0].present;
+      const readLedger = async () => hasLedger ? (await client.query('SELECT * FROM schema_migrations ORDER BY id')).rows : [];
+      const ledgerBefore = await readLedger();
+      await expect(migrations.runCinemaCoreMigrations(pool, proof)).rejects.toThrow(/revocation data/i);
+      expect(await readLedger()).toEqual(ledgerBefore);
+      expect(await readIdentityHistory()).toEqual(identityBefore);
+      expect(await inspectMigrationSchema(client, tables)).toBe(schemaBefore);
+    } finally {
+      client.release();
+    }
   }
 
   async function seedIdentityHistory() {
@@ -284,12 +306,18 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
     expect(await readIdentityHistory()).toEqual(identityBefore);
   });
 
-  it('R01 allows authorized sequence-prefix pruning and a proved expired SID', async () => {
+  it.each([
+    ['allows authorized sequence-prefix pruning and a proved expired SID', 3],
+    ['rejects the inflated projection after authorized sequence-prefix pruning', 4],
+  ])('R01 %s', async (_case, projectedEpoch) => {
     await legacy([4]);
     await seedIdentityHistory();
     await pool.query(`INSERT INTO core_applied_revocation_seqs (revocation_seq, user_id, min_valid_session_epoch)
       SELECT seq, '00000000-0000-4000-8000-000000000001', 3 FROM generate_series(13, 10004) AS seq`);
-    await pool.query('UPDATE core_identity_revocations SET last_revocation_seq = 10004');
+    await pool.query(
+      'UPDATE core_identity_revocations SET last_revocation_seq = 10004, min_valid_session_epoch = $1',
+      [projectedEpoch],
+    );
     await pool.query('UPDATE core_revocation_sync_state SET last_applied_source_seq = 10004, last_acked_to_identity_seq = 10004, target_source_watermark = 10004');
     await pool.query('DELETE FROM core_applied_revocation_seqs WHERE revocation_seq < 4');
     await pool.query(`UPDATE core_applied_revocation_seqs SET applied_at = '2025-01-01T00:01:00Z' WHERE revocation_seq = 12;
@@ -313,15 +341,23 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
     const badProof = {
       ...proof, revocationHistory: { prunedSids: [{ ...proof.revocationHistory.prunedSids[0], throughSeq: '11' }] },
     };
-    await expect(migrations.runCinemaCoreMigrations(pool, badProof)).rejects.toThrow(/revocation data/i);
-    await migrations.runCinemaCoreMigrations(pool, proof);
-    expect(await readIdentityHistory()).toEqual(before);
+    await expectRevocationAdoptionRejected(badProof);
+    if (projectedEpoch === 4) {
+      await expectRevocationAdoptionRejected(proof);
+    } else {
+      await migrations.runCinemaCoreMigrations(pool, proof);
+      expect(await readIdentityHistory()).toEqual(before);
+    }
   });
 
-  it('R01 admits a separately proved trusted reseed prefix and validates its surviving history', async () => {
+  it.each([
+    ['admits a proved trusted reseed with supporting retained history', 3],
+    ['rejects a projection contradicting retained evidence after trusted reseed', 4],
+  ])('R01 %s', async (_case, projectedEpoch) => {
     await legacy([4]);
     await seedIdentityHistory();
     await pool.query('DELETE FROM core_applied_revocation_seqs WHERE revocation_seq <= 10');
+    await pool.query('UPDATE core_identity_revocations SET min_valid_session_epoch = $1', [projectedEpoch]);
     await pool.query('UPDATE core_revocation_sync_state SET last_applied_source_seq = 12, last_acked_to_identity_seq = 11, target_source_watermark = 13');
     const proof = {
       ...evidence([4]),
@@ -332,8 +368,55 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
     const badProof = {
       ...proof, revocationHistory: { trustedReseed: { ...proof.revocationHistory.trustedReseed, throughSeq: '9' } },
     };
-    await expect(migrations.runCinemaCoreMigrations(pool, badProof)).rejects.toThrow(/revocation data/i);
-    await migrations.runCinemaCoreMigrations(pool, proof);
+    await expectRevocationAdoptionRejected(badProof);
+    if (projectedEpoch === 4) {
+      await expectRevocationAdoptionRejected(proof);
+    } else {
+      await migrations.runCinemaCoreMigrations(pool, proof);
+      expect(await readIdentityHistory()).toEqual(before);
+    }
+  });
+
+  it('R01 rejects a snapshot-only subject without verifiable epoch evidence', async () => {
+    await legacy([1, 2, 3, 4]);
+    await seedIdentityHistory();
+    await pool.query(`
+      DELETE FROM core_applied_revocation_seqs WHERE revocation_seq <= 11;
+      UPDATE core_revocation_sync_state SET last_applied_source_seq = 12, target_source_watermark = 12;
+    `);
+    await expectRevocationAdoptionRejected({
+      ...evidence([1, 2, 3, 4]),
+      revocationHistory: { trustedReseed: { throughSeq: '11', source: 'fixture: checkpoint evidence only' } },
+    });
+  });
+
+  it('R01 admits a subject proved by an epoch event above the actual pruned prefix', async () => {
+    await legacy([4]);
+    await seedIdentityHistory();
+    await pool.query(`
+      INSERT INTO core_applied_revocation_seqs (revocation_seq, user_id, min_valid_session_epoch)
+      SELECT seq, '00000000-0000-4000-8000-000000000003', 3 FROM generate_series(13, 10014) AS seq;
+      INSERT INTO core_identity_revocations (user_id, min_valid_session_epoch, last_revocation_seq, revoked_at)
+      VALUES ('00000000-0000-4000-8000-000000000003', 3, 10014, now());
+      UPDATE core_revocation_sync_state SET last_applied_source_seq = 10014, target_source_watermark = 10014;
+      DELETE FROM core_applied_revocation_seqs WHERE revocation_seq < 4;
+    `);
+    const before = await readIdentityHistory();
+    await migrations.runCinemaCoreMigrations(pool, evidence([4]));
+    expect(await readIdentityHistory()).toEqual(before);
+  });
+
+  it('R01 preserves a higher applied epoch above a gap in the contiguous checkpoint', async () => {
+    await legacy([4]);
+    await seedIdentityHistory();
+    await pool.query(`
+      INSERT INTO core_applied_revocation_seqs (revocation_seq, user_id, min_valid_session_epoch)
+      SELECT 14, user_id, 4 FROM core_identity_revocations;
+      UPDATE core_identity_revocations SET last_revocation_seq = 14, min_valid_session_epoch = 4;
+      UPDATE core_revocation_sync_state SET last_applied_source_seq = 12, target_source_watermark = 14;
+    `);
+    const before = await readIdentityHistory();
+    await migrations.runCinemaCoreMigrations(pool, evidence([4]));
     expect(await readIdentityHistory()).toEqual(before);
   });
 

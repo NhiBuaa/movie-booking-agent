@@ -27,20 +27,33 @@ export async function verifyRevocationData(client: PoolClient, evidence?: Revoca
     seq: entry.throughSeq, subject: entry.userId, sid: entry.sessionId,
     revoked_at: entry.revokedAt, retain_until: entry.retainUntil,
   }));
-  // A-05 allows pruning strictly below checkpoint - 10,000. Check the
-  // retained suffix by cardinality against the unique sequence key. Only a
-  // complete, non-reseeded history can prove an upper bound on projected epochs.
+  // A-05 allows pruning strictly below checkpoint - 10,000. Find the last
+  // missing sequence there without generating the prefix. A subject's epoch
+  // event after the gap and any snapshot cut bounds its earlier source epochs.
+  // Include logged events above the checkpoint: consumer/backfill use GREATEST
+  // even when application is out of order.
   const { rows } = await client.query<{ valid: boolean }>(`
     WITH logged AS (
       SELECT * FROM public.core_applied_revocation_seqs
-    ), bounds AS (
-      SELECT s.*, GREATEST(GREATEST(10001, last_applied_source_seq) - 10001, $1::bigint) AS prefix,
-        $1::bigint = 0 AND (SELECT count(*) FROM logged e
-          WHERE e.revocation_seq BETWEEN 1 AND s.last_applied_source_seq) = s.last_applied_source_seq
-          AS has_full_history
+    ), retention AS (
+      SELECT s.*, GREATEST(10001, last_applied_source_seq) - 10001 AS prune_limit
       FROM public.core_revocation_sync_state s WHERE singleton_id = 1
+    ), bounds AS (
+      SELECT r.*, GREATEST(r.prune_limit, $1::bigint) AS prefix FROM retention r
+    ), prune_edges AS (
+      SELECT e.revocation_seq AS seq FROM logged e CROSS JOIN bounds b
+      WHERE e.revocation_seq BETWEEN 1 AND b.prune_limit
+      UNION ALL
+      SELECT prune_limit + 1 FROM bounds
+    ), prune_gaps AS (
+      SELECT seq, lag(seq, 1, 0::bigint) OVER (ORDER BY seq) AS previous_seq
+      FROM prune_edges
+    ), epoch_evidence_cut AS (
+      SELECT GREATEST($1::bigint, COALESCE(max(seq - 1) FILTER (WHERE seq - previous_seq > 1), 0))
+        AS through_seq
+      FROM prune_gaps
     ), epoch_history AS (
-      SELECT user_id, max(min_valid_session_epoch) AS max_epoch
+      SELECT user_id, max(min_valid_session_epoch) AS max_epoch, max(revocation_seq) AS last_epoch_seq
       FROM logged WHERE min_valid_session_epoch IS NOT NULL GROUP BY user_id
     ), epochs AS (
       SELECT * FROM public.core_identity_revocations
@@ -62,10 +75,11 @@ export async function verifyRevocationData(client: PoolClient, evidence?: Revoca
         AND ((b.last_applied_source_seq = $1::bigint AND $1::bigint > 0)
           OR NOT EXISTS (SELECT 1 FROM logged e WHERE e.revocation_seq = NULLIF(b.last_applied_source_seq, 9223372036854775807) + 1))
     ) AND NOT EXISTS (
-      SELECT 1 FROM epochs p CROSS JOIN bounds b
+      SELECT 1 FROM epochs p CROSS JOIN bounds b CROSS JOIN epoch_evidence_cut cut
       LEFT JOIN logged e ON e.revocation_seq = p.last_revocation_seq
       LEFT JOIN epoch_history h ON h.user_id = p.user_id
-      WHERE (b.has_full_history AND p.min_valid_session_epoch IS DISTINCT FROM h.max_epoch)
+      WHERE h.last_epoch_seq IS NULL OR h.last_epoch_seq <= cut.through_seq
+        OR p.min_valid_session_epoch IS DISTINCT FROM h.max_epoch
         OR p.min_valid_session_epoch <= 0 OR p.last_revocation_seq <= 0
         OR (e.revocation_seq IS NULL AND p.last_revocation_seq > b.prefix)
         OR (e.revocation_seq IS NOT NULL AND
