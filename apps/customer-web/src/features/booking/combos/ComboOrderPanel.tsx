@@ -49,8 +49,11 @@ export function ComboOrderPanel({
   const unresolvedSelections = state.selections.filter(
     (s) => state.comboAvailability !== 'AVAILABLE' || !availableOfferIds.has(s.comboId)
   );
-  const isRecoveryLocked =
-    state.isSubmittingCommand || state.recoveryMode === 'AMBIGUOUS_LOOKUP_REQUIRED';
+  const isOperationLockMode =
+    state.recoveryMode === 'AMBIGUOUS_LOOKUP_REQUIRED' ||
+    state.recoveryMode === 'OPERATION_NOT_FOUND_RETRY_ONLY' ||
+    state.pendingOperation !== null;
+  const isRecoveryLocked = state.isSubmittingCommand || isOperationLockMode;
   const firstOfferWindow = state.offers[0]?.pickupWindow ?? state.quote?.pickupWindow ?? null;
   const canConfirm = canConfirmComboAction(state);
   const holdSecondsLeft = state.pendingOrder
@@ -118,7 +121,7 @@ export function ComboOrderPanel({
           )}
 
           <div className={styles.actionRow}>
-            {state.recoveryMode === 'AMBIGUOUS_LOOKUP_REQUIRED' ? (
+            {isOperationLockMode ? (
               onLookupAmbiguousOperation ? (
                 <button
                   type="button"
@@ -131,7 +134,7 @@ export function ComboOrderPanel({
               ) : (
                 <p className={styles.statusNotice}>
                   Đang khóa chỉnh sửa cho thao tác {state.pendingOperation?.operationId ?? ''} để chờ
-                  tra cứu kết quả từ Cinema Core.
+                  kết quả cuối cùng từ Cinema Core.
                 </p>
               )
             ) : (
@@ -323,7 +326,9 @@ export function ComboOrderPanel({
           >
             {state.isSubmittingCommand
               ? 'Đang gửi xác nhận...'
-              : 'Xác nhận đơn với báo giá hiện tại'}
+              : state.recoveryMode === 'OPERATION_NOT_FOUND_RETRY_ONLY'
+                ? 'Thử gửi lại đúng xác nhận đã khóa mã'
+                : 'Xác nhận đơn với báo giá hiện tại'}
           </button>
         </div>
       </div>

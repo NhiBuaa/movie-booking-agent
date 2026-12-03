@@ -53,6 +53,14 @@ export interface StartPurchaseComboGuardCommand {
   readonly assertSessionNotRevoked?: () => Promise<boolean>;
 }
 
+export interface ExistingPurchaseOperationRef {
+  readonly purchaseOpId: string;
+  readonly revision: number;
+  readonly generation: number;
+  readonly branch: 'POSITIVE' | 'ZERO';
+  readonly status: string;
+}
+
 export type StartPurchaseComboGuardOutcome =
   | {
       readonly ok: true;
@@ -85,6 +93,7 @@ export type StartPurchaseComboGuardOutcome =
         readonly revision: number;
         readonly purchaseGeneration: number;
       };
+      readonly existingPurchaseOperationRef?: ExistingPurchaseOperationRef;
     };
 
 export interface PurchaseGuardExecutionHooks {
@@ -229,10 +238,42 @@ export async function executeComboPurchaseStartWithMethodBGuard(
             },
           };
         }
+        const loadExistingOperationRef = async (): Promise<
+          ExistingPurchaseOperationRef | undefined
+        > => {
+          const existingOpRes = await client.query<{
+            purchase_op_id: string;
+            revision: number;
+            generation: number;
+            branch: 'POSITIVE' | 'ZERO';
+            status: string;
+          }>(
+            `SELECT "purchase_op_id", "revision", "generation", "branch", "status"
+             FROM "booking_order_purchase_operations"
+             WHERE "order_id" = $1
+               AND ("generation" = $2 OR "status" IN ('PROCESSING', 'AMBIGUOUS'))
+             ORDER BY ("generation" = $2) DESC, "generation" DESC
+             LIMIT 1`,
+            [orderBase.order_id, cmd.expectedPurchaseGeneration]
+          );
+          if (existingOpRes.rows.length === 0) {
+            return undefined;
+          }
+          const row = existingOpRes.rows[0]!;
+          return {
+            purchaseOpId: row.purchase_op_id,
+            revision: row.revision,
+            generation: row.generation,
+            branch: row.branch,
+            status: row.status,
+          };
+        };
+
         if (
           orderBase.current_revision !== cmd.expectedRevision ||
           orderBase.purchase_generation !== cmd.expectedPurchaseGeneration
         ) {
+          const existingPurchaseOperationRef = await loadExistingOperationRef();
           return {
             kind: 'COMMIT',
             value: {
@@ -246,10 +287,12 @@ export async function executeComboPurchaseStartWithMethodBGuard(
                 revision: orderBase.current_revision,
                 purchaseGeneration: orderBase.purchase_generation,
               },
+              ...(existingPurchaseOperationRef ? { existingPurchaseOperationRef } : {}),
             },
           };
         }
         if (orderBase.order_status !== 'OPEN') {
+          const existingPurchaseOperationRef = await loadExistingOperationRef();
           return {
             kind: 'COMMIT',
             value: {
@@ -263,6 +306,7 @@ export async function executeComboPurchaseStartWithMethodBGuard(
                 revision: orderBase.current_revision,
                 purchaseGeneration: orderBase.purchase_generation,
               },
+              ...(existingPurchaseOperationRef ? { existingPurchaseOperationRef } : {}),
             },
           };
         }
@@ -658,13 +702,31 @@ export async function executeComboPurchaseStartWithMethodBGuard(
   }
 }
 
+export interface SettlePurchaseOperationResult {
+  readonly settled: boolean;
+  readonly newPurchaseGeneration: number | null;
+  readonly paymentOutcome: 'SUCCEEDED' | 'FAILED' | 'AMBIGUOUS' | 'NOT_APPLICABLE';
+  readonly fulfillmentOutcome:
+    | 'FULFILLED'
+    | 'NOT_CONFIRMED_HOLD_LOST'
+    | 'NOT_CONFIRMED_VOUCHER_INCONSISTENT'
+    | 'REJECTED_REOPENED_OPEN'
+    | 'REJECTED_EXPIRED'
+    | 'REJECTED_INCOHERENT'
+    | 'ALREADY_TERMINAL_MISMATCH'
+    | 'ORDER_OR_OP_NOT_FOUND';
+  readonly requiresBr06Reconciliation: boolean;
+}
+
 /**
  * B-05 / B-06 Internal Outcome Settlement Boundary Seam.
  *
  * Strictly owns Core order/hold/voucher state transitions at settlement time (does NOT implement
  * an external payment gateway engine; integrated payment callbacks remain owned by B-05/B-06).
- * Enforces D01 clock-after-locks ordering, distinguishes POSITIVE reconciliation vs ZERO (`0đ`)
- * strict final confirmation, and preserves FR-11/FR-15 voucher & hold expiration invariants.
+ * Enforces D01 clock-after-locks ordering, separates payment outcome (`SUCCEEDED`) from fulfillment
+ * eligibility (`holdIsActiveAndUnexpired`, `positiveVoucherValid`), preserves `BR-06` reconciliation
+ * evidence without downgrading succeeded payments to `FAILED`, and preserves `ZERO` / `FR-11` / `FR-15`
+ * expiration invariants.
  */
 export async function settlePurchaseOperationOutcome(
   pool: pg.Pool,
@@ -673,7 +735,7 @@ export async function settlePurchaseOperationOutcome(
     readonly result: 'SUCCEEDED' | 'FAILED';
     readonly clockNow?: () => Date;
   }
-): Promise<{ readonly settled: boolean; readonly newPurchaseGeneration: number | null }> {
+): Promise<SettlePurchaseOperationResult> {
   const client = await pool.connect();
   try {
     await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
@@ -696,13 +758,15 @@ export async function settlePurchaseOperationOutcome(
     );
     if (opRes.rows.length === 0) {
       await client.query('ROLLBACK');
-      return { settled: false, newPurchaseGeneration: null };
+      return {
+        settled: false,
+        newPurchaseGeneration: null,
+        paymentOutcome: 'NOT_APPLICABLE',
+        fulfillmentOutcome: 'ORDER_OR_OP_NOT_FOUND',
+        requiresBr06Reconciliation: false,
+      };
     }
     const op = opRes.rows[0]!;
-    if (op.status !== 'PROCESSING' && op.status !== 'AMBIGUOUS') {
-      await client.query('COMMIT');
-      return { settled: false, newPurchaseGeneration: op.generation };
-    }
 
     const orderBaseRes = await client.query<{
       order_id: string;
@@ -729,7 +793,13 @@ export async function settlePurchaseOperationOutcome(
     );
     if (orderBaseRes.rows.length === 0) {
       await client.query('ROLLBACK');
-      return { settled: false, newPurchaseGeneration: null };
+      return {
+        settled: false,
+        newPurchaseGeneration: null,
+        paymentOutcome: 'NOT_APPLICABLE',
+        fulfillmentOutcome: 'ORDER_OR_OP_NOT_FOUND',
+        requiresBr06Reconciliation: false,
+      };
     }
     const orderBase = orderBaseRes.rows[0]!;
 
@@ -748,7 +818,13 @@ export async function settlePurchaseOperationOutcome(
     );
     if (revQuoteRes.rows.length === 0) {
       await client.query('ROLLBACK');
-      return { settled: false, newPurchaseGeneration: orderBase.purchase_generation };
+      return {
+        settled: false,
+        newPurchaseGeneration: orderBase.purchase_generation,
+        paymentOutcome: 'NOT_APPLICABLE',
+        fulfillmentOutcome: 'REJECTED_INCOHERENT',
+        requiresBr06Reconciliation: false,
+      };
     }
     const order = {
       ...orderBase,
@@ -806,7 +882,113 @@ export async function settlePurchaseOperationOutcome(
       opPayable === expectedPayable &&
       (op.branch === 'ZERO' ? expectedPayable === 0n : expectedPayable > 0n);
 
+    const holdSeatsIntact =
+      order.hold_status === 'ACTIVE' &&
+      seatAllocRes.rows.length === order.hold_seat_count &&
+      seatAllocRes.rows.every((s) => s.allocation_type === 'HOLD');
+    const holdIsActiveAndUnexpired =
+      holdSeatsIntact && order.hold_expires_at.getTime() > nowDate.getTime();
+
+    const positiveVoucherValid =
+      order.expected_voucher_id === null
+        ? vResRows.length === 0
+        : vResRows.length === 1 &&
+          vResRows[0]!.voucher_id === order.expected_voucher_id &&
+          vResRows[0]!.status === 'HANDED_OFF' &&
+          vResRows[0]!.revision === op.revision;
+
+    if (op.status === 'FAILED' || op.status === 'CANCELLED') {
+      await client.query('COMMIT');
+      return {
+        settled: false,
+        newPurchaseGeneration: order.purchase_generation,
+        paymentOutcome: op.status === 'FAILED' ? 'FAILED' : 'NOT_APPLICABLE',
+        fulfillmentOutcome: 'ALREADY_TERMINAL_MISMATCH',
+        requiresBr06Reconciliation: false,
+      };
+    }
+
+    if (op.status === 'SUCCEEDED') {
+      if (params.result === 'FAILED') {
+        await client.query('COMMIT');
+        return {
+          settled: false,
+          newPurchaseGeneration: order.purchase_generation,
+          paymentOutcome: 'SUCCEEDED',
+          fulfillmentOutcome: 'ALREADY_TERMINAL_MISMATCH',
+          requiresBr06Reconciliation: order.order_status !== 'CONFIRMED',
+        };
+      }
+      if (order.order_status === 'CONFIRMED') {
+        await client.query('COMMIT');
+        return {
+          settled: true,
+          newPurchaseGeneration: order.purchase_generation,
+          paymentOutcome: op.branch === 'POSITIVE' ? 'SUCCEEDED' : 'NOT_APPLICABLE',
+          fulfillmentOutcome: 'FULFILLED',
+          requiresBr06Reconciliation: false,
+        };
+      }
+      const unfulfilledReason: SettlePurchaseOperationResult['fulfillmentOutcome'] =
+        !operationCoherent
+          ? 'REJECTED_INCOHERENT'
+          : !holdIsActiveAndUnexpired
+            ? 'NOT_CONFIRMED_HOLD_LOST'
+            : !positiveVoucherValid
+              ? 'NOT_CONFIRMED_VOUCHER_INCONSISTENT'
+              : 'NOT_CONFIRMED_HOLD_LOST';
+      await client.query('COMMIT');
+      return {
+        settled: false,
+        newPurchaseGeneration: order.purchase_generation,
+        paymentOutcome: 'SUCCEEDED',
+        fulfillmentOutcome: unfulfilledReason,
+        requiresBr06Reconciliation: op.branch === 'POSITIVE',
+      };
+    }
+
+    const recordPositivePaidUnfulfilledForBr06 = async (
+      reason: 'REJECTED_INCOHERENT' | 'NOT_CONFIRMED_HOLD_LOST' | 'NOT_CONFIRMED_VOUCHER_INCONSISTENT'
+    ): Promise<SettlePurchaseOperationResult> => {
+      // Preserve financial truth (`SUCCEEDED` payment recorded) without converting seats/tickets,
+      // emitting O-04 handovers, bumping generation, or destroying valid HANDED_OFF voucher state.
+      await client.query(
+        `UPDATE "booking_order_purchase_operations"
+         SET "status" = 'SUCCEEDED', "updated_at" = $2::timestamptz
+         WHERE "purchase_op_id" = $1`,
+        [op.purchase_op_id, nowIso]
+      );
+      if (
+        reason === 'NOT_CONFIRMED_HOLD_LOST' &&
+        order.hold_status === 'ACTIVE' &&
+        order.hold_expires_at.getTime() <= nowDate.getTime()
+      ) {
+        await client.query(
+          `UPDATE "booking_seat_holds"
+           SET "status" = 'EXPIRED'
+           WHERE "hold_id" = $1 AND "status" = 'ACTIVE'`,
+          [order.hold_id]
+        );
+        await client.query(
+          `DELETE FROM "booking_showtime_seat_allocations"
+           WHERE "hold_id" = $1 AND "allocation_type" = 'HOLD'`,
+          [order.hold_id]
+        );
+      }
+      await client.query('COMMIT');
+      return {
+        settled: false,
+        newPurchaseGeneration: order.purchase_generation,
+        paymentOutcome: 'SUCCEEDED',
+        fulfillmentOutcome: reason,
+        requiresBr06Reconciliation: true,
+      };
+    };
+
     if (!operationCoherent) {
+      if (op.branch === 'POSITIVE' && params.result === 'SUCCEEDED') {
+        return await recordPositivePaidUnfulfilledForBr06('REJECTED_INCOHERENT');
+      }
       await client.query(
         `UPDATE "booking_order_purchase_operations"
          SET "status" = 'FAILED', "updated_at" = $2::timestamptz
@@ -814,15 +996,14 @@ export async function settlePurchaseOperationOutcome(
         [op.purchase_op_id, nowIso]
       );
       await client.query('COMMIT');
-      return { settled: false, newPurchaseGeneration: order.purchase_generation };
+      return {
+        settled: false,
+        newPurchaseGeneration: order.purchase_generation,
+        paymentOutcome: params.result === 'FAILED' ? 'FAILED' : 'NOT_APPLICABLE',
+        fulfillmentOutcome: 'REJECTED_INCOHERENT',
+        requiresBr06Reconciliation: false,
+      };
     }
-
-    const holdSeatsIntact =
-      order.hold_status === 'ACTIVE' &&
-      seatAllocRes.rows.length === order.hold_seat_count &&
-      seatAllocRes.rows.every((s) => s.allocation_type === 'HOLD');
-    const holdIsActiveAndUnexpired =
-      holdSeatsIntact && order.hold_expires_at.getTime() > nowDate.getTime();
 
     const expireVoucherReservations = async (): Promise<void> => {
       for (const vr of vResRows) {
@@ -878,7 +1059,13 @@ export async function settlePurchaseOperationOutcome(
       if (!holdIsActiveAndUnexpired) {
         await expireOrderHoldAndSeats(nextGen);
         await client.query('COMMIT');
-        return { settled: true, newPurchaseGeneration: nextGen };
+        return {
+          settled: true,
+          newPurchaseGeneration: nextGen,
+          paymentOutcome: 'FAILED',
+          fulfillmentOutcome: 'REJECTED_EXPIRED',
+          requiresBr06Reconciliation: false,
+        };
       }
 
       // FR-11 / FR-15: Hold is still alive -> reopen order, restoring RESERVED ONLY for
@@ -925,7 +1112,13 @@ export async function settlePurchaseOperationOutcome(
       }
 
       await client.query('COMMIT');
-      return { settled: true, newPurchaseGeneration: nextGen };
+      return {
+        settled: true,
+        newPurchaseGeneration: nextGen,
+        paymentOutcome: 'FAILED',
+        fulfillmentOutcome: 'REJECTED_REOPENED_OPEN',
+        requiresBr06Reconciliation: false,
+      };
     }
 
     // params.result === 'SUCCEEDED'
@@ -940,7 +1133,13 @@ export async function settlePurchaseOperationOutcome(
         );
         await expireOrderHoldAndSeats(nextGen);
         await client.query('COMMIT');
-        return { settled: false, newPurchaseGeneration: nextGen };
+        return {
+          settled: false,
+          newPurchaseGeneration: nextGen,
+          paymentOutcome: 'NOT_APPLICABLE',
+          fulfillmentOutcome: 'NOT_CONFIRMED_HOLD_LOST',
+          requiresBr06Reconciliation: false,
+        };
       }
 
       const zeroVoucherValid =
@@ -978,28 +1177,23 @@ export async function settlePurchaseOperationOutcome(
           [order.order_id, nextGen, nowIso]
         );
         await client.query('COMMIT');
-        return { settled: false, newPurchaseGeneration: nextGen };
+        return {
+          settled: false,
+          newPurchaseGeneration: nextGen,
+          paymentOutcome: 'NOT_APPLICABLE',
+          fulfillmentOutcome: 'NOT_CONFIRMED_VOUCHER_INCONSISTENT',
+          requiresBr06Reconciliation: false,
+        };
       }
     } else {
-      // POSITIVE branch reconciliation: seats & hold must remain held for this order, and any
-      // revision voucher must still carry its HANDED_OFF entitlement from payment start.
-      const positiveVoucherValid =
-        order.expected_voucher_id === null
-          ? vResRows.length === 0
-          : vResRows.length === 1 &&
-            vResRows[0]!.voucher_id === order.expected_voucher_id &&
-            vResRows[0]!.status === 'HANDED_OFF' &&
-            vResRows[0]!.revision === op.revision;
-
-      if (!holdSeatsIntact || !positiveVoucherValid) {
-        await client.query(
-          `UPDATE "booking_order_purchase_operations"
-           SET "status" = 'FAILED', "updated_at" = $2::timestamptz
-           WHERE "purchase_op_id" = $1`,
-          [op.purchase_op_id, nowIso]
-        );
-        await client.query('COMMIT');
-        return { settled: false, newPurchaseGeneration: order.purchase_generation };
+      // POSITIVE branch reconciliation: gateway payment SUCCEEDED; verify seat hold & handed-off
+      // entitlement independently before fulfilling tickets/combo handover. If fulfillment fails,
+      // preserve payment SUCCEEDED + PURCHASE_IN_PROGRESS + HANDED_OFF evidence for B-06 (BR-06).
+      if (!holdIsActiveAndUnexpired) {
+        return await recordPositivePaidUnfulfilledForBr06('NOT_CONFIRMED_HOLD_LOST');
+      }
+      if (!positiveVoucherValid) {
+        return await recordPositivePaidUnfulfilledForBr06('NOT_CONFIRMED_VOUCHER_INCONSISTENT');
       }
     }
 
@@ -1133,7 +1327,13 @@ export async function settlePurchaseOperationOutcome(
     }
 
     await client.query('COMMIT');
-    return { settled: true, newPurchaseGeneration: order.purchase_generation };
+    return {
+      settled: true,
+      newPurchaseGeneration: order.purchase_generation,
+      paymentOutcome: op.branch === 'POSITIVE' ? 'SUCCEEDED' : 'NOT_APPLICABLE',
+      fulfillmentOutcome: 'FULFILLED',
+      requiresBr06Reconciliation: false,
+    };
   } catch (err) {
     await client.query('ROLLBACK').catch(() => undefined);
     throw err;
@@ -1154,7 +1354,10 @@ export async function releasePendingOrderCombos(
     readonly baseRevision: number;
     readonly holdId: string;
     readonly clockNow?: () => Date;
-  }
+  },
+  hooks: {
+    readonly afterLockAndClockRead?: () => Promise<void>;
+  } = {}
 ): Promise<
   | { readonly ok: true; readonly orderStatus: 'RELEASED' | 'EXPIRED'; readonly holdStatus: 'RELEASED' | 'EXPIRED' }
   | { readonly ok: false; readonly httpStatus: 403 | 404 | 409; readonly code: string; readonly message: string }
@@ -1162,9 +1365,6 @@ export async function releasePendingOrderCombos(
   const client = await pool.connect();
   try {
     await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
-    const clockRes = await client.query<{ db_now: Date }>(`SELECT clock_timestamp() AS "db_now"`);
-    const nowDate = params.clockNow ? params.clockNow() : clockRes.rows[0]!.db_now;
-    const nowIso = nowDate.toISOString();
 
     const orderRes = await client.query<{
       order_id: string;
@@ -1208,6 +1408,14 @@ export async function releasePendingOrderCombos(
         code: 'ORDER_REVISION_CHANGED',
         message: 'Phiên bản đơn đã thay đổi.',
       };
+    }
+
+    // D01: Read DB clock strictly AFTER acquiring locks (and waiting on any concurrent owner).
+    const rawDbClock = await reReadDbClockTimestamp(client);
+    const nowDate = params.clockNow ? params.clockNow() : rawDbClock;
+    const nowIso = nowDate.toISOString();
+    if (hooks.afterLockAndClockRead) {
+      await hooks.afterLockAndClockRead();
     }
 
     const terminalStatus: 'RELEASED' | 'EXPIRED' =

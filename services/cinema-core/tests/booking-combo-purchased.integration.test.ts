@@ -457,7 +457,13 @@ describe('T023/T024/T025 — Financial Allocation (AC-10/AC-14) & Immutable O-04
       result: 'SUCCEEDED',
       clockNow: clock.now,
     });
-    expect(settled).toEqual({ settled: true, newPurchaseGeneration: 1 });
+    expect(settled).toEqual({
+      settled: true,
+      newPurchaseGeneration: 1,
+      paymentOutcome: 'SUCCEEDED',
+      fulfillmentOutcome: 'FULFILLED',
+      requiresBr06Reconciliation: false,
+    });
 
     const handover = await getPurchasedComboHandoverForOrder(ctx.pool, confirmed.order.orderId);
     expect(handover.eligible).toBe(true);

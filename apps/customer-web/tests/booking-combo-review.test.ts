@@ -284,22 +284,60 @@ describe('T019 — Customer Web Recovery: Ambiguous Lookup Lock, Confirmation ID
       })
     );
 
-    // Lookup PROCESSING & UNKNOWN -> preserve lock + exact bound IDs!
+    // Lookup PROCESSING & UNKNOWN -> preserve lock + exact bound IDs, distinct states!
     state = applyAmbiguousOperationLookupResult(state, { kind: 'PROCESSING' });
     assert.equal(state.recoveryMode, 'AMBIGUOUS_LOOKUP_REQUIRED');
+    assert.equal(state.pendingOperation?.lookupVerifiedState, 'PROCESSING');
+    assert.equal(state.errorBanner?.code, 'OPERATION_PROCESSING');
     assert.equal(state.pendingOperation?.operationId, opId);
     assert.equal(canConfirmComboAction(state), false);
 
     state = applyAmbiguousOperationLookupResult(state, { kind: 'UNKNOWN' });
     assert.equal(state.recoveryMode, 'AMBIGUOUS_LOOKUP_REQUIRED');
+    assert.equal(state.pendingOperation?.lookupVerifiedState, 'UNKNOWN');
+    assert.equal(state.errorBanner?.code, 'OPERATION_OUTCOME_UNKNOWN');
     assert.equal(state.pendingOperation?.confirmationId, confId);
+    assert.equal(canConfirmComboAction(state), false);
 
-    // Lookup NOT_FOUND -> unlocks same-intent retry ONLY with exact bound operationId & confirmationId!
+    // Lookup NOT_FOUND -> distinct OPERATION_NOT_FOUND_RETRY_ONLY state:
+    // keeps binding locked against mutations/drop/refresh/late quotes while allowing exact-ID retry or re-lookup!
     state = applyAmbiguousOperationLookupResult(state, { kind: 'NOT_FOUND' });
-    assert.equal(state.recoveryMode, 'NONE');
+    assert.equal(state.recoveryMode, 'OPERATION_NOT_FOUND_RETRY_ONLY');
+    assert.equal(state.pendingOperation?.lookupVerifiedState, 'NOT_FOUND_RETRYABLE');
+    assert.equal(state.errorBanner?.code, 'OPERATION_NOT_RECORDED');
     assert.equal(canConfirmComboAction(state), true);
     assert.equal(state.pendingOperation?.operationId, opId);
     assert.equal(state.pendingOperation?.confirmationId, confId);
+
+    // PR-37-R09 required checks after NOT_FOUND:
+    // 1) NOT_FOUND -> quantity change blocked (pendingOperation & selections preserved)
+    assert.equal(applyComboQuantityChange(state, 'combo-x', 2), state);
+    assert.equal(applyComboQuantityChange(state, 'combo-x', 0), state);
+    assert.equal(state.pendingOperation?.operationId, opId);
+
+    // 2) NOT_FOUND -> drop all blocked
+    assert.equal(applyDropAllCombos(state), state);
+    assert.equal(state.pendingOperation?.confirmationId, confId);
+
+    // 3) NOT_FOUND -> snapshot refresh blocked
+    assert.equal(
+      applySnapshotRefresh(state, {
+        cinemaId: 'cinema-a',
+        comboAvailability: 'EMPTY',
+        offers: [],
+      }),
+      state
+    );
+    assert.equal(state.pendingOperation?.quoteId, VALID_QUOTE.quoteId);
+
+    // 4) NOT_FOUND -> late quote response blocked (cannot swap quoteId/versions before terminal outcome)
+    const lateQuoteAfterNotFound = applyQuoteResponseIfLatest(state, state.latestQuoteSeq, {
+      ok: true,
+      quote: { ...VALID_QUOTE, quoteId: 'quote-late-2', quoteVersion: 2 },
+    });
+    assert.equal(lateQuoteAfterNotFound.ignoredOutOfOrder, true);
+    assert.equal(lateQuoteAfterNotFound.nextState.quote?.quoteId, VALID_QUOTE.quoteId);
+    assert.equal(lateQuoteAfterNotFound.nextState.pendingOperation?.operationId, opId);
 
     // Switching IDs for same unresolved quote MUST throw!
     assert.throws(() =>
@@ -310,15 +348,33 @@ describe('T019 — Customer Web Recovery: Ambiguous Lookup Lock, Confirmation ID
       })
     );
 
-    // Reusing exact (operationId, confirmationId) succeeds!
+    // 5) NOT_FOUND -> retry exact binding succeeds with same operationId & confirmationId
     state = beginConfirmSubmission(state, {
       operationType: 'REVISE_ORDER',
       operationId: opId,
       confirmationId: confId,
     });
+    assert.equal(state.isSubmittingCommand, true);
+    assert.equal(state.pendingOperation?.operationId, opId);
     state = markConfirmResponseAmbiguous(state);
 
-    // Terminal FAILED lookup clears pendingOperation & enters QUOTE_STALE_REVIEW (requires fresh confirm IDs later)
+    // 6) Delayed admission of operation A AFTER previous NOT_FOUND: lookup discovers PROCESSING -> COMMITTED
+    const notFoundThenWait = applyAmbiguousOperationLookupResult(state, { kind: 'NOT_FOUND' });
+    assert.equal(notFoundThenWait.recoveryMode, 'OPERATION_NOT_FOUND_RETRY_ONLY');
+    const delayedProcessing = applyAmbiguousOperationLookupResult(notFoundThenWait, {
+      kind: 'PROCESSING',
+    });
+    assert.equal(delayedProcessing.recoveryMode, 'AMBIGUOUS_LOOKUP_REQUIRED');
+    assert.equal(delayedProcessing.pendingOperation?.operationId, opId);
+    const delayedCommitted = applyAmbiguousOperationLookupResult(delayedProcessing, {
+      kind: 'COMMITTED',
+      order: ORDER_V2,
+    });
+    assert.equal(delayedCommitted.recoveryMode, 'NONE');
+    assert.equal(delayedCommitted.pendingOrder?.currentRevision, 2);
+    assert.equal(delayedCommitted.pendingOperation, null);
+
+    // 7) Terminal FAILED lookup clears pendingOperation & enters QUOTE_STALE_REVIEW (only now unlocking selection edit + fresh IDs)
     const terminalErr: ComboApiError = {
       code: 'QUOTE_STALE',
       message: 'Báo giá đã thay đổi.',
@@ -333,16 +389,19 @@ describe('T019 — Customer Web Recovery: Ambiguous Lookup Lock, Confirmation ID
       },
       serverTime: '2026-12-03T06:03:00Z',
     };
-    const failedOutcomeState = applyAmbiguousOperationLookupResult(state, {
+    const failedOutcomeState = applyAmbiguousOperationLookupResult(notFoundThenWait, {
       kind: 'FAILED',
       error: terminalErr,
     });
     assert.equal(failedOutcomeState.recoveryMode, 'QUOTE_STALE_REVIEW');
     assert.equal(failedOutcomeState.pendingOperation, null);
     assert.equal(canConfirmComboAction(failedOutcomeState), false);
+    const unlockedAfterTerminal = applyDropAllCombos(failedOutcomeState);
+    assert.deepEqual(unlockedAfterTerminal.selections, []);
+    assert.equal(unlockedAfterTerminal.recoveryMode, 'NONE');
 
-    // Terminal COMMITTED lookup hydrates order & clears pendingOperation
-    const committedOutcomeState = applyAmbiguousOperationLookupResult(state, {
+    // Terminal COMMITTED lookup directly from NOT_FOUND also hydrates order & clears pendingOperation
+    const committedOutcomeState = applyAmbiguousOperationLookupResult(notFoundThenWait, {
       kind: 'COMMITTED',
       order: ORDER_V2,
     });

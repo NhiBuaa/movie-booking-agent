@@ -34,6 +34,7 @@ export type ComboRecoveryMode =
   | 'METHOD_B_PURCHASE_REVIEW'
   | 'ORDER_REVISION_CHANGED'
   | 'AMBIGUOUS_LOOKUP_REQUIRED'
+  | 'OPERATION_NOT_FOUND_RETRY_ONLY'
   | 'HOLD_EXPIRED';
 
 export type AmbiguousOperationLookupResult =
@@ -45,8 +46,10 @@ export type AmbiguousOperationLookupResult =
 
 export type PendingOperationVerificationState =
   | 'IN_FLIGHT'
-  | 'AMBIGUOUS'
-  | 'NOT_FOUND_RETRYABLE';
+  | 'PROCESSING'
+  | 'UNKNOWN'
+  | 'NOT_FOUND_RETRYABLE'
+  | 'AMBIGUOUS';
 
 export interface ComboUiState {
   readonly showtimeId: string;
@@ -104,7 +107,12 @@ function selectionsMatch(
 }
 
 function isMutationLockedByOperation(state: ComboUiState): boolean {
-  return state.isSubmittingCommand || state.recoveryMode === 'AMBIGUOUS_LOOKUP_REQUIRED';
+  return (
+    state.isSubmittingCommand ||
+    state.pendingOperation !== null ||
+    state.recoveryMode === 'AMBIGUOUS_LOOKUP_REQUIRED' ||
+    state.recoveryMode === 'OPERATION_NOT_FOUND_RETRY_ONLY'
+  );
 }
 
 function computeUnresolvedSelectionReasons(
@@ -208,10 +216,7 @@ export function applyComboQuantityChange(
   comboId: string,
   nextQuantity: number
 ): ComboUiState {
-  if (
-    isMutationLockedByOperation(state) ||
-    (state.pendingOperation !== null && state.pendingOperation.lookupVerifiedState !== 'NOT_FOUND_RETRYABLE')
-  ) {
+  if (isMutationLockedByOperation(state)) {
     return state;
   }
   const filtered = state.selections.filter((s) => s.comboId !== comboId);
@@ -263,10 +268,7 @@ export function applyComboQuantityChange(
 
 /** Drops every selected combo (`combos = []`) while requesting a fresh ticket-only Core quote. */
 export function applyDropAllCombos(state: ComboUiState): ComboUiState {
-  if (
-    isMutationLockedByOperation(state) ||
-    (state.pendingOperation !== null && state.pendingOperation.lookupVerifiedState !== 'NOT_FOUND_RETRYABLE')
-  ) {
+  if (isMutationLockedByOperation(state)) {
     return state;
   }
   return {
@@ -384,10 +386,7 @@ export function applySnapshotRefresh(
     readonly offers: readonly ComboOffer[];
   }
 ): ComboUiState {
-  if (
-    isMutationLockedByOperation(state) ||
-    (state.pendingOperation !== null && state.pendingOperation.lookupVerifiedState !== 'NOT_FOUND_RETRYABLE')
-  ) {
+  if (isMutationLockedByOperation(state)) {
     return state;
   }
 
@@ -533,40 +532,75 @@ export function applyAmbiguousOperationLookupResult(
   if (lookup.kind === 'FAILED') {
     return applyConfirmOrPurchaseResult(state, { ok: false, error: lookup.error });
   }
-  if (lookup.kind === 'PROCESSING' || lookup.kind === 'UNKNOWN') {
+  if (lookup.kind === 'PROCESSING') {
     return {
       ...state,
       isSubmittingCommand: false,
       recoveryMode: 'AMBIGUOUS_LOOKUP_REQUIRED',
       pendingOperation: state.pendingOperation
-        ? { ...state.pendingOperation, lookupVerifiedState: 'AMBIGUOUS' }
+        ? { ...state.pendingOperation, lookupVerifiedState: 'PROCESSING' }
         : null,
       errorBanner: {
-        code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
+        code: 'OPERATION_PROCESSING',
         message:
           lookup.message ??
-          (lookup.kind === 'PROCESSING'
-            ? 'Cinema Core vẫn đang xử lý lệnh xác nhận trước đó; vui lòng kiểm tra lại kết quả trước khi thao tác mới.'
-            : 'Chưa thể xác định kết quả lệnh trước đó từ Core; giữ nguyên khóa an toàn và tra cứu lại.'),
+          'Cinema Core vẫn đang xử lý lệnh xác nhận trước đó; vui lòng kiểm tra lại kết quả trước khi thao tác mới.',
+        lineChanges: [],
+        focusAlertId: 'combo-review-alert',
+      },
+    };
+  }
+  if (lookup.kind === 'UNKNOWN') {
+    return {
+      ...state,
+      isSubmittingCommand: false,
+      recoveryMode: 'AMBIGUOUS_LOOKUP_REQUIRED',
+      pendingOperation: state.pendingOperation
+        ? { ...state.pendingOperation, lookupVerifiedState: 'UNKNOWN' }
+        : null,
+      errorBanner: {
+        code: 'OPERATION_OUTCOME_UNKNOWN',
+        message:
+          lookup.message ??
+          'Chưa thể xác định kết quả lệnh trước đó từ Core; giữ nguyên khóa an toàn và tra cứu lại.',
         lineChanges: [],
         focusAlertId: 'combo-review-alert',
       },
     };
   }
 
-  // NOT_FOUND: Core confirmed it never persisted operationId -> unlock retry keeping exact bound IDs for same intent!
+  // NOT_FOUND after timeout does NOT prove the prior operation failed or cannot execute late:
+  // keep the existing operation/quote binding strictly locked for exact-ID retry or re-lookup
+  // until Core returns a terminal outcome (COMMITTED or FAILED).
+  if (!state.pendingOperation) {
+    return {
+      ...state,
+      isSubmittingCommand: false,
+      recoveryMode: 'NONE',
+      errorBanner: {
+        code: 'OPERATION_NOT_RECORDED',
+        message:
+          lookup.message ??
+          'Core chưa ghi nhận lệnh xác nhận trước đó và hiện không có thao tác đang chờ.',
+        lineChanges: [],
+        focusAlertId: 'combo-review-alert',
+      },
+    };
+  }
+
   return {
     ...state,
     isSubmittingCommand: false,
-    recoveryMode: 'NONE',
-    pendingOperation: state.pendingOperation
-      ? { ...state.pendingOperation, lookupVerifiedState: 'NOT_FOUND_RETRYABLE' }
-      : null,
+    recoveryMode: 'OPERATION_NOT_FOUND_RETRY_ONLY',
+    pendingOperation: {
+      ...state.pendingOperation,
+      lookupVerifiedState: 'NOT_FOUND_RETRYABLE',
+    },
     errorBanner: {
       code: 'OPERATION_NOT_RECORDED',
       message:
         lookup.message ??
-        'Core chưa ghi nhận lệnh xác nhận trước đó. Bạn có thể gửi lại đúng xác nhận đã khóa mã hoặc bỏ để chọn lại.',
+        'Core chưa thấy mã thao tác trước đó; lệnh cũ vẫn có thể đến muộn nên giữ nguyên khóa đổi món. Hãy tra cứu lại hoặc gửi lại đúng xác nhận đã giữ mã.',
       lineChanges: [],
       focusAlertId: 'combo-review-alert',
     },
@@ -634,13 +668,24 @@ export function canConfirmComboAction(state: ComboUiState): boolean {
   if (state.isSubmittingCommand || state.isQuoteLoading) {
     return false;
   }
-  if (state.recoveryMode !== 'NONE') {
-    return false;
+  if (state.recoveryMode === 'OPERATION_NOT_FOUND_RETRY_ONLY') {
+    if (
+      state.pendingOperation === null ||
+      state.pendingOperation.lookupVerifiedState !== 'NOT_FOUND_RETRYABLE' ||
+      state.quote === null ||
+      !state.isQuoteValidForCurrentSelection ||
+      state.quote.status !== 'ACTIVE'
+    ) {
+      return false;
+    }
+    return (
+      state.pendingOperation.quoteId === state.quote.quoteId &&
+      state.pendingOperation.quoteVersion === state.quote.quoteVersion &&
+      state.pendingOperation.selectionDigestKey === buildSelectionDigestKey(state.selections) &&
+      selectionsMatch(state.selections, state.quote.comboSelections)
+    );
   }
-  if (
-    state.pendingOperation !== null &&
-    state.pendingOperation.lookupVerifiedState !== 'NOT_FOUND_RETRYABLE'
-  ) {
+  if (state.recoveryMode !== 'NONE' || state.pendingOperation !== null) {
     return false;
   }
   if (Object.keys(state.unresolvedSelectionReasons).length > 0) {

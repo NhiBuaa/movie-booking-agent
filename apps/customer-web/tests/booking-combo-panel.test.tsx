@@ -14,6 +14,7 @@ import type {
 } from '@platform/contracts/booking/combo.ts';
 import {
   ComboOrderPanel,
+  applyAmbiguousOperationLookupResult,
   applyComboQuantityChange,
   applyConfirmOrPurchaseResult,
   applyQuoteResponseIfLatest,
@@ -292,5 +293,31 @@ describe('ComboOrderPanel — Ferrari Dark Cinema a11y, Method B Alerts & O-04 H
     const lookupBtn = screen.getByRole('button', { name: /Tra cứu kết quả từ Core/i });
     fireEvent.click(lookupBtn);
     expect(onLookup).toHaveBeenCalledTimes(1);
+
+    // After NOT_FOUND lookup: mutations/refresh/drop remain locked in UI, only re-lookup & exact-binding retry remain enabled!
+    const notFoundState = applyAmbiguousOperationLookupResult(lockedState, { kind: 'NOT_FOUND' });
+    const onConfirmRetry = vi.fn();
+    rerender(
+      <ComboOrderPanel
+        state={notFoundState}
+        onQuantityChange={onQty}
+        onRefreshSnapshot={onRefresh}
+        onDropAllCombos={onDropAll}
+        onProceedTicketOnly={onSkip}
+        onConfirmQuote={onConfirmRetry}
+        onLookupAmbiguousOperation={onLookup}
+      />
+    );
+    expect(screen.queryByRole('button', { name: /Cập nhật danh sách/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Bỏ combo, chỉ giữ vé/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Bỏ qua, tiếp tục chỉ với vé/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Tăng số lượng Combo X/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Tra cứu kết quả từ Core/i })).toBeEnabled();
+    const retryConfirmBtn = screen.getByRole('button', {
+      name: /Thử gửi lại đúng xác nhận đã khóa mã/i,
+    });
+    expect(retryConfirmBtn).toBeEnabled();
+    fireEvent.click(retryConfirmBtn);
+    expect(onConfirmRetry).toHaveBeenCalledTimes(1);
   });
 });
