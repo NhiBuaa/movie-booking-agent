@@ -107,3 +107,7 @@ Giữ module trong workspace hiện có. Các dependency cần quản trị vậ
 | V · Kiểm chứng | Kiểm tài liệu tại Plan. Sau triển khai kiểm Core trên PostgreSQL cô lập, chạy bộ test Customer Web và ghi bằng chứng riêng từng kênh. |
 
 Không cần ngoại lệ Constitution. Trước khi bật release trên kênh thật, cần bằng chứng nối guard và cơ chế assertion theo ADR-0008, kiểm xác nhận đúng đối tượng, giữ nguyên kết quả khi mất phản hồi, và hoàn tất các ca PostgreSQL. Các cặp đa kênh và phép đo Buaa chỉ kết luận cho phạm vi đã có bằng chứng.
+
+### Phục hồi B-08 khi chuyển kênh
+
+Sau khi khách xác nhận, lớp thực thi tin cậy dùng chung của app/BFF tạo một cặp mã và cố định nội dung. Lớp này phải đăng ký bền tham chiếu phục hồi với Core trước khi phát lệnh release. Màn đơn trực tiếp lấy lại tham chiếu từ đường đọc đơn đã xác thực, kể cả khi phiên chat, bộ nhớ phiên trình duyệt hoặc lượt thực thi cũ không còn. [Hợp đồng phục hồi](contracts/booking.md#phục-hồi-b-08-khi-chuyển-kênh) mô tả thứ tự đọc và gửi lại. Chủ sở hữu executor/BFF, contracts và Core của B-01 cùng tích hợp vào một đường release. Kênh chỉ được kết luận đáp ứng AC-41 khi [ca chuyển kênh](quickstart.md#chuyển-từ-buaa-sang-kênh-trực-tiếp-ac-39-ac-41) chứng minh tự tìm lại được mã gốc trước lẫn sau khi Core nhận lệnh.
