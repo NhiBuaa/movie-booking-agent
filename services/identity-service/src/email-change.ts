@@ -991,9 +991,11 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
         );
       }
 
-      // Layer 5 & 6: lock verifications + claim_check_payloads in ascending order before Layer 9 sessions
+      // Layer 5 & 6: lock BOTH OLD and NEW verifications + claim_check_payloads in strict ascending order before Layer 9 sessions
       const targetVerifId = parsed.data.side === 'OLD' ? ecr.old_otp_verification_id : ecr.new_otp_verification_id;
       const targetClaimId = parsed.data.side === 'OLD' ? ecr.old_claim_check_id : ecr.new_claim_check_id;
+      const verifIdsSorted = [ecr.old_otp_verification_id, ecr.new_otp_verification_id].sort();
+      const claimIdsSorted = [ecr.old_claim_check_id, ecr.new_claim_check_id].sort();
 
       const verifRes = await client.query<{
         id: string;
@@ -1002,12 +1004,12 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
         max_attempts: number;
         status: string;
         expires_at: Date;
-      }>('SELECT * FROM "verifications" WHERE "id" = $1 FOR UPDATE', [targetVerifId]);
-      const verif = verifRes.rows[0];
+      }>('SELECT * FROM "verifications" WHERE "id" = ANY($1::uuid[]) ORDER BY "id" ASC FOR UPDATE', [verifIdsSorted]);
+      const verif = verifRes.rows.find((v) => v.id === targetVerifId);
 
       await client.query(
         'SELECT "claim_id" FROM "claim_check_payloads" WHERE "claim_id" = ANY($1::uuid[]) ORDER BY "claim_id" ASC FOR UPDATE',
-        [[ecr.old_claim_check_id, ecr.new_claim_check_id].sort()]
+        [claimIdsSorted]
       );
 
       // Layer 9: Lock calling session (ordered) and verify active with authoritative post-lock time
@@ -1021,9 +1023,9 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
         'SELECT "id", "expires_at", "idle_expires_at", "absolute_expires_at", "email_change_projection_revision" FROM "sessions" WHERE "user_id" = $1 ORDER BY "id" ASC FOR UPDATE',
         [userRow.id]
       );
-      const txNow = await sampleAuthoritativeNow(client, now);
+      const postLockNow = await sampleAuthoritativeNow(client, now);
       const callingSess = sessList.rows.find((s) => s.id === ptr.id);
-      if (!callingSess || isSessionExpiredAt(callingSess, txNow)) {
+      if (!callingSess || isSessionExpiredAt(callingSess, postLockNow)) {
         await client.query('ROLLBACK');
         return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Phiên đăng nhập đã hết hạn.' }, 401);
       }
@@ -1040,7 +1042,7 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
           targetId: ecr.id,
           reasonCode: ProfileErrorCode.EMAIL_CHANGE_SESSION_MISMATCH,
           hmacKey: config.emailQuotaHmacKey,
-          occurredAt: txNow,
+          occurredAt: postLockNow,
         });
         await client.query('COMMIT');
         return jsonResponse(
@@ -1063,8 +1065,16 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
         );
       }
 
-      // Redis 15/60m account OTP fail budget check after validating active session and ownership
-      const budgetPre = await rateLimiter.checkOtpFailBudgetAllowed(userRow.id, txNow);
+      // Redis 15/60m account OTP fail budget check (potentially blocking external call) -> resample & revalidate deadlines right after!
+      const budgetPre = await rateLimiter.checkOtpFailBudgetAllowed(userRow.id, postLockNow);
+      const txNow = await sampleAuthoritativeNow(client, now);
+
+      // Always revalidate session AFTER external Redis interaction before emitting any audit or mutation
+      if (isSessionExpiredAt(callingSess, txNow)) {
+        await client.query('ROLLBACK');
+        return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Phiên đăng nhập đã hết hạn.' }, 401);
+      }
+
       if (!budgetPre.allowed) {
         if (budgetPre.status === 503) {
           await client.query('ROLLBACK');
@@ -1106,12 +1116,12 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
             [ecr.id, txNow]
           );
           await client.query(
-            `UPDATE "verifications" SET "status" = 'EXPIRED', "updated_at" = $2::timestamptz WHERE "id" IN ($1, $3) AND "status" = 'PENDING'`,
-            [ecr.old_otp_verification_id, txNow, ecr.new_otp_verification_id]
+            `UPDATE "verifications" SET "status" = 'EXPIRED', "updated_at" = $2::timestamptz WHERE "id" = ANY($1::uuid[]) AND "status" = 'PENDING'`,
+            [verifIdsSorted, txNow]
           );
           await client.query(
-            `UPDATE "claim_check_payloads" SET "status" = 'EXPIRED', "encrypted_payload" = NULL WHERE "claim_id" IN ($1, $2) AND "status" = 'ACTIVE'`,
-            [ecr.old_claim_check_id, ecr.new_claim_check_id]
+            `UPDATE "claim_check_payloads" SET "status" = 'EXPIRED', "encrypted_payload" = NULL WHERE "claim_id" = ANY($1::uuid[]) AND "status" = 'ACTIVE'`,
+            [claimIdsSorted]
           );
           await client.query(
             'UPDATE "sessions" SET "email_change_projection_revision" = "email_change_projection_revision" + 1 WHERE "user_id" = $1',
@@ -1157,7 +1167,7 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
         );
       }
 
-      if (!verif || verif.status !== 'PENDING' || txNow >= verif.expires_at) {
+      if (!verif || verif.status !== 'PENDING') {
         await client.query('ROLLBACK');
         return jsonResponse(
           {
@@ -1165,6 +1175,17 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
             message: 'Mã OTP của phía này đã bị khóa do vượt số lần thử sai tối đa.',
           },
           429
+        );
+      }
+
+      if (txNow >= verif.expires_at) {
+        await client.query('ROLLBACK');
+        return jsonResponse(
+          {
+            code: ProfileErrorCode.EMAIL_CHANGE_OTP_INVALID_OR_EXPIRED,
+            message: 'Mã OTP đổi email đã hết hạn 15 phút.',
+          },
+          400
         );
       }
 
@@ -1195,6 +1216,7 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
           return jsonResponse({ code: ProfileErrorCode.SERVICE_UNAVAILABLE, message: 'Lỗi dịch vụ giới hạn OTP.' }, 503);
         }
 
+        const failAuditNow = await sampleAuthoritativeNow(client, now);
         const errCode =
           !budgetPost.allowed && budgetPost.status === 429
             ? ProfileErrorCode.EMAIL_CHANGE_OTP_BUDGET_EXCEEDED
@@ -1212,7 +1234,7 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
           targetId: verif.id,
           reasonCode: errCode,
           hmacKey: config.emailQuotaHmacKey,
-          occurredAt: txNow,
+          occurredAt: failAuditNow,
         });
         await client.query('COMMIT');
 
@@ -1612,7 +1634,38 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
         );
       }
 
-      // Layer 9: Lock all user sessions ORDER BY id ASC BEFORE mutations & sample authoritative post-lock time
+      // Layer 5 -> 6 -> 7: Acquire ALL mutable business row locks in strict ascending order BEFORE Layer 9 sessions & time sampling
+      await client.query(
+        `SELECT "id"
+           FROM "verifications"
+          WHERE "user_id" = $1
+            AND (
+              "id" = ANY($2::uuid[])
+              OR ("purpose" IN ('EMAIL_VERIFICATION', 'PASSWORD_RESET') AND "status" = 'PENDING')
+            )
+          ORDER BY "id" ASC
+          FOR UPDATE`,
+        [userRow.id, [ecr.old_otp_verification_id, ecr.new_otp_verification_id].sort()]
+      );
+      await client.query(
+        `SELECT "claim_id"
+           FROM "claim_check_payloads"
+          WHERE "claim_id" = ANY($1::uuid[])
+          ORDER BY "claim_id" ASC
+          FOR UPDATE`,
+        [[ecr.old_claim_check_id, ecr.new_claim_check_id].sort()]
+      );
+      await client.query(
+        `SELECT "id"
+           FROM "password_recovery_reset_grants"
+          WHERE "user_id" = $1
+            AND "status" = 'ACTIVE'
+          ORDER BY "id" ASC
+          FOR UPDATE`,
+        [userRow.id]
+      );
+
+      // Layer 9: Lock all user sessions ORDER BY id ASC AFTER Layers 5..7, then sample authoritative post-lock time
       const sessList = await client.query<{
         id: string;
         expires_at: Date;

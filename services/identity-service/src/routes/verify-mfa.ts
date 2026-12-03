@@ -557,8 +557,13 @@ export function createVerifyMfaHandler(deps: VerifyMfaHandlerDeps): IdentityRout
       const deadlines = computeSessionDeadlines(mode, verifyNow);
       const sessionId = generateUUIDv7(verifyNow.getTime());
       const sessionToken = crypto.randomBytes(32).toString('base64url');
+      // Bound recovery strictly by original challenge expiry AND 90s cap (`LEAST(ch.expires_at, clock_timestamp() + 90s)`)
       const recoveryExpiresAt = new Date(
-        Math.min(deadlines.expiresAt.getTime(), verifyNow.getTime() + MFA_SESSION_RECOVERY_TTL_SECONDS * 1000)
+        Math.min(
+          ch.expires_at.getTime(),
+          deadlines.expiresAt.getTime(),
+          verifyNow.getTime() + MFA_SESSION_RECOVERY_TTL_SECONDS * 1000
+        )
       );
 
       // Layer 9: insert authoritative session row

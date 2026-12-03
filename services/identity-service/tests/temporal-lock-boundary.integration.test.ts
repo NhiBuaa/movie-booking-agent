@@ -758,6 +758,571 @@ describe('PR-30-R04 & PR-30-R05: Post-lock authoritative timestamps & exact expi
     }
   });
 
+  it('PR-30-R04 email-change commit: enforces Layer 5/6/7 locks before sessions/txNow, atomic H1/C1/BR-33 commit, and M3 23505 conflict', async () => {
+    const { CommitEmailChangeResponseSchema } = await import('@platform/contracts');
+    const clock = createTestClock('2026-12-02T13:00:00.000Z');
+    const runtime = await startConfiguredIdentityRuntime(
+      buildRuntimeEnv(env, { IDENTITY_EMAIL_CHANGE_V2_WRITER_ENABLED: 'true' }),
+      clock.now
+    );
+    const password = 'CommitLock#Pass2026';
+
+    try {
+      const userId = await seedCustomerUser(env, { email: 'ec.layers@example.com', name: 'EC Layers', password });
+      const loginA = await loginAndGetSession(runtime.baseUrl, 'ec.layers@example.com', password);
+      const sessExp = new Date(clock.nowMs() + 120_000);
+      await env.pool.query(
+        'UPDATE "sessions" SET "expires_at" = $2::timestamptz, "idle_expires_at" = $2::timestamptz, "absolute_expires_at" = $3::timestamptz WHERE "id" = $1',
+        [loginA.sessionId, sessExp, new Date(clock.nowMs() + 600_000)]
+      );
+
+      // Seed Layer 5 pending EMAIL_VERIFICATION + PASSWORD_RESET rows and Layer 7 ACTIVE password_recovery_reset_grants row
+      const staleEvVerifId = generateUUIDv7();
+      const stalePrVerifId = generateUUIDv7();
+      const resetGrantId = generateUUIDv7();
+      const farFuture = new Date('2026-12-03T13:00:00.000Z');
+      await env.pool.query(
+        `INSERT INTO "verifications" ("id", "identifier", "value", "purpose", "user_id", "target_email", "target_email_version", "status", "expires_at")
+         VALUES ($1, $2, 'ev-code', 'EMAIL_VERIFICATION', $3, $4, 1, 'PENDING', $5::timestamptz)`,
+        [staleEvVerifId, `ev:${userId}`, userId, 'ec.layers@example.com', farFuture]
+      );
+      await env.pool.query(
+        `INSERT INTO "verifications" ("id", "identifier", "value", "purpose", "user_id", "target_email", "target_email_version", "otp_hmac_key_id", "otp_hmac", "attempt_count", "max_attempts", "status", "issued_at", "expires_at")
+         VALUES ($1, $2, 'pr-code', 'PASSWORD_RESET', $3, $4, 1, 'k1', $5, 0, 5, 'PENDING', $6::timestamptz, $7::timestamptz)`,
+        [stalePrVerifId, `pr:${userId}`, userId, 'ec.layers@example.com', 'a'.repeat(64), clock.now(), farFuture]
+      );
+      await env.pool.query(
+        `INSERT INTO "password_recovery_reset_grants" ("id", "otp_verification_id", "user_id", "target_email", "target_email_version", "grant_token_hash", "status", "expires_at")
+         VALUES ($1, $2, $3, $4, 1, $5, 'ACTIVE', $6::timestamptz)`,
+        [resetGrantId, stalePrVerifId, userId, 'ec.layers@example.com', 'b'.repeat(64), farFuture]
+      );
+
+      const initRes = await fetch(`${runtime.baseUrl}/api/v1/identity/profile/email-change/initiate`, {
+        method: 'POST',
+        headers: { Origin: WEB_ORIGIN, Cookie: loginA.cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentPassword: password, newEmail: 'ec.layers.new@example.com' }),
+      });
+      expect(initRes.status).toBe(200);
+      const initBody = InitiateEmailChangeResponseSchema.parse(await initRes.json());
+      const reqId = initBody.request.requestId;
+      const ecrExpiresAt = new Date(initBody.request.expiresAt);
+
+      const claims = await env.pool.query<{ claim_id: string; purpose: string; encrypted_payload: string }>(
+        'SELECT "claim_id", "purpose", "encrypted_payload" FROM "claim_check_payloads" WHERE "reference_id" = $1 AND "status" = \'ACTIVE\'',
+        [reqId]
+      );
+      const oldClaim = claims.rows.find((c) => c.purpose === 'EMAIL_CHANGE_OLD')!;
+      const newClaim = claims.rows.find((c) => c.purpose === 'EMAIL_CHANGE_NEW')!;
+      const oldOtp = unsealClaimCheckPayload<{ otp: string }>({
+        encryptionKeySecret: A04_CLAIM_ENC_KEY,
+        claimId: oldClaim.claim_id,
+        purpose: 'EMAIL_CHANGE_OLD',
+        ciphertext: oldClaim.encrypted_payload,
+      })!.otp;
+      const newOtp = unsealClaimCheckPayload<{ otp: string }>({
+        encryptionKeySecret: A04_CLAIM_ENC_KEY,
+        claimId: newClaim.claim_id,
+        purpose: 'EMAIL_CHANGE_NEW',
+        ciphertext: newClaim.encrypted_payload,
+      })!.otp;
+
+      VerifyEmailChangeOtpResponseSchema.parse(
+        await (
+          await fetch(`${runtime.baseUrl}/api/v1/identity/profile/email-change/verify-otp`, {
+            method: 'POST',
+            headers: { Origin: WEB_ORIGIN, Cookie: loginA.cookie, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ requestId: reqId, side: 'OLD', otpCode: oldOtp }),
+          })
+        ).json()
+      );
+      VerifyEmailChangeOtpResponseSchema.parse(
+        await (
+          await fetch(`${runtime.baseUrl}/api/v1/identity/profile/email-change/verify-otp`, {
+            method: 'POST',
+            headers: { Origin: WEB_ORIGIN, Cookie: loginA.cookie, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ requestId: reqId, side: 'NEW', otpCode: newOtp }),
+          })
+        ).json()
+      );
+
+      // (a) Layer 5 verifications lock wait -> session expires while blocked on Layer 5 -> 401, zero mutations
+      const bLayer5 = await startRowLockBlocker(env.pool, 'SELECT "id" FROM "verifications" WHERE "id" = $1 FOR UPDATE', [
+        staleEvVerifId,
+      ]);
+      try {
+        clock.setNow(sessExp.getTime() - 2_000);
+        const p5 = fetch(`${runtime.baseUrl}/api/v1/identity/profile/email-change/commit`, {
+          method: 'POST',
+          headers: { Origin: WEB_ORIGIN, Cookie: loginA.cookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ requestId: reqId }),
+        });
+        await bLayer5.waitUntilBlockedAfterUsersLock();
+        clock.setNow(sessExp);
+        await bLayer5.release();
+        expect((await p5).status).toBe(401);
+        expect((await env.pool.query<{ email: string }>('SELECT "email" FROM "users" WHERE "id" = $1', [userId])).rows[0]?.email).toBe(
+          'ec.layers@example.com'
+        );
+        expect(
+          (await env.pool.query<{ status: string }>('SELECT "status" FROM "verifications" WHERE "id" = $1', [staleEvVerifId])).rows[0]?.status
+        ).toBe('PENDING');
+        expect(
+          (
+            await env.pool.query(
+              'SELECT "id" FROM "outbox_events" WHERE "aggregate_id" = $1 AND "event_type" = \'EMAIL_CHANGE_NOTICE_DISPATCH\'',
+              [userId]
+            )
+          ).rows
+        ).toHaveLength(0);
+      } finally {
+        await bLayer5.release();
+      }
+
+      // (b) Layer 6 claim_check_payloads lock wait -> ecr.expires_at expires while blocked on Layer 6 -> 410, zero mutations
+      const bLayer6 = await startRowLockBlocker(
+        env.pool,
+        'SELECT "claim_id" FROM "claim_check_payloads" WHERE "claim_id" = $1 FOR UPDATE',
+        [oldClaim.claim_id]
+      );
+      try {
+        clock.setNow(sessExp.getTime() - 20_000);
+        const longSessExp = new Date(ecrExpiresAt.getTime() + 120_000);
+        await env.pool.query(
+          'UPDATE "sessions" SET "expires_at" = $2::timestamptz, "idle_expires_at" = $2::timestamptz, "absolute_expires_at" = $2::timestamptz WHERE "id" = $1',
+          [loginA.sessionId, longSessExp]
+        );
+        const p6 = fetch(`${runtime.baseUrl}/api/v1/identity/profile/email-change/commit`, {
+          method: 'POST',
+          headers: { Origin: WEB_ORIGIN, Cookie: loginA.cookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ requestId: reqId }),
+        });
+        await bLayer6.waitUntilBlockedAfterUsersLock();
+        clock.setNow(ecrExpiresAt);
+        await bLayer6.release();
+        expect((await p6).status).toBe(410);
+        expect((await env.pool.query<{ email: string }>('SELECT "email" FROM "users" WHERE "id" = $1', [userId])).rows[0]?.email).toBe(
+          'ec.layers@example.com'
+        );
+        expect(
+          (
+            await env.pool.query(
+              'SELECT "id" FROM "outbox_events" WHERE "aggregate_id" = $1 AND "event_type" = \'EMAIL_CHANGE_NOTICE_DISPATCH\'',
+              [userId]
+            )
+          ).rows
+        ).toHaveLength(0);
+      } finally {
+        await bLayer6.release();
+      }
+
+      // (c) Layer 7 password_recovery_reset_grants lock wait -> session expires while blocked on Layer 7 -> 401, grant stays ACTIVE
+      const resetSessExp = new Date('2026-12-02T13:02:00.000Z');
+      clock.setNow('2026-12-02T13:01:00.000Z');
+      await env.pool.query(
+        'UPDATE "sessions" SET "expires_at" = $2::timestamptz, "idle_expires_at" = $2::timestamptz, "absolute_expires_at" = $3::timestamptz WHERE "id" = $1',
+        [loginA.sessionId, resetSessExp, farFuture]
+      );
+      const bLayer7 = await startRowLockBlocker(
+        env.pool,
+        'SELECT "id" FROM "password_recovery_reset_grants" WHERE "id" = $1 FOR UPDATE',
+        [resetGrantId]
+      );
+      try {
+        const p7 = fetch(`${runtime.baseUrl}/api/v1/identity/profile/email-change/commit`, {
+          method: 'POST',
+          headers: { Origin: WEB_ORIGIN, Cookie: loginA.cookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ requestId: reqId }),
+        });
+        await bLayer7.waitUntilBlockedAfterUsersLock();
+        clock.setNow(resetSessExp);
+        await bLayer7.release();
+        expect((await p7).status).toBe(401);
+        expect(
+          (
+            await env.pool.query<{ status: string }>(
+              'SELECT "status" FROM "password_recovery_reset_grants" WHERE "id" = $1',
+              [resetGrantId]
+            )
+          ).rows[0]?.status
+        ).toBe('ACTIVE');
+        expect(
+          (await env.pool.query<{ status: string }>('SELECT "status" FROM "verifications" WHERE "id" = $1', [stalePrVerifId])).rows[0]?.status
+        ).toBe('PENDING');
+        expect(
+          (
+            await env.pool.query(
+              'SELECT "id" FROM "outbox_events" WHERE "aggregate_id" = $1 AND "event_type" = \'EMAIL_CHANGE_NOTICE_DISPATCH\'',
+              [userId]
+            )
+          ).rows
+        ).toHaveLength(0);
+      } finally {
+        await bLayer7.release();
+      }
+
+      // (d) Pre-expiry commit with Session B + Layer 5/6/7 artifacts: revokes L5, L6, L7, Session B (C1); preserves Session A; emits 'notification' BR-33 notice
+      clock.setNow('2026-12-02T13:01:05.000Z');
+      await env.pool.query(
+        'UPDATE "sessions" SET "expires_at" = $2::timestamptz, "idle_expires_at" = $2::timestamptz WHERE "id" = $1',
+        [loginA.sessionId, new Date('2026-12-02T13:05:00.000Z')]
+      );
+      const loginB = await loginAndGetSession(runtime.baseUrl, 'ec.layers@example.com', password);
+      const wmBefore = Number(
+        (await env.pool.query<{ last_seq: string }>('SELECT "last_seq" FROM "identity_revocation_watermarks"')).rows[0]
+          ?.last_seq ?? 0
+      );
+
+      const commitOk = await fetch(`${runtime.baseUrl}/api/v1/identity/profile/email-change/commit`, {
+        method: 'POST',
+        headers: { Origin: WEB_ORIGIN, Cookie: loginA.cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestId: reqId }),
+      });
+      expect(commitOk.status).toBe(200);
+      const commitParsed = CommitEmailChangeResponseSchema.parse(await commitOk.json());
+      expect(commitParsed.completed).toBe(true);
+      expect(commitParsed.newEmail).toBe('ec.layers.new@example.com');
+      expect(commitParsed.currentSessionPreserved).toBe(true);
+      expect(commitParsed.otherSessionsRevoked).toBe(true);
+
+      expect(
+        (await env.pool.query<{ status: string; revocation_reason: string }>('SELECT "status", "revocation_reason" FROM "verifications" WHERE "id" = $1', [staleEvVerifId]))
+          .rows[0]
+      ).toEqual({ status: 'REVOKED', revocation_reason: 'EMAIL_CHANGED' });
+      expect(
+        (await env.pool.query<{ status: string; revocation_reason: string }>('SELECT "status", "revocation_reason" FROM "verifications" WHERE "id" = $1', [stalePrVerifId]))
+          .rows[0]
+      ).toEqual({ status: 'REVOKED', revocation_reason: 'EMAIL_CHANGED' });
+      expect(
+        (
+          await env.pool.query<{ status: string; revocation_reason: string }>(
+            'SELECT "status", "revocation_reason" FROM "password_recovery_reset_grants" WHERE "id" = $1',
+            [resetGrantId]
+          )
+        ).rows[0]
+      ).toEqual({ status: 'REVOKED', revocation_reason: 'EMAIL_CHANGED' });
+      expect(
+        (await env.pool.query<{ status: string }>('SELECT "status" FROM "claim_check_payloads" WHERE "claim_id" = $1', [oldClaim.claim_id]))
+          .rows[0]?.status
+      ).toBe('REVOKED');
+      expect((await env.pool.query('SELECT "id" FROM "sessions" WHERE "user_id" = $1', [userId])).rows).toHaveLength(1);
+      expect((await env.pool.query('SELECT "id" FROM "sessions" WHERE "id" = $1', [loginB.sessionId])).rows).toHaveLength(0);
+      expect(
+        (
+          await env.pool.query<{ aggregate_type: string; event_type: string }>(
+            'SELECT "aggregate_type", "event_type" FROM "outbox_events" WHERE "aggregate_id" = $1 ORDER BY "created_at" ASC, "event_type" DESC',
+            [userId]
+          )
+        ).rows
+      ).toEqual([
+        { aggregate_type: 'notification', event_type: 'EMAIL_CHANGE_OTP_DISPATCH' },
+        { aggregate_type: 'notification', event_type: 'EMAIL_CHANGE_OTP_DISPATCH' },
+        { aggregate_type: 'notification', event_type: 'EMAIL_CHANGE_NOTICE_DISPATCH' },
+      ]);
+      const wmAfter = Number(
+        (await env.pool.query<{ last_seq: string }>('SELECT "last_seq" FROM "identity_revocation_watermarks"')).rows[0]
+          ?.last_seq ?? 0
+      );
+      expect(wmAfter).toBeGreaterThan(wmBefore);
+
+      // (e) M3: SAVEPOINT sp_email_commit 23505 target email conflict cleanly cancels request under updated lock order
+      const u2Id = await seedCustomerUser(env, { email: 'ec.m3.u2@example.com', name: 'M3 U2', password });
+      const loginU2 = await loginAndGetSession(runtime.baseUrl, 'ec.m3.u2@example.com', password);
+      const u2Init = InitiateEmailChangeResponseSchema.parse(
+        await (
+          await fetch(`${runtime.baseUrl}/api/v1/identity/profile/email-change/initiate`, {
+            method: 'POST',
+            headers: { Origin: WEB_ORIGIN, Cookie: loginU2.cookie, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ currentPassword: password, newEmail: 'ec.m3.conflict@example.com' }),
+          })
+        ).json()
+      );
+      const u2Claims = await env.pool.query<{ claim_id: string; purpose: string; encrypted_payload: string }>(
+        'SELECT "claim_id", "purpose", "encrypted_payload" FROM "claim_check_payloads" WHERE "reference_id" = $1 AND "status" = \'ACTIVE\'',
+        [u2Init.request.requestId]
+      );
+      for (const side of ['OLD', 'NEW'] as const) {
+        const claimRow = u2Claims.rows.find((c) => c.purpose === `EMAIL_CHANGE_${side}`)!;
+        const otpCode = unsealClaimCheckPayload<{ otp: string }>({
+          encryptionKeySecret: A04_CLAIM_ENC_KEY,
+          claimId: claimRow.claim_id,
+          purpose: `EMAIL_CHANGE_${side}`,
+          ciphertext: claimRow.encrypted_payload,
+        })!.otp;
+        expect(
+          (
+            await fetch(`${runtime.baseUrl}/api/v1/identity/profile/email-change/verify-otp`, {
+              method: 'POST',
+              headers: { Origin: WEB_ORIGIN, Cookie: loginU2.cookie, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ requestId: u2Init.request.requestId, side, otpCode }),
+            })
+          ).status
+        ).toBe(200);
+      }
+      // Race winner takes target email before U2 commits
+      await seedCustomerUser(env, { email: 'ec.m3.conflict@example.com', name: 'M3 Winner', password });
+      const u2Commit = await fetch(`${runtime.baseUrl}/api/v1/identity/profile/email-change/commit`, {
+        method: 'POST',
+        headers: { Origin: WEB_ORIGIN, Cookie: loginU2.cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestId: u2Init.request.requestId }),
+      });
+      expect(u2Commit.status).toBe(409);
+      expect((await u2Commit.json()) as { code: string }).toMatchObject({ code: 'EMAIL_CHANGE_TARGET_CONFLICT' });
+      expect((await env.pool.query<{ email: string }>('SELECT "email" FROM "users" WHERE "id" = $1', [u2Id])).rows[0]?.email).toBe(
+        'ec.m3.u2@example.com'
+      );
+      expect(
+        (await env.pool.query<{ status: string }>('SELECT "status" FROM "email_change_requests" WHERE "id" = $1', [u2Init.request.requestId]))
+          .rows[0]?.status
+      ).toBe('CANCELLED');
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  it('PR-30-R04 email-change verify-otp: revalidates deadlines after Redis checkOtpFailBudgetAllowed delay & handles concurrent OLD||NEW', async () => {
+    const { default: Redis } = await import('ioredis');
+    const { loadIdentityConfig } = await import('../src/config.ts');
+    const { createIdentityAuthService } = await import('../src/auth.ts');
+    const { createRedisLoginLimiter } = await import('../src/login-limiter.ts');
+    const { createRedisSecurityRateLimiter } = await import('../src/security-rate-limiter.ts');
+    const { createEmailChangeHandlers } = await import('../src/email-change.ts');
+    const { createIdentityHttpServer } = await import('../src/server.ts');
+
+    const clock = createTestClock('2026-12-02T13:30:00.000Z');
+    const config = loadIdentityConfig(buildRuntimeEnv(env, { IDENTITY_EMAIL_CHANGE_V2_WRITER_ENABLED: 'true' }));
+    const redis = new Redis(config.redisUrl, { maxRetriesPerRequest: 2 });
+    const limiter = createRedisLoginLimiter({
+      redis,
+      hmacSecret: config.rateLimitHmacSecret,
+      maxConcurrency: config.argon2MaxConcurrency,
+    });
+    const baseSecLimiter = createRedisSecurityRateLimiter({ redis, hmacSecret: config.rateLimitHmacSecret });
+
+    let onBudgetCheck:
+      | ((baseDecision: Awaited<ReturnType<typeof baseSecLimiter.checkOtpFailBudgetAllowed>>) => Promise<typeof baseDecision>)
+      | undefined;
+
+    const wrappedRateLimiter = {
+      ...baseSecLimiter,
+      async checkOtpFailBudgetAllowed(userId: string, atNow: Date) {
+        const res = await baseSecLimiter.checkOtpFailBudgetAllowed(userId, atNow);
+        if (onBudgetCheck) {
+          return onBudgetCheck(res);
+        }
+        return res;
+      },
+    };
+
+    const authService = createIdentityAuthService({ config, pool: env.pool, now: clock.now, limiter });
+    const emailChange = createEmailChangeHandlers({
+      config,
+      pool: env.pool,
+      rateLimiter: wrappedRateLimiter,
+      now: clock.now,
+    });
+    const server = createIdentityHttpServer({
+      config,
+      handlers: {
+        ...authService.handlers,
+        emailChangeCurrent: emailChange.current,
+        emailChangeInitiate: emailChange.initiate,
+        emailChangeVerifyOtp: emailChange.verifyOtp,
+        emailChangeCancel: emailChange.cancel,
+        emailChangeCommit: emailChange.commit,
+      },
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const addr = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    const password = 'RedisDelay#Pass2026';
+
+    try {
+      // (a) Session expires DURING checkOtpFailBudgetAllowed (allowed=true) -> 401, ZERO EXPIRED write & ZERO OTP consumption
+      const u1 = await seedCustomerUser(env, { email: 'ec.delay1@example.com', name: 'EC Delay 1', password });
+      const login1 = await loginAndGetSession(baseUrl, 'ec.delay1@example.com', password);
+      const sessExp1 = new Date(clock.nowMs() + 30_000);
+      await env.pool.query(
+        'UPDATE "sessions" SET "expires_at" = $2::timestamptz, "idle_expires_at" = $2::timestamptz WHERE "id" = $1',
+        [login1.sessionId, sessExp1]
+      );
+      const init1 = InitiateEmailChangeResponseSchema.parse(
+        await (
+          await fetch(`${baseUrl}/api/v1/identity/profile/email-change/initiate`, {
+            method: 'POST',
+            headers: { Origin: WEB_ORIGIN, Cookie: login1.cookie, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ currentPassword: password, newEmail: 'ec.delay1.new@example.com' }),
+          })
+        ).json()
+      );
+      const claims1 = await env.pool.query<{ claim_id: string; purpose: string; encrypted_payload: string }>(
+        'SELECT "claim_id", "purpose", "encrypted_payload" FROM "claim_check_payloads" WHERE "reference_id" = $1 AND "status" = \'ACTIVE\'',
+        [init1.request.requestId]
+      );
+      const oldOtp1 = unsealClaimCheckPayload<{ otp: string }>({
+        encryptionKeySecret: A04_CLAIM_ENC_KEY,
+        claimId: claims1.rows.find((c) => c.purpose === 'EMAIL_CHANGE_OLD')!.claim_id,
+        purpose: 'EMAIL_CHANGE_OLD',
+        ciphertext: claims1.rows.find((c) => c.purpose === 'EMAIL_CHANGE_OLD')!.encrypted_payload,
+      })!.otp;
+
+      onBudgetCheck = async (res) => {
+        clock.setNow(sessExp1);
+        return res;
+      };
+      const resDelaySess = await fetch(`${baseUrl}/api/v1/identity/profile/email-change/verify-otp`, {
+        method: 'POST',
+        headers: { Origin: WEB_ORIGIN, Cookie: login1.cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestId: init1.request.requestId, side: 'OLD', otpCode: oldOtp1 }),
+      });
+      expect(resDelaySess.status).toBe(401);
+      expect(
+        (await env.pool.query<{ status: string }>('SELECT "status" FROM "email_change_requests" WHERE "id" = $1', [init1.request.requestId]))
+          .rows[0]?.status
+      ).toBe('PENDING_VERIFICATION');
+      expect(
+        (await env.pool.query<{ status: string }>('SELECT "status" FROM "verifications" WHERE "user_id" = $1', [u1])).rows.every(
+          (r) => r.status === 'PENDING'
+        )
+      ).toBe(true);
+
+      // (b) Session expires DURING checkOtpFailBudgetAllowed EVEN WHEN budgetPre.allowed=false -> MUST return 401 BEFORE 429 audit write!
+      clock.setNow('2026-12-02T13:30:10.000Z');
+      onBudgetCheck = async () => {
+        clock.setNow(sessExp1);
+        return { allowed: false, status: 429, retryAfterSeconds: 60 };
+      };
+      const resDelayBudgetDeny = await fetch(`${baseUrl}/api/v1/identity/profile/email-change/verify-otp`, {
+        method: 'POST',
+        headers: { Origin: WEB_ORIGIN, Cookie: login1.cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestId: init1.request.requestId, side: 'OLD', otpCode: oldOtp1 }),
+      });
+      expect(resDelayBudgetDeny.status).toBe(401);
+      expect(
+        (
+          await env.pool.query(
+            'SELECT "id" FROM "audit_outbox_events" WHERE "target_user_id" = $1 AND "reason_code" = \'EMAIL_CHANGE_OTP_BUDGET_EXCEEDED\'',
+            [u1]
+          )
+        ).rows
+      ).toHaveLength(0);
+
+      // (c) Request ecr.expires_at expires DURING checkOtpFailBudgetAllowed -> 410 & marks BOTH OLD/NEW verifications & claims EXPIRED
+      clock.setNow('2026-12-02T13:30:15.000Z');
+      const farSess = new Date('2026-12-02T15:00:00.000Z');
+      await env.pool.query(
+        'UPDATE "sessions" SET "expires_at" = $2::timestamptz, "idle_expires_at" = $2::timestamptz, "absolute_expires_at" = $2::timestamptz WHERE "id" = $1',
+        [login1.sessionId, farSess]
+      );
+      const ecrExp1 = new Date(init1.request.expiresAt);
+      onBudgetCheck = async (res) => {
+        clock.setNow(ecrExp1);
+        return res;
+      };
+      const resDelayEcrExp = await fetch(`${baseUrl}/api/v1/identity/profile/email-change/verify-otp`, {
+        method: 'POST',
+        headers: { Origin: WEB_ORIGIN, Cookie: login1.cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestId: init1.request.requestId, side: 'OLD', otpCode: oldOtp1 }),
+      });
+      expect(resDelayEcrExp.status).toBe(410);
+      expect(
+        (await env.pool.query<{ status: string }>('SELECT "status" FROM "email_change_requests" WHERE "id" = $1', [init1.request.requestId]))
+          .rows[0]?.status
+      ).toBe('EXPIRED');
+      expect(
+        (
+          await env.pool.query<{ status: string }>(
+            'SELECT "status" FROM "verifications" WHERE "user_id" = $1 AND "purpose" IN (\'EMAIL_CHANGE_OLD\', \'EMAIL_CHANGE_NEW\')',
+            [u1]
+          )
+        ).rows.every((r) => r.status === 'EXPIRED')
+      ).toBe(true);
+      expect(
+        (
+          await env.pool.query<{ status: string; encrypted_payload: string | null }>(
+            'SELECT "status", "encrypted_payload" FROM "claim_check_payloads" WHERE "reference_id" = $1',
+            [init1.request.requestId]
+          )
+        ).rows.every((r) => r.status === 'EXPIRED' && r.encrypted_payload === null)
+      ).toBe(true);
+
+      // (d) Target verif.expires_at expires DURING checkOtpFailBudgetAllowed (while session & ecr still valid) -> 400 EMAIL_CHANGE_OTP_INVALID_OR_EXPIRED
+      clock.setNow('2026-12-02T13:35:00.000Z');
+      const init2 = InitiateEmailChangeResponseSchema.parse(
+        await (
+          await fetch(`${baseUrl}/api/v1/identity/profile/email-change/initiate`, {
+            method: 'POST',
+            headers: { Origin: WEB_ORIGIN, Cookie: login1.cookie, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ currentPassword: password, newEmail: 'ec.delay2.new@example.com' }),
+          })
+        ).json()
+      );
+      const claims2 = await env.pool.query<{ claim_id: string; purpose: string; encrypted_payload: string }>(
+        'SELECT "claim_id", "purpose", "encrypted_payload" FROM "claim_check_payloads" WHERE "reference_id" = $1 AND "status" = \'ACTIVE\'',
+        [init2.request.requestId]
+      );
+      const oldOtp2 = unsealClaimCheckPayload<{ otp: string }>({
+        encryptionKeySecret: A04_CLAIM_ENC_KEY,
+        claimId: claims2.rows.find((c) => c.purpose === 'EMAIL_CHANGE_OLD')!.claim_id,
+        purpose: 'EMAIL_CHANGE_OLD',
+        ciphertext: claims2.rows.find((c) => c.purpose === 'EMAIL_CHANGE_OLD')!.encrypted_payload,
+      })!.otp;
+      const newOtp2 = unsealClaimCheckPayload<{ otp: string }>({
+        encryptionKeySecret: A04_CLAIM_ENC_KEY,
+        claimId: claims2.rows.find((c) => c.purpose === 'EMAIL_CHANGE_NEW')!.claim_id,
+        purpose: 'EMAIL_CHANGE_NEW',
+        ciphertext: claims2.rows.find((c) => c.purpose === 'EMAIL_CHANGE_NEW')!.encrypted_payload,
+      })!.otp;
+
+      const shorterVerifExp = new Date(clock.nowMs() + 60_000);
+      await env.pool.query(
+        'UPDATE "verifications" SET "expires_at" = $2::timestamptz WHERE "user_id" = $1 AND "purpose" = \'EMAIL_CHANGE_OLD\'',
+        [u1, shorterVerifExp]
+      );
+      onBudgetCheck = async (res) => {
+        clock.setNow(shorterVerifExp);
+        return res;
+      };
+      const resDelayVerifExp = await fetch(`${baseUrl}/api/v1/identity/profile/email-change/verify-otp`, {
+        method: 'POST',
+        headers: { Origin: WEB_ORIGIN, Cookie: login1.cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestId: init2.request.requestId, side: 'OLD', otpCode: oldOtp2 }),
+      });
+      expect(resDelayVerifExp.status).toBe(400);
+      expect((await resDelayVerifExp.json()) as { code: string }).toMatchObject({ code: 'EMAIL_CHANGE_OTP_INVALID_OR_EXPIRED' });
+
+      // (e) Concurrent OLD || NEW verify-otp resolves cleanly without deadlocks under ascending Layer 5/6 lock order
+      clock.setNow('2026-12-02T13:35:10.000Z');
+      await env.pool.query(
+        'UPDATE "verifications" SET "expires_at" = $2::timestamptz WHERE "user_id" = $1 AND "purpose" = \'EMAIL_CHANGE_OLD\'',
+        [u1, new Date(init2.request.expiresAt)]
+      );
+      onBudgetCheck = undefined;
+      const [resOldParallel, resNewParallel] = await Promise.all([
+        fetch(`${baseUrl}/api/v1/identity/profile/email-change/verify-otp`, {
+          method: 'POST',
+          headers: { Origin: WEB_ORIGIN, Cookie: login1.cookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ requestId: init2.request.requestId, side: 'OLD', otpCode: oldOtp2 }),
+        }),
+        fetch(`${baseUrl}/api/v1/identity/profile/email-change/verify-otp`, {
+          method: 'POST',
+          headers: { Origin: WEB_ORIGIN, Cookie: login1.cookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ requestId: init2.request.requestId, side: 'NEW', otpCode: newOtp2 }),
+        }),
+      ]);
+      expect(resOldParallel.status).toBe(200);
+      expect(resNewParallel.status).toBe(200);
+      const ecrReady = await env.pool.query<{ old_verified_at: Date | null; new_verified_at: Date | null }>(
+        'SELECT "old_verified_at", "new_verified_at" FROM "email_change_requests" WHERE "id" = $1',
+        [init2.request.requestId]
+      );
+      expect(ecrReady.rows[0]?.old_verified_at).not.toBeNull();
+      expect(ecrReady.rows[0]?.new_verified_at).not.toBeNull();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      redis.disconnect();
+    }
+  });
+
   it('PR-30-R05 verify-mfa: enforces post-lock challenge expiry on 8b/8c locks, TOTP window expiry, and backup-code preservation', async () => {
     const clock = createTestClock('2026-12-02T14:00:00.000Z');
     const runtime = await startConfiguredIdentityRuntime(buildRuntimeEnv(env), clock.now);
@@ -915,7 +1480,7 @@ describe('PR-30-R04 & PR-30-R05: Post-lock authoritative timestamps & exact expi
         }
       }
 
-      // 4. `expiresAt - 1ms` succeeds & derives session/recovery deadlines from verification-time clock (preserving RECOVER_SESSION SID!)
+      // 4. Challenge-expiry-limited (expiresAt - 1ms) under 8b lock: recovery deadline MUST cap at ch.expires_at, NOT verifyAt + 90s!
       {
         const ctx = await setupMfaUser('mfa.minus1@example.com', 'CINORA-4444-DDDD');
         const blocker8b = await startRowLockBlocker(
@@ -950,22 +1515,22 @@ describe('PR-30-R04 & PR-30-R05: Post-lock authoritative timestamps & exact expi
           const snap = AuthSnapshotSchema.parse(await okRes.json());
           originalSid = snap.session.id;
 
-          // Session & recovery deadlines MUST be computed from `verifyAtMs`, NOT creation time!
           const chDb = await env.pool.query<{ session_created_at: Date; recovery_expires_at: Date }>(
             'SELECT "session_created_at", "recovery_expires_at" FROM "two_factor_challenges" WHERE "id" = $1',
             [ctx.challengeId]
           );
           expect(chDb.rows[0]?.session_created_at.getTime()).toBe(verifyAtMs);
-          expect(chDb.rows[0]?.recovery_expires_at.getTime()).toBe(verifyAtMs + 90_000);
+          expect(chDb.rows[0]?.recovery_expires_at.getTime()).toBe(ctx.challengeExpiresAt.getTime());
+          expect(chDb.rows[0]!.recovery_expires_at.getTime()).toBeLessThan(verifyAtMs + 90_000);
           expect(new Date(snap.session.expiresAt).getTime()).toBe(verifyAtMs + STANDARD_IDLE_MS);
           expect(new Date(snap.session.absoluteExpiresAt).getTime()).toBe(verifyAtMs + STANDARD_ABSOLUTE_MS);
         } finally {
           await blocker8b.release();
         }
 
-        // RECOVER_SESSION within 90s preserves exact original SID and NEVER extends deadline on replay; after 90s fails even on contention!
-        clock.setNow(verifyAtMs + 60_000);
-        const recOk = await fetch(`${runtime.baseUrl}/api/auth/verify-mfa`, {
+        // Exact inclusive challenge expiry boundary succeeds without extending recovery_expires_at
+        clock.setNow(ctx.challengeExpiresAt);
+        const recAtEdge = await fetch(`${runtime.baseUrl}/api/auth/verify-mfa`, {
           method: 'POST',
           headers: {
             Origin: WEB_ORIGIN,
@@ -975,9 +1540,193 @@ describe('PR-30-R04 & PR-30-R05: Post-lock authoritative timestamps & exact expi
           },
           body: JSON.stringify({ action: 'RECOVER_SESSION', challengeId: ctx.challengeId }),
         });
-        expect(recOk.status).toBe(200);
-        expect(AuthSnapshotSchema.parse(await recOk.json()).session.id).toBe(originalSid);
+        expect(recAtEdge.status).toBe(200);
+        expect(AuthSnapshotSchema.parse(await recAtEdge.json()).session.id).toBe(originalSid);
+        const chAfterReplay = await env.pool.query<{ recovery_expires_at: Date }>(
+          'SELECT "recovery_expires_at" FROM "two_factor_challenges" WHERE "id" = $1',
+          [ctx.challengeId]
+        );
+        expect(chAfterReplay.rows[0]?.recovery_expires_at.getTime()).toBe(ctx.challengeExpiresAt.getTime());
 
+        // Advancing past ch.expires_at (even 2ms after VERIFY, well under 90s!) under Layer 9 lock MUST reject RECOVER_SESSION
+        const recLock = await startRowLockBlocker(
+          env.pool,
+          'SELECT "id" FROM "sessions" WHERE "id" = $1 FOR UPDATE',
+          [originalSid]
+        );
+        try {
+          const recLatePromise = fetch(`${runtime.baseUrl}/api/auth/verify-mfa`, {
+            method: 'POST',
+            headers: {
+              Origin: WEB_ORIGIN,
+              'User-Agent': 'CinoraR05/1.0',
+              Cookie: ctx.mfaCookie,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ action: 'RECOVER_SESSION', challengeId: ctx.challengeId }),
+          });
+          await recLock.waitUntilBlockedAfterUsersLock();
+          clock.setNow(ctx.challengeExpiresAt.getTime() + 1);
+          await recLock.release();
+          const recLateRes = await recLatePromise;
+          expect(recLateRes.status).toBe(401);
+          expect(recLateRes.headers.getSetCookie()).toHaveLength(0);
+          expect((await env.pool.query('SELECT "id" FROM "sessions" WHERE "user_id" = $1', [ctx.userId])).rows).toHaveLength(1);
+        } finally {
+          await recLock.release();
+        }
+
+        // And +60s after VERIFY also fails 401 when challenge had only 1ms remaining
+        clock.setNow(verifyAtMs + 60_000);
+        const recAt60s = await fetch(`${runtime.baseUrl}/api/auth/verify-mfa`, {
+          method: 'POST',
+          headers: {
+            Origin: WEB_ORIGIN,
+            'User-Agent': 'CinoraR05/1.0',
+            Cookie: ctx.mfaCookie,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ action: 'RECOVER_SESSION', challengeId: ctx.challengeId }),
+        });
+        expect(recAt60s.status).toBe(401);
+        expect(recAt60s.headers.getSetCookie()).toHaveLength(0);
+        expect((await env.pool.query('SELECT "id" FROM "sessions" WHERE "user_id" = $1', [ctx.userId])).rows).toHaveLength(1);
+      }
+
+      // 5. Challenge-expiry-limited (10s remaining < 90s): RECOVER_SESSION allowed up to ch.expires_at inclusive, replay never extends, rejects at +1ms
+      {
+        const ctx = await setupMfaUser('mfa.shortcap@example.com', 'CINORA-5555-EEEE');
+        const verifyAtMs = ctx.challengeExpiresAt.getTime() - 10_000;
+        clock.setNow(verifyAtMs);
+        const verRes = await fetch(`${runtime.baseUrl}/api/auth/verify-mfa`, {
+          method: 'POST',
+          headers: {
+            Origin: WEB_ORIGIN,
+            'User-Agent': 'CinoraR05/1.0',
+            Cookie: ctx.mfaCookie,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            action: 'VERIFY',
+            challengeId: ctx.challengeId,
+            method: 'TOTP',
+            code: generateTotpCodeForBase32(base32Secret, verifyAtMs),
+          }),
+        });
+        expect(verRes.status).toBe(200);
+        const originalSid = AuthSnapshotSchema.parse(await verRes.json()).session.id;
+
+        const chDb = await env.pool.query<{ session_created_at: Date; recovery_expires_at: Date }>(
+          'SELECT "session_created_at", "recovery_expires_at" FROM "two_factor_challenges" WHERE "id" = $1',
+          [ctx.challengeId]
+        );
+        expect(chDb.rows[0]?.session_created_at.getTime()).toBe(verifyAtMs);
+        expect(chDb.rows[0]?.recovery_expires_at.getTime()).toBe(ctx.challengeExpiresAt.getTime());
+
+        for (const okAtMs of [verifyAtMs + 5_000, ctx.challengeExpiresAt.getTime()]) {
+          clock.setNow(okAtMs);
+          const recOk = await fetch(`${runtime.baseUrl}/api/auth/verify-mfa`, {
+            method: 'POST',
+            headers: {
+              Origin: WEB_ORIGIN,
+              'User-Agent': 'CinoraR05/1.0',
+              Cookie: ctx.mfaCookie,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ action: 'RECOVER_SESSION', challengeId: ctx.challengeId }),
+          });
+          expect(recOk.status).toBe(200);
+          expect(AuthSnapshotSchema.parse(await recOk.json()).session.id).toBe(originalSid);
+          const chReplay = await env.pool.query<{ recovery_expires_at: Date }>(
+            'SELECT "recovery_expires_at" FROM "two_factor_challenges" WHERE "id" = $1',
+            [ctx.challengeId]
+          );
+          expect(chReplay.rows[0]?.recovery_expires_at.getTime()).toBe(ctx.challengeExpiresAt.getTime());
+        }
+
+        clock.setNow(ctx.challengeExpiresAt.getTime() + 1);
+        const recPastChallenge = await fetch(`${runtime.baseUrl}/api/auth/verify-mfa`, {
+          method: 'POST',
+          headers: {
+            Origin: WEB_ORIGIN,
+            'User-Agent': 'CinoraR05/1.0',
+            Cookie: ctx.mfaCookie,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ action: 'RECOVER_SESSION', challengeId: ctx.challengeId }),
+        });
+        expect(recPastChallenge.status).toBe(401);
+        expect(recPastChallenge.headers.getSetCookie()).toHaveLength(0);
+        expect((await env.pool.query('SELECT "id" FROM "sessions" WHERE "user_id" = $1', [ctx.userId])).rows).toHaveLength(1);
+      }
+
+      // 6. 90s-limited regime (>90s remaining on challenge): capped at verifyAtMs + 90s, replay never extends, rejects at 90_001ms under Layer 9 lock
+      {
+        const ctx = await setupMfaUser('mfa.cap90s@example.com', 'CINORA-6666-FFFF');
+        const blocker8b = await startRowLockBlocker(
+          env.pool,
+          'SELECT "id" FROM "two_factor_challenges" WHERE "id" = $1 FOR UPDATE',
+          [ctx.challengeId]
+        );
+        const verifyAtMs = ctx.challengeExpiresAt.getTime() - 295_000;
+        let originalSid = '';
+        try {
+          const okPromise = fetch(`${runtime.baseUrl}/api/auth/verify-mfa`, {
+            method: 'POST',
+            headers: {
+              Origin: WEB_ORIGIN,
+              'User-Agent': 'CinoraR05/1.0',
+              Cookie: ctx.mfaCookie,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              action: 'VERIFY',
+              challengeId: ctx.challengeId,
+              method: 'TOTP',
+              code: generateTotpCodeForBase32(base32Secret, verifyAtMs),
+            }),
+          });
+          await blocker8b.waitUntilBlockedAfterUsersLock();
+          clock.setNow(verifyAtMs);
+          await blocker8b.release();
+          const okRes = await okPromise;
+          expect(okRes.status).toBe(200);
+          originalSid = AuthSnapshotSchema.parse(await okRes.json()).session.id;
+
+          const chDb = await env.pool.query<{ session_created_at: Date; recovery_expires_at: Date }>(
+            'SELECT "session_created_at", "recovery_expires_at" FROM "two_factor_challenges" WHERE "id" = $1',
+            [ctx.challengeId]
+          );
+          expect(chDb.rows[0]?.session_created_at.getTime()).toBe(verifyAtMs);
+          expect(chDb.rows[0]?.recovery_expires_at.getTime()).toBe(verifyAtMs + 90_000);
+          expect(chDb.rows[0]!.recovery_expires_at.getTime()).toBeLessThan(ctx.challengeExpiresAt.getTime());
+        } finally {
+          await blocker8b.release();
+        }
+
+        // Replay at +60s and exact +90s inclusive succeeds without extending recovery_expires_at
+        for (const recAtMs of [verifyAtMs + 60_000, verifyAtMs + 90_000]) {
+          clock.setNow(recAtMs);
+          const recOk = await fetch(`${runtime.baseUrl}/api/auth/verify-mfa`, {
+            method: 'POST',
+            headers: {
+              Origin: WEB_ORIGIN,
+              'User-Agent': 'CinoraR05/1.0',
+              Cookie: ctx.mfaCookie,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ action: 'RECOVER_SESSION', challengeId: ctx.challengeId }),
+          });
+          expect(recOk.status).toBe(200);
+          expect(AuthSnapshotSchema.parse(await recOk.json()).session.id).toBe(originalSid);
+          const chReplay = await env.pool.query<{ recovery_expires_at: Date }>(
+            'SELECT "recovery_expires_at" FROM "two_factor_challenges" WHERE "id" = $1',
+            [ctx.challengeId]
+          );
+          expect(chReplay.rows[0]?.recovery_expires_at.getTime()).toBe(verifyAtMs + 90_000);
+        }
+
+        // Under Layer 9 contention at verifyAtMs + 90_001ms (minutes before challengeExpiresAt!) rejects 401 with zero cookies & sessions
         const recLock = await startRowLockBlocker(
           env.pool,
           'SELECT "id" FROM "sessions" WHERE "id" = $1 FOR UPDATE',
@@ -997,12 +1746,117 @@ describe('PR-30-R04 & PR-30-R05: Post-lock authoritative timestamps & exact expi
           await recLock.waitUntilBlockedAfterUsersLock();
           clock.setNow(verifyAtMs + 90_001);
           await recLock.release();
-        const recLateRes = await recLatePromise;
+          const recLateRes = await recLatePromise;
           expect(recLateRes.status).toBe(401);
           expect(recLateRes.headers.getSetCookie()).toHaveLength(0);
+          expect((await env.pool.query('SELECT "id" FROM "sessions" WHERE "user_id" = $1', [ctx.userId])).rows).toHaveLength(1);
         } finally {
           await recLock.release();
         }
+      }
+
+      // 7. Backup code VERIFY single-use + challenge-capped recovery, plus proof/client binding & credential/epoch checks on RECOVER_SESSION
+      {
+        const backupCode = 'CINORA-7777-GGGG';
+        const ctx = await setupMfaUser('mfa.backuprec@example.com', backupCode);
+        const verifyAtMs = ctx.challengeExpiresAt.getTime() - 20_000;
+        clock.setNow(verifyAtMs);
+        const backupOk = await fetch(`${runtime.baseUrl}/api/auth/verify-mfa`, {
+          method: 'POST',
+          headers: {
+            Origin: WEB_ORIGIN,
+            'User-Agent': 'CinoraR05/1.0',
+            Cookie: ctx.mfaCookie,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            action: 'VERIFY',
+            challengeId: ctx.challengeId,
+            method: 'BACKUP_CODE',
+            code: backupCode,
+          }),
+        });
+        expect(backupOk.status).toBe(200);
+        const originalSid = AuthSnapshotSchema.parse(await backupOk.json()).session.id;
+
+        const usedRow = await env.pool.query<{ used: boolean }>(
+          'SELECT "used" FROM "two_factor_backup_codes" WHERE "id" = $1',
+          [ctx.backupId]
+        );
+        expect(usedRow.rows[0]?.used).toBe(true);
+        const chDb = await env.pool.query<{ recovery_expires_at: Date }>(
+          'SELECT "recovery_expires_at" FROM "two_factor_challenges" WHERE "id" = $1',
+          [ctx.challengeId]
+        );
+        expect(chDb.rows[0]?.recovery_expires_at.getTime()).toBe(ctx.challengeExpiresAt.getTime());
+
+        // Client-binding (User-Agent) and proof cookie mismatch MUST reject RECOVER_SESSION inside valid window
+        clock.setNow(verifyAtMs + 5_000);
+        const wrongUa = await fetch(`${runtime.baseUrl}/api/auth/verify-mfa`, {
+          method: 'POST',
+          headers: {
+            Origin: WEB_ORIGIN,
+            'User-Agent': 'DifferentBrowser/9.0',
+            Cookie: ctx.mfaCookie,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ action: 'RECOVER_SESSION', challengeId: ctx.challengeId }),
+        });
+        expect(wrongUa.status).toBe(401);
+        expect(wrongUa.headers.getSetCookie()).toHaveLength(0);
+
+        const wrongProof = await fetch(`${runtime.baseUrl}/api/auth/verify-mfa`, {
+          method: 'POST',
+          headers: {
+            Origin: WEB_ORIGIN,
+            'User-Agent': 'CinoraR05/1.0',
+            Cookie: `${MFA_RECOVERY_COOKIE_NAME}=invalid-proof-token`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ action: 'RECOVER_SESSION', challengeId: ctx.challengeId }),
+        });
+        expect(wrongProof.status).toBe(401);
+        expect(wrongProof.headers.getSetCookie()).toHaveLength(0);
+
+        // Matching proof/client succeeds with exact SID
+        const validRec = await fetch(`${runtime.baseUrl}/api/auth/verify-mfa`, {
+          method: 'POST',
+          headers: {
+            Origin: WEB_ORIGIN,
+            'User-Agent': 'CinoraR05/1.0',
+            Cookie: ctx.mfaCookie,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ action: 'RECOVER_SESSION', challengeId: ctx.challengeId }),
+        });
+        expect(validRec.status).toBe(200);
+        expect(AuthSnapshotSchema.parse(await validRec.json()).session.id).toBe(originalSid);
+
+        // Credential version / session epoch bump rejects RECOVER_SESSION even while recovery_expires_at has not elapsed
+        await env.pool.query(
+          'UPDATE "users" SET "credential_version" = "credential_version" + 1, "session_epoch" = "session_epoch" + 1 WHERE "id" = $1',
+          [ctx.userId]
+        );
+        const bumpedRec = await fetch(`${runtime.baseUrl}/api/auth/verify-mfa`, {
+          method: 'POST',
+          headers: {
+            Origin: WEB_ORIGIN,
+            'User-Agent': 'CinoraR05/1.0',
+            Cookie: ctx.mfaCookie,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ action: 'RECOVER_SESSION', challengeId: ctx.challengeId }),
+        });
+        expect(bumpedRec.status).toBe(401);
+        expect(bumpedRec.headers.getSetCookie()).toHaveLength(0);
+      }
+
+      {
+        const ctx = (
+          await env.pool.query<{ id: string }>('SELECT "id" AS "userId" FROM "users" WHERE "email" = $1', [
+            'mfa.minus1@example.com',
+          ])
+        ).rows[0]! as unknown as { userId: string };
 
         // Password change / credential bump rejects stale pending MFA challenge with zero sessions & zero cookies
         clock.setNow('2026-12-02T14:20:00.000Z');
