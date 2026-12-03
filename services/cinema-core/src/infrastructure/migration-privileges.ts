@@ -10,19 +10,19 @@ export async function assertSafeRuntimeRole(client: PoolClient, role: string): P
     WITH reachable AS (
       SELECT r.* FROM pg_roles r
       WHERE pg_has_role($1::name, r.oid, 'MEMBER')
+    ), application_schemas AS (
+      SELECT oid, nspowner FROM pg_namespace
+      WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'
     ), owned_objects AS (
       SELECT datdba AS owner FROM pg_database WHERE datname = current_database()
       UNION ALL
-      SELECT nspowner FROM pg_namespace WHERE nspname = 'public'
+      SELECT nspowner FROM application_schemas
       UNION ALL
-      SELECT c.relowner FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname = 'public'
+      SELECT c.relowner FROM pg_class c JOIN application_schemas n ON n.oid = c.relnamespace
       UNION ALL
-      SELECT p.proowner FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-      WHERE n.nspname = 'public'
+      SELECT p.proowner FROM pg_proc p JOIN application_schemas n ON n.oid = p.pronamespace
       UNION ALL
-      SELECT t.typowner FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
-      WHERE n.nspname = 'public'
+      SELECT t.typowner FROM pg_type t JOIN application_schemas n ON n.oid = t.typnamespace
     ), core_tables AS (
       SELECT c.oid, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname = 'public' AND c.relname = ANY($2::text[]) AND c.relkind IN ('r', 'p')
@@ -36,8 +36,8 @@ export async function assertSafeRuntimeRole(client: PoolClient, role: string): P
           OR has_database_privilege(a.oid, current_database(), 'CREATE')
           OR EXISTS (SELECT 1 FROM owned_objects o WHERE o.owner = a.oid)
           OR EXISTS (
-            SELECT 1 FROM pg_namespace n
-            WHERE n.nspname !~ '^pg_' AND has_schema_privilege(a.oid, n.oid, 'CREATE')
+            SELECT 1 FROM application_schemas n
+            WHERE has_schema_privilege(a.oid, n.oid, 'CREATE')
           )
           OR EXISTS (
             SELECT 1 FROM core_tables t

@@ -37,9 +37,8 @@ USER node
 COPY --chown=node:node packages/contracts ./packages/contracts
 COPY --chown=node:node services/cinema-core ./services/cinema-core
 RUN npm run build --workspace=@platform/cinema-core && \
-    mkdir -p /app/services/cinema-core/dist/db/migrations /app/services/cinema-core/dist/infrastructure/migrations && \
-    cp -r /app/services/cinema-core/src/db/migrations/* /app/services/cinema-core/dist/db/migrations/ && \
-    cp -r /app/services/cinema-core/src/infrastructure/migrations/* /app/services/cinema-core/dist/infrastructure/migrations/
+    mkdir -p /app/services/cinema-core/dist/db/migrations && \
+    cp -r /app/services/cinema-core/src/db/migrations/* /app/services/cinema-core/dist/db/migrations/
 
 FROM base AS prd-deps
 USER node
