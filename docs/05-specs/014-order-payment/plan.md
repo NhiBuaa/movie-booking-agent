@@ -1,6 +1,6 @@
 # Implementation Plan — B-05 Thanh toán đơn
 
-**Nhánh** · `docs/order-payment` · **Ngày** · 2026-12-03 · **Phiên bản** · v0.1.1 · **Trạng thái** · Dự thảo chờ review độc lập
+**Nhánh** · `docs/order-payment` · **Ngày** · 2026-12-03 · **Phiên bản** · v0.1.2 · **Trạng thái** · Dự thảo chờ review độc lập
 
 **Đầu vào** · [Spec B-05 v0.1.1 đã duyệt tại `5b494e6a99842522d0ca3f6ebebd14e92c52882d`](https://github.com/NhiBuaa/movie-booking-agent/blob/5b494e6a99842522d0ca3f6ebebd14e92c52882d/docs/05-specs/014-order-payment/spec.md)
 
@@ -43,19 +43,19 @@ B-06 → xác minh/kết luận, phát hành đúng quyền hoặc bàn giao kho
 | II — An toàn Buaa | Ghi do app/BFF thực thi, cần xác nhận đúng bản và mã ổn định. | POST start/resume ràng buộc chủ, xác nhận, ref và quyền live tại biên. GET chỉ đọc. App/BFF xác minh bằng chứng Core trước khi báo mua/vé và giữ bằng chứng/credential ngoài Buaa. |
 | III — Hợp đồng và biên dữ liệu | Core sở hữu schema dùng chung và dữ liệu nội bộ, dùng một database Core theo kiến trúc. | Có schema thiết kế v1 và seam typed B-01/B-06/B-04. Tái dùng chuỗi VND, phiên và operation lookup. Kế hoạch kiểm chéo ngôn ngữ, không yêu cầu SQL chéo service hoặc DB chung giữa service. |
 | IV — Hệ thiết kế | Kênh kế thừa DESIGN.md và PRODUCT tương ứng. | Quickstart kiểm trạng thái chờ/lỗi, thời hạn dễ tiếp cận, quay lại qua trình duyệt và native. Kênh Web/Mobile giữ tương tác phù hợp nền tảng. |
-| V — Kiểm chứng | Gate này xác minh tài liệu. | Quickstart tách tài liệu, fixture, DB/runtime, từng kênh và sandbox. Ma trận truy vết các AC/FR/NFR/SC. Không dùng kết quả này làm chứng nhận tích hợp. |
+| V — Kiểm chứng | Gate này xác minh tài liệu. | Quickstart tách tài liệu, fixture, DB/runtime, từng kênh và sandbox. Ma trận truy vết các AC/FR/NFR/SC. Hồ sơ từng phạm vi ghi rõ bằng chứng lọc đầu ra và chẩn đoán theo NFR-B05-02. Nghiệm thu tích hợp cần bằng chứng tại điểm nối thật. |
 | Governance | Tôn trọng SHA được duyệt, bảo toàn Spec và các quyết định đã chốt. | Các chặng, owner, điều kiện ngừng và mốc cần xác nhận ghi theo thiết kế. Không có ngoại lệ Constitution. |
 
 ## Project Structure
 
 ### Documentation
 
-| Artifact v0.1.1 | Vai trò |
+| Artifact | Vai trò |
 | --- | --- |
-| [research.md](research.md) | Phase 0, nguồn thẩm quyền tại SHA, quyết định kỹ thuật và điều kiện mở merchant. |
-| [data-model.md](data-model.md) | Phase 1, thực thể, ma trận trạng thái, ranh giới giao dịch, audit/voucher và migration. |
-| [contracts/order-payment.md](contracts/order-payment.md) | Phase 1, hợp đồng kênh/Core, B-01/B-04, B-06 và R-03. |
-| [quickstart.md](quickstart.md) | Phase 1, kiểm tài liệu và ma trận dự kiến cho hợp đồng, đồng thời, recovery và sandbox. |
+| [research.md](research.md) · v0.1.1 | Phase 0, nguồn thẩm quyền tại SHA, quyết định kỹ thuật và điều kiện mở merchant. |
+| [data-model.md](data-model.md) · v0.1.1 | Phase 1, thực thể, ma trận trạng thái, ranh giới giao dịch, audit/voucher và migration. |
+| [contracts/order-payment.md](contracts/order-payment.md) · v0.1.1 | Phase 1, hợp đồng kênh/Core, B-01/B-04, B-06 và R-03. |
+| [quickstart.md](quickstart.md) · v0.1.2 | Phase 1, kiểm tài liệu và ma trận dự kiến cho hợp đồng, đồng thời, recovery và sandbox. |
 
 ### Source Code
 
@@ -73,8 +73,18 @@ Runtime đối chiếu trên main `c45b6b588f6e1615383afa5d72cb3408b92df2ad`. Co
 | Chặng thiết kế triển khai | Điều kiện đi tiếp |
 | --- | --- |
 | **1. Chốt điểm ghép** | Chủ B-01/Core xác nhận version hợp đồng và thứ tự khóa với B-02/B-08/B-03. Chủ B-04/L-10 xác nhận khóa nguồn và B04-Q4 theo thiết kế đã ghi tại PR #32. Chủ B-06 xác nhận seam downstream và hợp đồng kết quả với B-07 khi ghép. R16 và bằng chứng nâng cấp/rollback runner chung là điều kiện trước tích hợp DDL. |
-| **2. Chứng minh lõi và biên egress** | Kiểm hai nhánh với harness trước, PostgreSQL thật và nhiều writer sau. Chứng minh một thao tác mỗi generation, audit, Q107, quyền hiện hành và ánh xạ sau dọn. Chủ B-05 phải chứng minh mốc phát, DB session mất trong khi worker còn sống và transport trì hoãn ở phép thử D3 trước khi triển khai adapter thật. Dừng profile nếu thiếu chứng cứ. Kết quả mơ hồ theo query/IPN ở B-06. Các ca quyền/đồng thời phải qua cùng entry point Core. |
-| **3. Kiểm profile merchant** | Chạy sandbox khi được cấp quyền theo M1–M5. Ghim nguồn tiền, biên số VND, dấu thời gian/expiry, idempotency và căn cứ dứt khoát. Giữ profile chưa có chứng cứ ở trạng thái khóa. Tách bằng chứng sandbox và quyền mở production. |
-| **4. Nghiệm thu đường người dùng và bàn giao** | Web rồi Mobile khi có nền chạy được, kèm app/BFF Buaa và kiểm accessibility. Sau khi B-06 nối thật mới nghiệm thu kết quả mua/vé và phối hợp R-03. Nộp bằng chứng theo SHA thực thi, phân biệt fixture/DB/kênh/sandbox. Khi dừng profile, giữ tra cứu và đối soát ref cũ. |
+| **2. Chứng minh lõi và biên egress** | Kiểm hai nhánh với harness trước, PostgreSQL thật và nhiều writer sau. Core kiểm cả hai nhánh với downstream fixture có khai báo, gồm một thao tác mỗi generation, race, audit, voucher/Q107, idempotency, phục hồi và durability. Bằng chứng Core là điều kiện bắt buộc của từng hồ sơ production. Nghiệm thu ZERO qua B-06 thật thuộc checkpoint riêng và tổng hợp toàn B-05. Kiểm quyền hiện hành và ánh xạ sau dọn ở Core. Chủ B-05 phải chứng minh mốc phát, DB session mất trong khi worker còn sống và transport trì hoãn ở phép thử D3 trước khi triển khai adapter thật. Dừng profile nếu thiếu chứng cứ. Kết quả mơ hồ theo query/IPN ở B-06. Các ca quyền/đồng thời phải qua cùng entry point Core. |
+| **3. Kiểm profile merchant** | Chuẩn bị route chung ở chế độ fixture. Sau kiểm biên F1–F5/A1–A4 của từng cổng, chủ Booking Core đăng ký adapter tương ứng tại route thật trước bài HTTP/Core/B-06. Kiểm đúng adapter/version/profile, dùng hàng rào đã duyệt và giữ profile khóa khi thiếu bằng chứng. Chạy sandbox khi được cấp quyền theo M1–M5. Ghim nguồn tiền, biên số VND, dấu thời gian/expiry, idempotency và căn cứ dứt khoát. Giữ profile chưa có chứng cứ ở trạng thái khóa. Tách bằng chứng sandbox và quyền mở production. |
+| **4. Nghiệm thu đường người dùng và bàn giao** | Chuẩn bị và kiểm contract/UI các kênh bằng fixture có thể đi trước sandbox. Nghiệm thu khoản dương cần điểm nối B-06 thật và evidence sandbox đúng profile. ZERO nghiệm thu độc lập khi nền chung và B-06 ZERO đã sẵn sàng. Nghiệm thu Web trước Mobile và app/BFF Buaa trong cùng phạm vi. Hồ sơ mỗi phạm vi gồm bằng chứng trợ năng, hiệu năng và privacy áp dụng. Nộp bằng chứng theo SHA thực thi, phân biệt fixture/DB/kênh/sandbox. Khi dừng profile, giữ tra cứu và đối soát ref cũ. |
 
 Các điều kiện tích hợp gồm B-01/B-04/B-06, hòa giải Identity với ADR-0008 theo B-01 D04, phép thử hàng rào R06, quyền chạy thử merchant và chính sách lưu/xóa dữ liệu Core/Q170. Gate Plan đánh giá thiết kế và các điều kiện còn mở. Việc mở profile và thực hiện adapter cần bằng chứng riêng. Nếu chỉ có thể triển khai bằng cách thay đổi mốc B05-Q1, quyền hoặc tiêu chí nghiệm thu, quay lại gate Spec để xin duyệt thay đổi.
+
+### Kiểm chứng privacy theo phạm vi
+
+Chủ Core/B-05 phối hợp chủ telemetry kiểm Core dùng chung. Chủ tích hợp từng cổng và B-06 kiểm đường adapter và bàn giao thật của profile. Chủ Web/BFF, Mobile/Gateway và executor Buaa/Agent kiểm đầu ra và chẩn đoán của kênh mình. Hồ sơ nghiệm thu và phát hành từng phạm vi yêu cầu evidence tương ứng với SHA, cấu hình và nơi thu nhận thực tế. Nếu thiếu, checkpoint liên quan còn chờ. Thu thập chẩn đoán demo cần thêm bằng chứng thời hạn lưu và quyền xem/xuất theo [NFR-PRIV-01](../nfr/privacy-and-audit.md#96-nfr-priv-01---nhật-ký-chẩn-đoán-chỉ-chứa-thông-tin-kỹ-thuật). Dùng dữ liệu giả có dấu nhận diện theo [Quickstart §5](quickstart.md#5-kiểm-chứng-quyền-riêng-tư-trong-chẩn-đoán).
+
+Chẩn đoán kỹ thuật, audit nghiệp vụ, purchase history và dữ liệu đánh giá AI có mục đích và vòng đời riêng. Giữ nguyên yêu cầu audit bền, dữ liệu đối soát và điều kiện Q170.
+
+### Nền migration
+
+[PR #39](https://github.com/NhiBuaa/movie-booking-agent/pull/39) đã đưa nền migration Core vào main tại [`78bf1272296082f179a90e946d3ee2a859598c01`](https://github.com/NhiBuaa/movie-booking-agent/commit/78bf1272296082f179a90e946d3ee2a859598c01). PR-32-R16 vẫn là điều kiện trước ghép DDL. Chủ lưu trữ Core/B-01 xác nhận runner, owner, nâng cấp, đồng thời, replay và rollback tại SHA tích hợp thực tế.

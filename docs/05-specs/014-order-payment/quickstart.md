@@ -1,6 +1,6 @@
 # Phase 1 — Hướng dẫn kiểm chứng B-05
 
-**Bản thiết kế** · v0.1.1 · 2026-12-03 · [Plan](plan.md) · [Spec](spec.md) · [Hợp đồng](contracts/order-payment.md)
+**Bản thiết kế** · v0.1.2 · 2026-12-03 · [Plan](plan.md) · [Spec](spec.md) · [Hợp đồng](contracts/order-payment.md)
 
 ## 1. Kiểm ở gate tài liệu
 
@@ -12,12 +12,14 @@ $env:SPECIFY_FEATURE_DIRECTORY = 'docs/05-specs/014-order-payment'
 git diff --check 5b494e6a99842522d0ca3f6ebebd14e92c52882d HEAD
 ```
 
-Kiểm chỉ thêm bộ Phase 0/1 và so blob của Spec/checklists với SHA đã duyệt. Chạy bộ kiểm repo kit ghim theo CI cùng test tương thích bản vá. Kiểm trace AC-01–AC-20, FR-01–FR-12, NFR-B05-01–04, SC-01–SC-06 và Constitution trước/sau thiết kế. Kết quả runtime và merchant cần các bước dưới đây sau khi được cấp quyền thực thi.
+Tại review delta, đối chiếu danh sách file đã được phép sửa và so Git blob của các tài liệu ngoài phạm vi với SHA đã duyệt. Chạy bộ kiểm repo kit ghim theo CI cùng test tương thích bản vá. Kiểm trace AC-01–AC-20, FR-01–FR-12, NFR-B05-01–04, SC-01–SC-06 và Constitution trước/sau thiết kế. Kết quả runtime và merchant cần các bước dưới đây sau khi được cấp quyền thực thi.
 
 ## 2. Chuẩn bị lần kiểm thực thi
 
 - Ghim commit, cấu hình, profile giao thức, topology, dữ liệu fixture và đồng hồ UTC. Chuẩn bị PostgreSQL thử cô lập, hai khách riêng, hai kênh/thiết bị, đơn có khoản dương nhỏ/đúng biên/ngoài biên, 0đ có voucher và chỉ có ưu đãi tự động, Sweetbox, suất chờ hủy và lịch giữ có thể điều khiển. Dùng [quy trình một stack](../../07-guides/local-auth-and-docker.md#chỉ-chạy-một-stack-khi-kiểm-thử-thủ-công) nếu cần kiểm thủ công.
-- Chạy theo lớp. Fixture/harness B-01/B-06 kiểm giao diện hợp đồng trước khi có upstream. Chứng minh constraint, commit và lỗi đồng thời bằng PostgreSQL thật, mô phỏng đối tác có kiểm soát. Sau đó chạy Web/Mobile và app/BFF Buaa, rồi sandbox riêng mỗi merchant. Ghi rõ lớp và phần chưa nối.
+- Chuẩn bị contract/UI Web, Mobile và app/BFF Buaa với fixture B-01/B-06 trước sandbox nếu cần. Ghi rõ lớp, fixture và phần chưa nối. Fixture PASS là bằng chứng cho hợp đồng và hành vi giả lập. Nghiệm thu thật cần bằng chứng tại các điểm nối tương ứng.
+- Chạy kiểm Core dùng chung trên PostgreSQL thật, có writer thật theo các điều kiện tích hợp và downstream fixture khai báo cho cả POSITIVE/ZERO. Kiểm race, audit, voucher/Q107, idempotency, recovery và durability Core. Mốc restart đầu-cuối cần thêm bằng chứng kênh và B-06 thật. Từng hồ sơ production phải có kết quả Core dùng chung.
+- Trước bài HTTP/Core/B-06 dương, xác minh route thật đã đăng ký đúng adapter/version/profile riêng của cổng đó, đi qua biên F/A đã duyệt, không fallback fixture và giữ khóa profile thiếu bằng chứng. Sandbox M1–M5 cần quyền riêng. Nghiệm thu khoản dương thật theo từng profile cần bằng chứng sandbox tương ứng và B-06 thật. Nghiệm thu ZERO thật đi qua B-06 nội bộ khi nền chung đủ, kể cả khi cả hai profile dương khóa. Trong mỗi phạm vi ZERO/MoMo/VNPAY, nghiệm thu Web trước nghiệm thu Mobile và Buaa.
 - Tái dùng lệnh đang có sau khi nhánh thực thi thêm các ca vào suite. Lệnh dưới đây là điểm gọi của package. Kết quả suite cũ riêng lẻ chưa đủ chứng minh B-05.
 
 ```powershell
@@ -81,3 +83,18 @@ Yêu cầu 0 vi phạm bất biến ở từng nhóm. Chạy bài restart ≤ 5 
 | **M5 Điều kiện mở/tắt** | Kiểm scope môi trường, quyền tạo/query, profile tắt hoặc đổi version giữa việc bắt đầu và lần gửi. Thử chính sách còn lookup/query ref cũ sau khi tắt, và đối chứng 0đ khi cả hai cổng tắt. Xác minh ảnh hưởng expiry thực của cổng đến ca Q1, Q47 và BR-06. | Ghi profile/version, phạm vi hỗ trợ, test IDs đã lọc và thông tin người sở hữu chứng cứ. Thiếu evidence hoặc mốc egress không chứng minh được thì chỉ giữ profile ở trạng thái khóa. Nếu giải pháp đòi đổi hành vi đã duyệt, trình chủ sản phẩm. |
 
 **Hồ sơ bàn giao.** Mỗi ca ghi SHA build, version tài liệu và profile/môi trường, thời điểm (UTC và chuẩn cổng), amount, trạng thái Core trước/sau, outcome đã lọc của cổng, số lần tạo/cấp URL/nghĩa vụ/vé, kỳ vọng, quan sát và phần còn thiếu. Dùng một hồ sơ trên mỗi merchant + profile, phân biệt stub, sandbox và production. R-03 giữ hồ sơ khả năng hoàn khoản nhỏ/nhiều lần, thời gian tiền về và chuyển xử lý ngoại lệ. Ghi blocker cho các nguồn/ca chưa xác minh. Không đổi yêu cầu sản phẩm để tính một ca chưa kiểm là đạt.
+
+## 5. Kiểm chứng quyền riêng tư trong chẩn đoán
+
+Áp dụng NFR-B05-02 và [NFR-PRIV-01](../nfr/privacy-and-audit.md#96-nfr-priv-01---nhật-ký-chẩn-đoán-chỉ-chứa-thông-tin-kỹ-thuật). Ghim SHA, build, config, profile/môi trường, bề mặt và danh sách nơi tạo, bộ đệm, điểm gửi và nơi nhận. Chỉ dùng dữ liệu giả có chuỗi nhận diện cho các trường nhạy cảm. Không ghi lại giá trị nhận diện hoặc gói nhạy cảm vào báo cáo nghiệm thu.
+
+| Ca | Cách kiểm và tiêu chí |
+| --- | --- |
+| **DP1 · Đường thành công và từ chối** | Chạy xác nhận khoản dương và ZERO, từ chối quyền/nghiệp vụ. Kiểm đầu ra client và Agent theo bề mặt áp dụng. Kiểm log/trace tại nơi tạo, bộ đệm, gói trước khi gửi và nơi nhận. Có 0 credential, token, OTP, merchant secret, raw transaction payload, chữ ký, nội dung chat hoặc PII không cần thiết. Log/trace chỉ chứa trường kỹ thuật trong danh sách cho phép, đủ xác định bước, thời gian và loại lỗi. Giữ đường xác minh bằng chứng Core ở app/BFF theo hợp đồng. |
+| **DP2 · Đường lỗi và SDK** | Gây timeout, mất phản hồi và lỗi adapter trên mỗi cổng áp dụng. Kích hoạt các đường tự ghi lỗi của SDK/thư viện, middleware và exporter trong cấu hình dự kiến. Đối chiếu cùng nơi và cùng tiêu chí DP1, kể cả exception, metadata và dữ liệu đệm. ZERO kiểm timeout/lỗi đường nội bộ khi áp dụng. Ghi rõ điểm nào dùng fixture, Core thật, adapter đã đăng ký hay B-06 thật. |
+| **DP3 · Thời hạn lưu demo** | Khi dùng diagnostic telemetry demo, tạo log/trace mẫu có mốc kiểm được. Kiểm tự hết hạn/xóa tối đa 7 ngày từ lúc tạo tại nguồn, điểm nhận, bộ đệm và bản sao thuộc phạm vi kiểm soát. Kiểm dữ liệu quá hạn không còn đọc/xuất được theo các đường tương ứng và ghi căn cứ xóa/hết hạn. Nếu chưa chứng minh được ở một nơi áp dụng, giữ thu thập chẩn đoán tắt cho phạm vi đó. |
+| **DP4 · Quyền xem/xuất demo** | Khi dùng diagnostic telemetry demo ở mốc portfolio đầu, kiểm chủ dự án được xác thực chỉ xem/xuất trong phạm vi được cấp. Kiểm tài khoản khách, vai trò nghiệp vụ và truy cập không xác thực bị từ chối qua UI/API và đường xuất. |
+
+Chủ Core/B-05 và chủ telemetry ghi hồ sơ Core dùng chung. Chủ từng adapter và B-06 bổ sung hồ sơ cho đường thật của profile. Chủ ZERO/B-06 và từng owner Web/BFF, Mobile/Gateway, executor Buaa/Agent kiểm phần tích hợp và đầu ra thuộc phạm vi mình. Hồ sơ tại PR ghi ca đã chạy, phạm vi, điểm thu/nhận, số vi phạm, trường kỹ thuật quan sát được, kiểm quyền/thời hạn nếu áp dụng và phần chưa đủ chứng cứ. Thiếu bằng chứng thì checkpoint nghiệm thu hoặc phát hành liên quan còn chờ. Trước khi bật thu thập demo cần DP3/DP4 của đúng phạm vi và cấu hình.
+
+Kiểm chẩn đoán riêng với V5 audit nghiệp vụ và H3/H4 purchase history. Hạn 7 ngày chỉ áp cho log/trace chẩn đoán chi tiết của demo. Giữ audit bền và bằng chứng cần để đối soát theo chính sách tương ứng. Đánh giá AI dùng hội thoại mẫu riêng.
