@@ -1,6 +1,6 @@
 # Kế hoạch triển khai B-07 — Xem đơn và vé
 
-**Nhánh** `docs/view-orders-and-tickets` · **Plan** v0.1 · **Ngày** 2026-12-03
+**Nhánh** `docs/view-orders-and-tickets` · **Plan** v0.2 · **Ngày** 2026-12-03
 
 **Đặc tả đã duyệt** [Spec B-07 v0.2](spec.md) tại `f3a0fc98d1bd562d9eb42f71984543ba38c9035e`.
 
@@ -24,12 +24,12 @@ Cinema Core cung cấp lịch sử theo chủ đơn, chi tiết dùng lại hợ
 
 | Quy tắc | Kiểm trước thiết kế | Kiểm lại sau thiết kế |
 | --- | --- | --- |
-| I — Thẩm quyền Core | Mọi kết quả tiền, ghế, combo, vé và xuất trình online dựa trên Core. Chỉ cho Mobile đọc bản vé dẫn xuất đã lưu. | [Hợp đồng](contracts/customer-booking-reads.md) giữ quyền, bằng chứng và mốc Core. [Mô hình](data-model.md) tách các trục trạng thái, nguồn ghi và kho cục bộ. Đạt ở cấp thiết kế. |
+| I — Thẩm quyền Core | Mọi kết quả tiền, ghế, combo, vé và xuất trình online dựa trên Core. Chỉ cho Mobile đọc bản vé dẫn xuất đã lưu. | [Hợp đồng](contracts/customer-booking-reads.md) tách stamp khỏi phiên bản dữ liệu xuất trình và giữ hai quyền ghế/combo. [Mô hình](data-model.md) rào bản lưu khi có thay đổi, không ghép QR cũ với quyền mới. Quyết định soát/giao vẫn ở Core online. Đạt ở cấp thiết kế. |
 | II — Ranh giới Agent | Đợt này chỉ có hai kênh trực tiếp. | Hợp đồng chỉ phục vụ hai cổng khách. Buaa/LLM ở đợt riêng theo BR-34. Phần xác minh vé được thực hiện ở đường tin cậy của ứng dụng trước khi hiển thị. Đạt ở cấp thiết kế. |
-| III — Hợp đồng dùng chung | Dựa trên B-01, xác định quyền sở hữu Core, giữ cùng kiểu tiền/thời gian. | Chế độ đọc cũ giữ nguyên, bản mở rộng dùng schema riêng, kiểm tương thích provider/consumer và ghim chứng cứ theo SHA. Module nội bộ dùng dữ liệu Core qua interface. Đạt ở cấp thiết kế. |
+| III — Hợp đồng dùng chung | Dựa trên B-01, xác định quyền sở hữu Core, giữ cùng kiểu tiền/thời gian. | Chế độ B-01 mặc định giữ nguyên. Hợp đồng read action và phát hành do owner Identity/Core cùng xác nhận. Web façade cũ và mới dùng cùng quyền, DB và bằng chứng. Nguồn audit chỉ ghi trong service ra quyết định. Đạt ở cấp thiết kế, chờ xác minh tích hợp. |
 | IV — Thiết kế ứng dụng | Kế thừa S20/S16 và app boundaries. Mobile dùng tương tác native. | Có yêu cầu màu/tương phản, QR không bị biến dạng và kiểm cả Web/iOS/Android, với trạng thái chữ và thao tác trợ năng theo Spec. Đạt ở cấp thiết kế. |
-| V — Kiểm chứng | Mốc hiện tại là tài liệu. Kiểm runtime cần năng lực thực tế và môi trường thử riêng. | Ma trận [Quickstart](quickstart.md) bao phủ AC-01–AC-18 và SC-001–SC-008. Bằng chứng Plan là kết quả kiểm tài liệu. Các bài runtime nằm ở giai đoạn được cấp quyền sau. Đạt ở cấp thiết kế. |
-| Kiến trúc bảy service và phạm vi | Core, Identity, Web BFF và Mobile Gateway giữ vai trò hiện hành theo [kiến trúc](../004-service-decomposition/spec.md) và [quyết định](../004-service-decomposition/decisions.md). | Các projection dùng Core DB. Không phát sinh service, kho giao dịch, phụ thuộc AI hay hợp đồng thanh toán/quét mới. Cổng Mobile dùng khi có sẵn nền và xác thực được nghiệm thu. Đạt ở cấp thiết kế. |
+| V — Kiểm chứng | Mốc hiện tại là tài liệu. Kiểm runtime cần năng lực thực tế và môi trường thử riêng. | [Quickstart](quickstart.md) có đối chứng quyền, checkpoint thu hồi, denial audit, đổi stamp giữa hai endpoint, restart/clock và chuyển API, cùng ma trận AC-01–AC-18 và SC-001–SC-008. Bằng chứng Plan là kết quả kiểm tài liệu. Đạt ở cấp thiết kế. |
+| Kiến trúc bảy service và phạm vi | Core, Identity, Web BFF và Mobile Gateway giữ vai trò hiện hành theo [kiến trúc](../004-service-decomposition/spec.md) và [quyết định](../004-service-decomposition/decisions.md). | Các projection dùng Core DB. Không phát sinh service, kho giao dịch, phụ thuộc AI hay hợp đồng thanh toán/quét mới. Cổng Mobile dùng khi nền và biên xác thực được nghiệm thu. Thứ tự guard, audit và sự khác biệt verifier đã có điều kiện chặn bật, giữ ADR-0008. Đạt ở cấp thiết kế. |
 
 ## Project Structure
 
@@ -57,10 +57,10 @@ docs/05-specs/015-view-orders-and-tickets/
 ## Trình tự tích hợp và điều kiện nghiệm thu
 
 1. **Chuẩn bị nguồn đọc.** Kiểm hợp đồng thật của B-01/B-06, định danh chủ ổn định, guard quyền của Core, các nguồn trạng thái phụ thuộc và khả năng trả dữ liệu từ một mốc đọc nhất quán. Hợp đồng đọc và cách phân trang ở [contracts](contracts/customer-booking-reads.md), quyền sở hữu dữ liệu ở [data-model](data-model.md).
-2. **Nối kênh trực tuyến.** Chứng minh hai tài khoản và tài khoản chờ đóng trên Core thật với Web BFF, rồi dùng cùng hợp đồng cho Gateway/Mobile. Đo riêng kết quả API; xử lý mất mạng, session suy giảm và phản hồi sai thứ tự ở cả hai kênh. Điểm đọc chính thức chỉ thay đường cũ khi tương thích, phép thử âm và rollback đã được kiểm.
-3. **Nối xuất trình và bản lưu.** B-06 phải cung cấp bằng chứng ký và QR hiện hành. Soát/giao vẫn do Organizer online. Kiểm nguồn B-09, O-01/O-05, O-04, R-04 trước khi kết luận đạt các hành trình sau mua. Nếu còn thiếu nguồn, đánh dấu ca bị chặn. Mock hợp đồng chỉ hỗ trợ kiểm điều kiện ứng dụng.
+2. **Nối Identity/Core và kiểm quyền đọc.** Chốt với owner Identity/Core phần mở rộng read action và reconciliation assertion issuer/verifier theo ADR-0008. Xác minh cơ chế R5/R9, thu hồi epoch/SID và tình huống quyền suy giảm trước khi bật. History dùng subject đã kiểm, Detail/Ticket/alias dùng thêm truy vấn có điều kiện chủ. Tích hợp denial audit ở nguồn theo NFR-SEC-02 và NFR-PRIV-01. Kiểm với hai chủ và tài khoản chờ đóng trên Core thật qua cả hai cổng. Xem [hợp đồng và ma trận lỗi](contracts/customer-booking-reads.md#ma-trận-quyết-định-quyền-đọc).
+3. **Nối xuất trình và bản lưu.** B-06 phải cung cấp bằng chứng ký và QR hiện hành. Ba đường đọc dùng watermark chung và phân biệt phiên bản dữ liệu xuất trình. Mobile duy trì trạng thái cần xác minh, dấu vô hiệu/hết hạn và thời gian bền theo [mô hình](data-model.md). Soát/giao vẫn do Organizer online. Kiểm nguồn B-09, O-01/O-05, O-04, R-04 trước khi kết luận đạt các hành trình sau mua. Nếu còn thiếu nguồn, đánh dấu ca bị chặn. Mock hợp đồng chỉ hỗ trợ kiểm điều kiện ứng dụng.
 4. **Kiểm chứng.** Chạy ma trận [Quickstart](quickstart.md) tại một SHA có định danh. Công bố kết quả riêng theo Core, Web và iOS/Android. Liên kết thiết kế S20/S16 theo [DESIGN.md](../../../DESIGN.md), [chuẩn UI](../../04-standards/ui-quality.md) và [chuẩn chuyển động](../../04-standards/motion-design.md). Công bố bằng chứng QR máy quét đọc được cùng kết quả Core chấp nhận/từ chối riêng.
-5. **Quay lui khi cần.** Giữ phản hồi mặc định và đường ghi B-01/B-06 tương thích. Nếu đường chính thức suy giảm, ngừng cấp kết quả mới và hiển thị gián đoạn. Web chỉ giữ dữ liệu đã đọc trong ngữ cảnh còn quyền như Spec. Mobile chỉ dùng bản lưu đủ điều kiện và giữ tombstone đã biết. Quay lui giao diện/endpoint tương thích không đưa vé mẫu hoặc logic phát hành demo vào đường thật.
+5. **Chuyển đường đọc và quay lui.** Bật đồng bộ API vé cũ, đường Core mới và S16 sau khi consumer, alias, lỗi và quyền được kiểm; dựa vào [hợp đồng chuyển đường Web](contracts/customer-booking-reads.md#chuyển-đường-đọc-vé-web). Giữ phản hồi mặc định B-01 và đường checkout B-01/B-05/B-06. Khi cần quay lui, façade tiếp tục đọc Core nếu còn đủ căn cứ, hoặc tắt bề mặt xuất trình trả gián đoạn. Web chỉ giữ dữ liệu cũ trong ngữ cảnh còn quyền. Mobile giữ hàng rào đã biết và chỉ mở bản lưu đủ điều kiện. Cách ly Map và fixture khỏi mọi nhánh đọc dữ liệu thật.
 
 ## Complexity Tracking
 
