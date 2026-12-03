@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   Body,
   Controller,
@@ -19,9 +20,11 @@ import type {
 } from '@platform/contracts';
 import type { SessionFreshnessGuard } from '../auth/session-freshness.guard.ts';
 import type { CinemaCoreConfig } from '../config/env.ts';
+import { recordPreClaimDenialAudit } from './audit.ts';
 import {
   buildBookingErrorResult,
   extractBearerToken,
+  mapGuardDenialToBookingError,
   type CoreBookingResult,
 } from './errors.ts';
 import {
@@ -63,6 +66,14 @@ function sendCoreResult<T>(
   } else {
     reply.status(res.httpStatus).send(res.error);
   }
+}
+
+function parsePositiveQueryInt(raw: string | undefined): { valid: true; value: number } | { valid: false } {
+  if (raw === undefined) return { valid: true, value: 1 };
+  if (!/^[1-9]\d*$/.test(raw)) return { valid: false };
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) return { valid: false };
+  return { valid: true, value: parsed };
 }
 
 /**
@@ -110,9 +121,18 @@ export class BookingController {
     });
     raw.write(': connected\n\n');
 
+    const seenEventIds = new Set<string>();
     const writeEvent = (ev: unknown) => {
       if (raw.destroyed || raw.writableEnded) return;
       const e = ev as { eventId?: string; eventType?: string };
+      if (e.eventId) {
+        if (seenEventIds.has(e.eventId)) return;
+        seenEventIds.add(e.eventId);
+        if (seenEventIds.size > 500) {
+          const oldest = seenEventIds.values().next().value;
+          if (oldest) seenEventIds.delete(oldest);
+        }
+      }
       raw.write(`event: ${e.eventType ?? 'SHOWTIME_SNAPSHOT_INVALIDATED'}\n`);
       if (e.eventId) raw.write(`id: ${e.eventId}\n`);
       raw.write(`data: ${JSON.stringify(ev)}\n\n`);
@@ -269,8 +289,40 @@ export class BookingController {
     @Req() req: FastifyRequest,
     @Res() reply: FastifyReply
   ): Promise<void> {
+    const query = (req.query ?? {}) as {
+      expectedRevision?: string;
+      expectedPurchaseGeneration?: string;
+    };
+    const revParsed = parsePositiveQueryInt(query.expectedRevision);
+    const genParsed = parsePositiveQueryInt(query.expectedPurchaseGeneration);
+    if (!revParsed.valid || !genParsed.valid) {
+      sendCoreResult(
+        reply,
+        buildBookingErrorResult({
+          code: 'INVALID_INPUT',
+          message: 'Tham số expectedRevision và expectedPurchaseGeneration phải là số nguyên dương hợp lệ.',
+        }),
+        { privateNoStore: true }
+      );
+      return;
+    }
+
     const jwt = extractBearerToken(req.headers.authorization);
     if (!jwt) {
+      await recordPreClaimDenialAudit(this.deps.pool, {
+        eventId: crypto.randomUUID(),
+        serviceName: 'cinema-core',
+        environment: this.deps.config.nodeEnv,
+        subjectUserId: null,
+        isAuthenticated: false,
+        entitlementScope: null,
+        actionCode: 'CREATE_PAYMENT_INTENT',
+        targetRef: orderId,
+        decisionOutcome: 'DENIED',
+        reasonCode: 'AUTH_REQUIRED',
+        requestRef: null,
+        operationId: null,
+      });
       sendCoreResult(
         reply,
         buildBookingErrorResult({ code: 'AUTH_REQUIRED', message: 'Cần xác thực.' }),
@@ -278,8 +330,23 @@ export class BookingController {
       );
       return;
     }
+
     const localJwt = this.deps.guard.verifyAssertionJwt(jwt);
     if (!localJwt.valid) {
+      await recordPreClaimDenialAudit(this.deps.pool, {
+        eventId: crypto.randomUUID(),
+        serviceName: 'cinema-core',
+        environment: this.deps.config.nodeEnv,
+        subjectUserId: null,
+        isAuthenticated: false,
+        entitlementScope: null,
+        actionCode: 'CREATE_PAYMENT_INTENT',
+        targetRef: orderId,
+        decisionOutcome: 'DENIED',
+        reasonCode: 'INVALID_AUTH_CLAIM',
+        requestRef: null,
+        operationId: null,
+      });
       sendCoreResult(
         reply,
         buildBookingErrorResult({ code: 'INVALID_AUTH_CLAIM', message: 'Assertion không hợp lệ.' }),
@@ -287,21 +354,62 @@ export class BookingController {
       );
       return;
     }
-    const query = req.query as { expectedRevision?: string; expectedPurchaseGeneration?: string };
-    const expectedRevision = Number.parseInt(query?.expectedRevision ?? '1', 10) || 1;
-    const expectedGeneration = Number.parseInt(query?.expectedPurchaseGeneration ?? '1', 10) || 1;
+
+    const ownerLookup = await this.deps.pool.query<{ subject_user_id: string }>(
+      `SELECT subject_user_id::text FROM booking_orders WHERE order_id = $1`,
+      [orderId]
+    );
+    const existingOwnerUserId = ownerLookup.rows[0]?.subject_user_id ?? null;
+
+    const decision = await this.deps.guard.authorizeCoreRequest({
+      assertionJwt: jwt,
+      action: 'CREATE_PAYMENT_INTENT',
+      resourceOwnerUserId: existingOwnerUserId ?? localJwt.claims.sub,
+    });
+
+    if (!decision.allowed) {
+      const isCrossOwner =
+        decision.code === 'FORBIDDEN' &&
+        existingOwnerUserId !== null &&
+        existingOwnerUserId !== localJwt.claims.sub;
+      const responseError = isCrossOwner
+        ? buildBookingErrorResult({ code: 'ORDER_NOT_FOUND', message: 'Không tìm thấy đơn chờ mua.' })
+        : mapGuardDenialToBookingError(decision.code);
+
+      await recordPreClaimDenialAudit(this.deps.pool, {
+        eventId: crypto.randomUUID(),
+        serviceName: 'cinema-core',
+        environment: this.deps.config.nodeEnv,
+        subjectUserId: localJwt.claims.sub,
+        isAuthenticated: true,
+        entitlementScope: localJwt.claims.accountStatus,
+        actionCode: 'CREATE_PAYMENT_INTENT',
+        targetRef: orderId,
+        decisionOutcome: 'DENIED',
+        reasonCode: isCrossOwner ? 'RESOURCE_FORBIDDEN' : responseError.error.code,
+        requestRef: null,
+        operationId: null,
+      });
+
+      sendCoreResult(reply, responseError, { privateNoStore: true });
+      return;
+    }
+
     const readiness = await checkOrderPurchaseReadiness({
       db: this.deps.pool,
-      subjectUserId: localJwt.claims.sub,
+      subjectUserId: decision.claims.sub,
       orderId,
-      expectedRevision,
-      expectedPurchaseGeneration: expectedGeneration,
+      expectedRevision: revParsed.value,
+      expectedPurchaseGeneration: genParsed.value,
+      accountStatus: decision.claims.accountStatus,
+      emailVerified: decision.claims.emailVerified,
     });
     reply.header('Cache-Control', 'private, no-store');
     if (!readiness) {
       sendCoreResult(
         reply,
-        buildBookingErrorResult({ code: 'ORDER_NOT_FOUND', message: 'Không tìm thấy đơn chờ mua.' })
+        buildBookingErrorResult({ code: 'ORDER_NOT_FOUND', message: 'Không tìm thấy đơn chờ mua.' }),
+        { privateNoStore: true }
       );
       return;
     }

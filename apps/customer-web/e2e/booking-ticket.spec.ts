@@ -1,11 +1,12 @@
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import { createTestIdentityCertificate } from '../../../services/identity-service/tests/helpers/tls-certificate.ts';
 
@@ -315,12 +316,21 @@ test.describe('T022 [US1] — Customer Web Ticket-Only Order E2E Against Isolate
       // Real-time SSE invalidation (or fallback quote request) detects B1 taken, refreshes snapshot & alerts Alice
       await expect(page.getByTestId('core-booking-alert')).toContainText(/có người|không còn|làm mới/i);
 
+      const screenshotDir = process.env.E2E_SCREENSHOT_DIR || path.join(tmpdir(), 'cinora-booking-e2e-shots');
+      mkdirSync(screenshotDir, { recursive: true });
+
       await page.getByRole('button', { name: /\bC1\b/ }).click();
       await expect(page.getByText(/350\.000\s*đ/)).toBeVisible();
       await page.getByRole('button', { name: /Tính báo giá giữ vé/i }).click();
       await expect(page.getByTestId('core-quote-card')).toBeVisible();
+
+      const seatAxe = await new AxeBuilder({ page })
+        .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+        .analyze();
+      expect(seatAxe.violations, 'WCAG violations on Core seat selection & quote card').toEqual([]);
+
       await page.screenshot({
-        path: 'C:/Users/NhiBuaa/.gemini/antigravity/brain/95de7aa7-fdfa-4229-91f2-3bf2ad8a8b3c/scratch/us1-core-quote.png',
+        path: path.join(screenshotDir, 'us1-core-quote-desktop.png'),
         fullPage: true,
       });
       await page.getByRole('checkbox').check();
@@ -332,11 +342,31 @@ test.describe('T022 [US1] — Customer Web Ticket-Only Order E2E Against Isolate
       await expect(page.getByTestId('core-pending-order-view')).toBeVisible();
       await expect(page.getByText(/350\.000\s*đ/)).toBeVisible();
 
-      await page.setViewportSize({ width: 390, height: 844 });
+      const orderAxe = await new AxeBuilder({ page })
+        .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+        .analyze();
+      expect(orderAxe.violations, 'WCAG violations on Core pending order page').toEqual([]);
+
       await page.screenshot({
-        path: 'C:/Users/NhiBuaa/.gemini/antigravity/brain/95de7aa7-fdfa-4229-91f2-3bf2ad8a8b3c/scratch/us1-pending-order-mobile.png',
+        path: path.join(screenshotDir, 'us1-pending-order-desktop.png'),
         fullPage: true,
       });
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      const overflow390 = await page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth
+      );
+      expect(overflow390, 'Horizontal overflow on 390px mobile pending order view').toBeLessThanOrEqual(2);
+      await page.screenshot({
+        path: path.join(screenshotDir, 'us1-pending-order-mobile.png'),
+        fullPage: true,
+      });
+
+      await page.setViewportSize({ width: 320, height: 640 });
+      const overflow320 = await page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth
+      );
+      expect(overflow320, 'Horizontal overflow on 320px narrow mobile pending order view').toBeLessThanOrEqual(2);
       await page.setViewportSize({ width: 1280, height: 800 });
 
       // Reload pending order page -> recovers cleanly from Core

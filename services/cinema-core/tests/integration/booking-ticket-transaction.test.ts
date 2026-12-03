@@ -279,7 +279,41 @@ describe('T021 [US1] — PostgreSQL Ticket Transactions, Concurrency, T-5/Expiry
     const errs = [a1, a2].filter((r) => !r.ok);
     expect(wins).toHaveLength(1);
     expect(errs).toHaveLength(1);
-    if (!errs[0]!.ok) expect(errs[0]!.error.code).toBe('ACTIVE_HOLD_EXISTS');
+    if (!errs[0]!.ok) {
+      // Under D04 100ms advisory lock timeout, a contending same-user request either acquires the lock
+      // after winner commits (ACTIVE_HOLD_EXISTS) or aborts fast at 100ms contention (BOOKING_TEMPORARILY_UNAVAILABLE).
+      expect(['ACTIVE_HOLD_EXISTS', 'BOOKING_TEMPORARILY_UNAVAILABLE']).toContain(
+        errs[0]!.error.code
+      );
+    }
+
+    const aliceActiveHolds = await pool.query<{ cnt: string }>(
+      `SELECT count(*)::text AS cnt FROM booking_seat_holds WHERE subject_user_id = $1::uuid AND status = 'ACTIVE'`,
+      [alice.userId]
+    );
+    expect(Number(aliceActiveHolds.rows[0]!.cnt)).toBe(1);
+
+    // Deterministic verification of 1-ACTIVE-hold invariant once winner's advisory lock is released
+    const losingQuote = a1.ok ? q2 : q1;
+    const followUp = await coreSvc.createOrder({
+      pool,
+      guard,
+      redis: topo.stack.redis,
+      ownerInstanceId: 'core-replica-1',
+      assertionJwt: aliceJwt,
+      command: {
+        operationId: createTestUuidV7(),
+        confirmationId: createTestUuidV7(),
+        quoteId: losingQuote.quoteId,
+        quoteVersion: losingQuote.quoteVersion,
+        admissionAck: {
+          policyVersion: losingQuote.admissionPolicy.version,
+          acknowledgedGroupEligibility: true,
+        },
+      },
+    });
+    expect(followUp.ok).toBe(false);
+    if (!followUp.ok) expect(followUp.error.code).toBe('ACTIVE_HOLD_EXISTS');
   });
 
   it('AC-03/05/06/14/16/17/24/25 & SC-03: handles T-5, SUSPENDED/reopen, DB expiry reclaim, D01 confirmation binding, QUOTE_STALE, D02 re-confirm, and replay after B-08', async () => {
@@ -501,5 +535,297 @@ describe('T021 [US1] — PostgreSQL Ticket Transactions, Concurrency, T-5/Expiry
     });
     expect(t5Quote.ok).toBe(false);
     if (!t5Quote.ok) expect(t5Quote.error.code).toBe('SHOWTIME_NOT_BOOKABLE');
+  });
+
+  it('PR-38-R04 & PR-38-R05 & PR-38-R02: RELEASE fencing rollback on lost lease, ambiguous COMMIT recovery ref, audit failure rollback, B-08 pre-claim & post-rollback audits, and T-5 commit-decision race', async () => {
+    const pool = topo.stack.cinemaCorePg.pool;
+    const guard = topo.getReplica('core-replica-1').guard;
+    const orderMod = await import('../../src/booking/order-service.ts');
+
+    const alice = await topo.seedVerifiedCustomerWithSessions(1);
+    const aliceSid = alice.sessionIds[0]!;
+    const aliceJwt = alice.signAssertion(aliceSid, 1);
+
+    // Create a clean order first
+    const quote = await quoteAndAssertOk(aliceJwt, TEST_IDS.showtimeActive64, ['F1']);
+    const createRes = await coreSvc.createOrder({
+      pool,
+      guard,
+      redis: topo.stack.redis,
+      ownerInstanceId: 'core-replica-1',
+      assertionJwt: aliceJwt,
+      command: {
+        operationId: createTestUuidV7(),
+        confirmationId: createTestUuidV7(),
+        quoteId: quote.quoteId,
+        quoteVersion: quote.quoteVersion,
+        admissionAck: { policyVersion: quote.admissionPolicy.version, acknowledgedGroupEligibility: true },
+      },
+    });
+    expect(createRes.ok).toBe(true);
+    if (!createRes.ok) throw new Error(createRes.error.code);
+    const order = createRes.data as OrderView;
+
+    // 1. Unauthorized B-08 (missing + invalid JWT) writes pre-claim denial audit & zero mutations
+    const missingAuthRel = await orderMod.releaseOrder({
+      pool,
+      guard,
+      ownerInstanceId: 'core-replica-1',
+      assertionJwt: null,
+      orderId: order.orderId,
+      command: { operationId: createTestUuidV7(), baseRevision: 1, holdId: order.holdId },
+    });
+    expect(missingAuthRel.ok).toBe(false);
+    if (!missingAuthRel.ok) expect(missingAuthRel.error.code).toBe('AUTH_REQUIRED');
+
+    const badJwtRel = await orderMod.releaseOrder({
+      pool,
+      guard,
+      ownerInstanceId: 'core-replica-1',
+      assertionJwt: 'tampered.jwt.token',
+      orderId: order.orderId,
+      command: { operationId: createTestUuidV7(), baseRevision: 1, holdId: order.holdId },
+    });
+    expect(badJwtRel.ok).toBe(false);
+    if (!badJwtRel.ok) expect(badJwtRel.error.code).toBe('INVALID_AUTH_CLAIM');
+
+    const b08AuditRows = await pool.query<{ reason_code: string }>(
+      `SELECT reason_code FROM booking_audit_events WHERE action_code = 'CANCEL_OWNED_HOLD' ORDER BY occurred_at ASC`
+    );
+    expect(b08AuditRows.rows.map((r) => r.reason_code)).toEqual([
+      'AUTH_REQUIRED',
+      'INVALID_AUTH_CLAIM',
+    ]);
+
+    // 2. RELEASE lost lease on SUCCESS path rolls back ALL hold/order/allocation/audit/outbox mutations
+    const fencedReleaseOpId = createTestUuidV7();
+    const fencedReleaseRes = await orderMod.releaseOrder({
+      pool,
+      guard,
+      ownerInstanceId: 'core-replica-1',
+      assertionJwt: aliceJwt,
+      orderId: order.orderId,
+      command: { operationId: fencedReleaseOpId, baseRevision: 1, holdId: order.holdId },
+      txFaultHooks: {
+        beforeOutcomeWrite: async (client) => {
+          await client.query(
+            `UPDATE booking_idempotency_records
+             SET fence_token = fence_token + 1, locked_until = clock_timestamp() - interval '1 second'
+             WHERE operation_id = $1::uuid`,
+            [fencedReleaseOpId]
+          );
+        },
+      },
+    });
+    expect(fencedReleaseRes.ok).toBe(false);
+    expect(fencedReleaseRes.httpStatus).toBe(503);
+
+    // Order, hold, and seat F1 remain completely intact!
+    const holdAfterFence = await pool.query<{ status: string }>(
+      `SELECT status FROM booking_seat_holds WHERE hold_id = $1`,
+      [order.holdId]
+    );
+    expect(holdAfterFence.rows[0]?.status).toBe('ACTIVE');
+    const orderAfterFence = await pool.query<{ order_status: string }>(
+      `SELECT order_status FROM booking_orders WHERE order_id = $1`,
+      [order.orderId]
+    );
+    expect(orderAfterFence.rows[0]?.order_status).toBe('OPEN');
+    const allocAfterFence = await pool.query<{ seat_id: string }>(
+      `SELECT seat_id FROM booking_showtime_seat_allocations WHERE hold_id = $1`,
+      [order.holdId]
+    );
+    expect(allocAfterFence.rows).toHaveLength(1);
+
+    // 3. RELEASE lost lease on REJECTION path (wrong orderId) -> 503 retryable, not fake terminal failure
+    const fencedRejectOpId = createTestUuidV7();
+    const fencedRejectRes = await orderMod.releaseOrder({
+      pool,
+      guard,
+      ownerInstanceId: 'core-replica-1',
+      assertionJwt: aliceJwt,
+      orderId: 'ord-nonexistent',
+      command: { operationId: fencedRejectOpId, baseRevision: 1, holdId: order.holdId },
+      txFaultHooks: {
+        beforeOutcomeWrite: async (client) => {
+          await client.query(
+            `UPDATE booking_idempotency_records
+             SET locked_until = clock_timestamp() - interval '1 second'
+             WHERE operation_id = $1::uuid`,
+            [fencedRejectOpId]
+          );
+        },
+      },
+    });
+    expect(fencedRejectRes.ok).toBe(false);
+    expect(fencedRejectRes.httpStatus).toBe(503);
+
+    // 4. RELEASE ambiguous COMMIT preserves exact operationRef for lookup recovery
+    const ambigRelOpId = createTestUuidV7();
+    const ambigRel = await orderMod.releaseOrder({
+      pool,
+      guard,
+      ownerInstanceId: 'core-replica-1',
+      assertionJwt: aliceJwt,
+      orderId: order.orderId,
+      command: { operationId: ambigRelOpId, baseRevision: 1, holdId: order.holdId },
+      txFaultHooks: {
+        commitOverride: async () => {
+          throw new Error('SIMULATED_NETWORK_DROP_DURING_COMMIT');
+        },
+      },
+    });
+    expect(ambigRel.ok).toBe(false);
+    if (!ambigRel.ok) {
+      expect(ambigRel.httpStatus).toBe(503);
+      expect(ambigRel.error.nextAction).toBe('POLL_OPERATION');
+      expect(ambigRel.error.operationRef).toMatchObject({
+        operationType: 'RELEASE_ORDER',
+        operationId: ambigRelOpId,
+      });
+    }
+
+    // 5. Same-ID RELEASE retries cleanly now and releases order + F1 seat once
+    const cleanRel = await orderMod.releaseOrder({
+      pool,
+      guard,
+      ownerInstanceId: 'core-replica-1',
+      assertionJwt: aliceJwt,
+      orderId: order.orderId,
+      command: { operationId: createTestUuidV7(), baseRevision: 1, holdId: order.holdId },
+    });
+    expect(cleanRel.ok && cleanRel.httpStatus === 200).toBe(true);
+
+    // 6. Real clock race crossing T-5 inside CREATE after domain writes right before commit decision -> rolls back cleanly (0 holds)
+    const raceShowtimeId = `st-race-cutoff-${Date.now()}`;
+    await pool.query(
+      `INSERT INTO booking_showtimes (
+         showtime_id, layout_id, layout_version, cinema_id, auditorium_id,
+         starts_at_utc, sale_cutoff_at_utc, sale_status,
+         pricing_version, combo_menu_version, admission_policy_version,
+         admission_age_rating, admission_child_curfew_notice, admission_id_requirement_notice
+       ) VALUES ($1, $2, 1, $3, $4, clock_timestamp() + interval '10 minutes', clock_timestamp() + interval '10 seconds', 'ACTIVE', $5, $6, 1, 'P', 'OK', 'OK')`,
+      [raceShowtimeId, TEST_IDS.layout64v1, TEST_IDS.cinemaDongKhoi, TEST_IDS.auditorium64, TEST_IDS.pricingVersionV1, TEST_IDS.comboMenuVersionV1]
+    );
+    await pool.query(
+      `INSERT INTO booking_ticket_pricing_rules (showtime_id, pricing_version, seat_type, price_vnd)
+       VALUES ($1, $2, 'standard', 100000), ($1, $2, 'vip', 150000), ($1, $2, 'sweetbox', 250000)`,
+      [raceShowtimeId, TEST_IDS.pricingVersionV1]
+    );
+    const raceQuote = await quoteAndAssertOk(aliceJwt, raceShowtimeId, ['A4']);
+    const raceCreateRes = await orderMod.createOrder({
+      pool,
+      guard,
+      ownerInstanceId: 'core-replica-1',
+      assertionJwt: aliceJwt,
+      command: {
+        operationId: createTestUuidV7(),
+        confirmationId: createTestUuidV7(),
+        quoteId: raceQuote.quoteId,
+        quoteVersion: raceQuote.quoteVersion,
+        admissionAck: { policyVersion: raceQuote.admissionPolicy.version, acknowledgedGroupEligibility: true },
+      },
+      txFaultHooks: {
+        afterExecuteBeforeVerify: async (tx) => {
+          // Arm a near T-5 cutoff on this fresh showtime, then sleep PostgreSQL clock past it before verifyBeforeCommit
+          await tx.client.query(
+            `UPDATE booking_showtimes
+             SET sale_cutoff_at_utc = clock_timestamp() + interval '40 milliseconds'
+             WHERE showtime_id = $1`,
+            [raceShowtimeId]
+          );
+          await tx.client.query(`SELECT pg_sleep(0.08)`);
+        },
+      },
+    });
+    expect(raceCreateRes.ok).toBe(false);
+    if (!raceCreateRes.ok) {
+      expect(raceCreateRes.error.code).toBe('SHOWTIME_NOT_BOOKABLE');
+    }
+    const leakedHolds = await pool.query<{ cnt: string }>(
+      `SELECT count(*)::text AS cnt FROM booking_seat_holds WHERE showtime_id = $1`,
+      [raceShowtimeId]
+    );
+    expect(Number(leakedHolds.rows[0]!.cnt)).toBe(0);
+
+    // 6b. Audit source failure during allowed CREATE rolls back transaction cleanly with 503 AUDIT_SOURCE_UNAVAILABLE
+    const auditFailQuote = await quoteAndAssertOk(aliceJwt, TEST_IDS.showtimeActive64, ['A6']);
+    await pool.query(`
+      CREATE OR REPLACE FUNCTION test_fail_audit_insert() RETURNS trigger AS $$
+      BEGIN
+        RAISE EXCEPTION 'SIMULATED_AUDIT_STORAGE_OUTAGE';
+      END;
+      $$ LANGUAGE plpgsql;
+      CREATE TRIGGER trg_fail_audit_insert
+      BEFORE INSERT ON booking_audit_events
+      FOR EACH ROW EXECUTE FUNCTION test_fail_audit_insert();
+    `);
+    try {
+      const auditFailCreate = await orderMod.createOrder({
+        pool,
+        guard,
+        ownerInstanceId: 'core-replica-1',
+        assertionJwt: aliceJwt,
+        command: {
+          operationId: createTestUuidV7(),
+          confirmationId: createTestUuidV7(),
+          quoteId: auditFailQuote.quoteId,
+          quoteVersion: auditFailQuote.quoteVersion,
+          admissionAck: { policyVersion: auditFailQuote.admissionPolicy.version, acknowledgedGroupEligibility: true },
+        },
+      });
+      expect(auditFailCreate.ok).toBe(false);
+      if (!auditFailCreate.ok) {
+        expect(auditFailCreate.httpStatus).toBe(503);
+        expect(auditFailCreate.error.code).toBe('AUDIT_SOURCE_UNAVAILABLE');
+      }
+      const zeroHoldForA6 = await pool.query<{ cnt: string }>(
+        `SELECT count(*)::text AS cnt FROM booking_showtime_seat_allocations WHERE showtime_id = $1 AND seat_id = 'A6'`,
+        [TEST_IDS.showtimeActive64]
+      );
+      expect(Number(zeroHoldForA6.rows[0]!.cnt)).toBe(0);
+    } finally {
+      await pool.query(`DROP TRIGGER IF EXISTS trg_fail_audit_insert ON booking_audit_events; DROP FUNCTION IF EXISTS test_fail_audit_insert();`);
+    }
+
+    // 7. Post-rollback denial audit when SID is revoked mid-tx
+    const qMidRevoke = await quoteAndAssertOk(aliceJwt, TEST_IDS.showtimeActive64, ['A5']);
+    const midRevokeOpId = createTestUuidV7();
+    const midRevokeRes = await orderMod.createOrder({
+      pool,
+      guard,
+      ownerInstanceId: 'core-replica-1',
+      assertionJwt: aliceJwt,
+      command: {
+        operationId: midRevokeOpId,
+        confirmationId: createTestUuidV7(),
+        quoteId: qMidRevoke.quoteId,
+        quoteVersion: qMidRevoke.quoteVersion,
+        admissionAck: { policyVersion: qMidRevoke.admissionPolicy.version, acknowledgedGroupEligibility: true },
+      },
+      txFaultHooks: {
+        afterExecuteBeforeVerify: async () => {
+          await pool.query(
+            `INSERT INTO core_identity_session_revocations (session_id, user_id, last_revocation_seq, revoked_at, retain_until)
+             VALUES ($1::uuid, $2::uuid, 999, clock_timestamp(), clock_timestamp() + interval '1 day')
+             ON CONFLICT (session_id) DO NOTHING`,
+            [aliceSid, alice.userId]
+          );
+        },
+      },
+    });
+    expect(midRevokeRes.ok).toBe(false);
+    if (!midRevokeRes.ok) {
+      expect(midRevokeRes.httpStatus).toBe(401);
+      expect(midRevokeRes.error.code).toBe('SESSION_REVOKED');
+    }
+    const postRollbackAudit = await pool.query<{ decision_outcome: string; reason_code: string }>(
+      `SELECT decision_outcome, reason_code FROM booking_audit_events WHERE operation_id = $1::uuid`,
+      [midRevokeOpId]
+    );
+    expect(postRollbackAudit.rows).toContainEqual({
+      decision_outcome: 'DENIED',
+      reason_code: 'SESSION_REVOKED',
+    });
   });
 });

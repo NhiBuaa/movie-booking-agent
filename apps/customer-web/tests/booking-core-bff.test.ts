@@ -41,7 +41,24 @@ interface BookingSessionModule {
     nextState: any;
     operationId: string;
     confirmationId: string;
+    blockedByUnresolved?: boolean;
   };
+  markCreateCommandUnresolved: (
+    state: any,
+    lifecycle: 'UNRESOLVED' | 'PROCESSING' | 'RETRYABLE_SAME_OP',
+    options?: { lookupNotFoundCount?: number; lastErrorMessage?: string | null }
+  ) => any;
+  recordPendingCreateOperationRef: (
+    opType: 'CREATE_ORDER' | 'RELEASE_ORDER',
+    opId: string,
+    orderId: string | null | undefined,
+    scope: { subjectUserId: string | null; sessionId: string | null; showtimeId?: string | null; orderId?: string | null }
+  ) => void;
+  readLastBookingOperationRef: (scope: {
+    subjectUserId: string | null;
+    sessionId: string | null;
+    orderId?: string | null;
+  }) => { operationType: string; operationId: string; orderId: string | null } | null;
   syncBookingSessionAuthScope: (state: any, scope: { subjectUserId: string | null; sessionId: string | null }) => any;
 }
 
@@ -364,5 +381,22 @@ describe('T022 [US1] — Web Booking Core BFF Security, Allowlist, Header Filter
     expect(switched.quote).toBeNull();
     expect(switched.pendingOperationId).toBeNull();
     expect(switched.pendingConfirmationId).toBeNull();
+
+    // Unresolved command survives draft changes so draft mutations cannot discard in-flight op IDs
+    let unresolvedState = sessMod.createEmptyBookingSessionState({
+      subjectUserId: userA,
+      sessionId: sessionA,
+      showtimeId: 'st-test-64-active',
+    });
+    unresolvedState = sessMod.applySeatDraftChange(unresolvedState, ['A1']);
+    const pendingAttempt = sessMod.beginCreateOrderAttempt(unresolvedState, quote1);
+    unresolvedState = sessMod.markCreateCommandUnresolved(pendingAttempt.nextState, 'UNRESOLVED');
+    const draftEditedWhileUnresolved = sessMod.applySeatDraftChange(unresolvedState, ['A1', 'A2']);
+    expect(draftEditedWhileUnresolved.selectedSeatIds).toEqual(['A1', 'A2']);
+    expect(draftEditedWhileUnresolved.pendingOperationId).toBe(pendingAttempt.operationId);
+    expect(draftEditedWhileUnresolved.pendingConfirmationId).toBe(pendingAttempt.confirmationId);
+    const blockedAttempt = sessMod.beginCreateOrderAttempt(draftEditedWhileUnresolved, changedQuote);
+    expect(blockedAttempt.blockedByUnresolved).toBe(true);
+    expect(blockedAttempt.operationId).toBe(pendingAttempt.operationId);
   });
 });

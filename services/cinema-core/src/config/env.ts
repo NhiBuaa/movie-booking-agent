@@ -20,6 +20,8 @@ const CinemaCoreEnvSchema = z.object({
   CORE_BOOKING_HTTP_PORT: z.coerce.number().int().min(0).max(65535).default(4010),
   CORE_BOOKING_PUBLIC_ENABLED: z.enum(['true', 'false']).default('false'),
   CORE_ASSERTION_VERIFICATION_MODE: z.enum(['HS256_TEST_ONLY', 'JWKS']).default('HS256_TEST_ONLY'),
+  BOOKING_OUTBOX_RELAY_MODE: z.enum(['DEBEZIUM_KAFKA', 'ISOLATED_POLLING_RELAY']).default('DEBEZIUM_KAFKA'),
+  BOOKING_OUTBOX_POLL_INTERVAL_MS: z.coerce.number().int().min(20).max(5000).default(100),
 });
 
 export interface CinemaCoreConfig {
@@ -42,6 +44,8 @@ export interface CinemaCoreConfig {
   coreBookingHttpPort: number;
   coreBookingPublicEnabled: boolean;
   coreAssertionVerificationMode: 'HS256_TEST_ONLY' | 'JWKS';
+  bookingOutboxRelayMode: 'DEBEZIUM_KAFKA' | 'ISOLATED_POLLING_RELAY';
+  bookingOutboxPollIntervalMs: number;
 }
 
 export function loadCinemaCoreConfig(
@@ -68,5 +72,7 @@ export function loadCinemaCoreConfig(
     coreBookingHttpPort: parsed.CORE_BOOKING_HTTP_PORT,
     coreBookingPublicEnabled: parsed.CORE_BOOKING_PUBLIC_ENABLED === 'true',
     coreAssertionVerificationMode: parsed.CORE_ASSERTION_VERIFICATION_MODE,
+    bookingOutboxRelayMode: parsed.BOOKING_OUTBOX_RELAY_MODE,
+    bookingOutboxPollIntervalMs: parsed.BOOKING_OUTBOX_POLL_INTERVAL_MS,
   };
 }

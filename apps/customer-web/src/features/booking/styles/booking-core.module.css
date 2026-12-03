@@ -124,7 +124,9 @@
 
 .totalPayable {
   font-size: 22px;
-  color: var(--color-rosso-corsa);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-bianco-ferrari);
 }
 
 .checkboxLabel {

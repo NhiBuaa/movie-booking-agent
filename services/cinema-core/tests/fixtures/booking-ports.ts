@@ -33,6 +33,7 @@ export interface OperationClaimInput {
   canonicalDigest?: string;
   requestHash: string;
   ownerInstanceId: string;
+  dbNow?: Date;
 }
 
 export type OperationClaimResult =
@@ -306,6 +307,7 @@ export type CoreBookingResult<T> =
 export interface StartedCoreHttpRuntimePort {
   baseUrl: string;
   pool: pg.Pool;
+  pollingRelay?: { start(): void; stop(): Promise<void> } | null;
   close(): Promise<void>;
 }
 
@@ -316,6 +318,8 @@ export interface StartCoreHttpRuntimeOptions {
   guard: SessionFreshnessGuard;
   syncWorker?: RevocationSyncWorker;
   consumer?: IdentityRevocationConsumer;
+  outboxRelayMode?: 'DEBEZIUM_KAFKA' | 'ISOLATED_POLLING_RELAY';
+  outboxPollIntervalMs?: number;
   bindHost?: string;
   port?: number;
 }

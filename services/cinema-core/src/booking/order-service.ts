@@ -23,8 +23,11 @@ import {
 } from '@platform/contracts';
 import type { SessionFreshnessGuard } from '../auth/session-freshness.guard.ts';
 import {
+  BookingAuditPersistenceError,
   recordPreClaimDenialAudit,
   recordSensitiveMutationAuditTx,
+  type AuditGapSignal,
+  type AuditWriteInput,
 } from './audit.ts';
 import { calculateLinesWithAutomaticDiscounts } from './discount-allocation.ts';
 import {
@@ -50,7 +53,7 @@ import { buildCanonicalQuoteDigest } from './quote-service.ts';
 import { releaseHoldAllocationsTx, claimSeatsAtomicForHoldTx } from './seat-allocation.ts';
 import {
   BookingSeatEventBus,
-  flushOutboxInvalidations,
+  buildShowtimeOutboxEvent,
   recordShowtimeOutboxEventTx,
 } from './seat-events.ts';
 import { buildAdmissionAcknowledgmentText } from './snapshot.ts';
@@ -64,7 +67,21 @@ import { buildPricedTicketUnits } from './ticket-pricing.ts';
 import {
   BookingTransactionError,
   runBookingWriteTransaction,
+  type BookingWriteTxFaultHooks,
 } from './transaction.ts';
+
+async function persistPreClaimDenialSafe(
+  pool: pg.Pool,
+  input: AuditWriteInput,
+  onAuditGap?: (signal: AuditGapSignal) => void
+): Promise<{ persisted: boolean; gapSignalEmitted: boolean }> {
+  return await recordPreClaimDenialAudit(pool, input, { onGapSignal: onAuditGap });
+}
+
+export interface BookingWriteFaultHooks extends BookingWriteTxFaultHooks {
+  /** Test-only hook invoked inside tx immediately before commitOperationOutcome / failOperationOutcome. */
+  beforeOutcomeWrite?: (client: pg.PoolClient) => Promise<void>;
+}
 
 async function loadOrderViewFromDb(
   db: DbReader,
@@ -288,6 +305,8 @@ export async function createOrder(params: {
   ownerInstanceId: string;
   assertionJwt: string | null | undefined;
   command: CreateOrderCommand | Record<string, unknown>;
+  txFaultHooks?: BookingWriteFaultHooks;
+  onAuditGap?: (signal: AuditGapSignal) => void;
 }): Promise<CoreBookingResult<OrderView | OperationView>> {
   const rawCmd = params.command as Partial<CreateOrderCommand>;
   if (typeof rawCmd?.operationId !== 'string' || !UuidV7Schema.safeParse(rawCmd.operationId).success) {
@@ -316,20 +335,24 @@ export async function createOrder(params: {
 
   // 1. Auth before claim (A-05 BOTH CREATE_HOLD & CREATE_ORDER on same claims)
   if (!params.assertionJwt || params.assertionJwt.trim().length === 0) {
-    await recordPreClaimDenialAudit(params.pool, {
-      eventId: crypto.randomUUID(),
-      serviceName: 'cinema-core',
-      environment: params.guard.coreConfig.nodeEnv,
-      subjectUserId: null,
-      isAuthenticated: false,
-      entitlementScope: null,
-      actionCode: 'CREATE_ORDER',
-      targetRef: cmd.quoteId,
-      decisionOutcome: 'DENIED',
-      reasonCode: 'AUTH_REQUIRED',
-      requestRef: cmd.confirmationId,
-      operationId: cmd.operationId,
-    }).catch(() => undefined);
+    await persistPreClaimDenialSafe(
+      params.pool,
+      {
+        eventId: crypto.randomUUID(),
+        serviceName: 'cinema-core',
+        environment: params.guard.coreConfig.nodeEnv,
+        subjectUserId: null,
+        isAuthenticated: false,
+        entitlementScope: null,
+        actionCode: 'CREATE_ORDER',
+        targetRef: cmd.quoteId,
+        decisionOutcome: 'DENIED',
+        reasonCode: 'AUTH_REQUIRED',
+        requestRef: cmd.confirmationId,
+        operationId: cmd.operationId,
+      },
+      params.onAuditGap
+    );
 
     return buildBookingErrorResult({
       code: 'AUTH_REQUIRED',
@@ -339,20 +362,24 @@ export async function createOrder(params: {
 
   const localJwt = params.guard.verifyAssertionJwt(params.assertionJwt);
   if (!localJwt.valid) {
-    await recordPreClaimDenialAudit(params.pool, {
-      eventId: crypto.randomUUID(),
-      serviceName: 'cinema-core',
-      environment: params.guard.coreConfig.nodeEnv,
-      subjectUserId: null,
-      isAuthenticated: false,
-      entitlementScope: null,
-      actionCode: 'CREATE_ORDER',
-      targetRef: cmd.quoteId,
-      decisionOutcome: 'DENIED',
-      reasonCode: 'INVALID_AUTH_CLAIM',
-      requestRef: cmd.confirmationId,
-      operationId: cmd.operationId,
-    }).catch(() => undefined);
+    await persistPreClaimDenialSafe(
+      params.pool,
+      {
+        eventId: crypto.randomUUID(),
+        serviceName: 'cinema-core',
+        environment: params.guard.coreConfig.nodeEnv,
+        subjectUserId: null,
+        isAuthenticated: false,
+        entitlementScope: null,
+        actionCode: 'CREATE_ORDER',
+        targetRef: cmd.quoteId,
+        decisionOutcome: 'DENIED',
+        reasonCode: 'INVALID_AUTH_CLAIM',
+        requestRef: cmd.confirmationId,
+        operationId: cmd.operationId,
+      },
+      params.onAuditGap
+    );
 
     return buildBookingErrorResult({
       code: 'INVALID_AUTH_CLAIM',
@@ -368,20 +395,24 @@ export async function createOrder(params: {
     });
     if (!decision.allowed) {
       const mapped = mapGuardDenialToBookingError(decision.code);
-      await recordPreClaimDenialAudit(params.pool, {
-        eventId: crypto.randomUUID(),
-        serviceName: 'cinema-core',
-        environment: params.guard.coreConfig.nodeEnv,
-        subjectUserId: localJwt.claims.sub,
-        isAuthenticated: true,
-        entitlementScope: localJwt.claims.accountStatus,
-        actionCode: action,
-        targetRef: cmd.quoteId,
-        decisionOutcome: 'DENIED',
-        reasonCode: mapped.error.code,
-        requestRef: cmd.confirmationId,
-        operationId: cmd.operationId,
-      }).catch(() => undefined);
+      await persistPreClaimDenialSafe(
+        params.pool,
+        {
+          eventId: crypto.randomUUID(),
+          serviceName: 'cinema-core',
+          environment: params.guard.coreConfig.nodeEnv,
+          subjectUserId: localJwt.claims.sub,
+          isAuthenticated: true,
+          entitlementScope: localJwt.claims.accountStatus,
+          actionCode: action,
+          targetRef: cmd.quoteId,
+          decisionOutcome: 'DENIED',
+          reasonCode: mapped.error.code,
+          requestRef: cmd.confirmationId,
+          operationId: cmd.operationId,
+        },
+        params.onAuditGap
+      );
       return mapped;
     }
   }
@@ -496,13 +527,54 @@ export async function createOrder(params: {
     ? await tryAcquireRedisSeatFastLocks(params.redis, preShowtimeId, preSeatIds)
     : [];
 
-  let invalidatedShowtime = false;
+  let createdOrderMeta: { showtimeId: string; holdId: string } | null = null;
 
   try {
     const txOutcome = await runBookingWriteTransaction<CoreBookingResult<OrderView | OperationView>>({
       pool: params.pool,
       guard: params.guard,
       claims: localJwt.claims,
+      faultHooks: params.txFaultHooks,
+      verifyBeforeCommit: async (tx) => {
+        if (!createdOrderMeta) return;
+        const commitDeadlineCheck = await tx.client.query<{
+          sale_status: 'ACTIVE' | 'SUSPENDED' | 'CANCELLED';
+          sale_cutoff_at_utc: Date;
+          hold_status: 'ACTIVE' | 'RELEASED' | 'CONVERTED' | 'EXPIRED';
+          hold_expires_at: Date;
+          decision_now: Date;
+        }>(
+          `SELECT s.sale_status, s.sale_cutoff_at_utc,
+                  h.status AS hold_status, h.expires_at AS hold_expires_at,
+                  clock_timestamp() AS decision_now
+           FROM booking_showtimes s
+           JOIN booking_seat_holds h ON h.hold_id = $2
+           WHERE s.showtime_id = $1`,
+          [createdOrderMeta.showtimeId, createdOrderMeta.holdId]
+        );
+        const cRow = commitDeadlineCheck.rows[0];
+        if (
+          !cRow ||
+          cRow.sale_status !== 'ACTIVE' ||
+          cRow.decision_now.getTime() >= cRow.sale_cutoff_at_utc.getTime()
+        ) {
+          throw new BookingTransactionError({
+            httpStatus: 409,
+            code: 'SHOWTIME_NOT_BOOKABLE',
+            message: 'Suất chiếu đã dừng bán hoặc vượt mốc T−5 trước thời điểm xác nhận giao dịch.',
+          });
+        }
+        if (
+          cRow.hold_status !== 'ACTIVE' ||
+          cRow.hold_expires_at.getTime() <= cRow.decision_now.getTime()
+        ) {
+          throw new BookingTransactionError({
+            httpStatus: 409,
+            code: 'HOLD_EXPIRED',
+            message: 'Lượt giữ ghế đã hết hạn trước thời điểm ghi nhận.',
+          });
+        }
+      },
       execute: async (tx) => {
         const claim = await claimOperation(tx.client, {
           subjectUserId: tx.claims.sub,
@@ -514,6 +586,7 @@ export async function createOrder(params: {
           canonicalDigest: preQuote?.canonical_digest ?? requestHash,
           requestHash,
           ownerInstanceId: params.ownerInstanceId,
+          dbNow: tx.dbNowAfterLock,
         });
 
         if (claim.kind === 'EXISTING_TERMINAL') {
@@ -595,7 +668,6 @@ export async function createOrder(params: {
           return errRes;
         };
 
-        await tx.applyStatementTimeout();
         const quoteLockRes = await tx.client.query<{
           quote_id: string;
           quote_version: number;
@@ -616,16 +688,38 @@ export async function createOrder(params: {
           status: 'ACTIVE' | 'CONSUMED' | 'EXPIRED';
           expires_at: Date;
           db_now: Date;
+          st_layout_id: string;
+          st_layout_version: number;
+          st_sale_status: 'ACTIVE' | 'SUSPENDED' | 'CANCELLED';
+          st_sale_cutoff_at_utc: Date;
+          st_pricing_version: string;
+          st_combo_menu_version: string;
+          st_admission_policy_version: number;
+          maint_seat_ids: string[];
         }>(
-          `SELECT quote_id, quote_version, kind, subject_user_id::text, showtime_id,
-                  seat_ids_json, canonical_digest, pricing_version, combo_menu_version,
-                  admission_policy_version, admission_policy_snapshot_json,
-                  lines_json, total_base_vnd::text, total_auto_discount_vnd::text,
-                  total_voucher_discount_vnd::text, total_payable_vnd::text,
-                  status, expires_at, clock_timestamp() AS db_now
-           FROM booking_quotes
-           WHERE quote_id = $1
-           FOR UPDATE`,
+          `SELECT q.quote_id, q.quote_version, q.kind, q.subject_user_id::text, q.showtime_id,
+                  q.seat_ids_json, q.canonical_digest, q.pricing_version, q.combo_menu_version,
+                  q.admission_policy_version, q.admission_policy_snapshot_json,
+                  q.lines_json, q.total_base_vnd::text, q.total_auto_discount_vnd::text,
+                  q.total_voucher_discount_vnd::text, q.total_payable_vnd::text,
+                  q.status, q.expires_at, clock_timestamp() AS db_now,
+                  s.layout_id AS st_layout_id, s.layout_version AS st_layout_version,
+                  s.sale_status AS st_sale_status, s.sale_cutoff_at_utc AS st_sale_cutoff_at_utc,
+                  s.pricing_version AS st_pricing_version,
+                  s.combo_menu_version AS st_combo_menu_version,
+                  s.admission_policy_version AS st_admission_policy_version,
+                  COALESCE((
+                    SELECT array_agg(ls.seat_id)
+                    FROM booking_layout_seats ls
+                    WHERE ls.layout_id = s.layout_id
+                      AND ls.seat_id = ANY(SELECT jsonb_array_elements_text(q.seat_ids_json))
+                      AND ls.is_maintenance = true
+                  ), ARRAY[]::varchar[]) AS maint_seat_ids
+           FROM booking_quotes q
+           JOIN booking_showtimes s ON s.showtime_id = q.showtime_id
+           WHERE q.quote_id = $1
+           FOR UPDATE OF q
+           FOR SHARE OF s`,
           [cmd.quoteId]
         );
         const quote = quoteLockRes.rows[0];
@@ -653,12 +747,9 @@ export async function createOrder(params: {
           );
         }
 
-        await tx.applyStatementTimeout();
-        const showtime = await loadShowtimeById(tx.client, quote.showtime_id, { forShare: true });
         if (
-          !showtime ||
-          showtime.saleStatus !== 'ACTIVE' ||
-          showtime.dbNow.getTime() >= showtime.saleCutoffAtUtc.getTime()
+          quote.st_sale_status !== 'ACTIVE' ||
+          quote.db_now.getTime() >= quote.st_sale_cutoff_at_utc.getTime()
         ) {
           return await recordTerminalFailure(
             'SHOWTIME_NOT_BOOKABLE',
@@ -668,9 +759,9 @@ export async function createOrder(params: {
 
         // Check source versions + precomputed digest parity before claiming seats
         if (
-          showtime.pricingVersion !== quote.pricing_version ||
-          showtime.comboMenuVersion !== quote.combo_menu_version ||
-          showtime.admissionPolicyVersion !== quote.admission_policy_version ||
+          quote.st_pricing_version !== quote.pricing_version ||
+          quote.st_combo_menu_version !== quote.combo_menu_version ||
+          quote.st_admission_policy_version !== quote.admission_policy_version ||
           (expectedLiveDigest !== null && expectedLiveDigest !== quote.canonical_digest)
         ) {
           return await recordTerminalFailure(
@@ -679,37 +770,29 @@ export async function createOrder(params: {
           );
         }
 
-        // Reclaim user's already-expired ACTIVE holds, then enforce 1 ACTIVE hold per account
-        await reclaimExpiredSubjectHoldTx(tx.client, tx.claims.sub);
-        const existingHold = await tx.client.query<{ hold_id: string }>(
-          `SELECT hold_id
+        // Check active vs expired subject hold in one roundtrip (partial unique index guarantees <= 1 ACTIVE row)
+        const subjectHolds = await tx.client.query<{ hold_id: string; is_expired: boolean }>(
+          `SELECT hold_id, (expires_at <= clock_timestamp()) AS is_expired
            FROM booking_seat_holds
            WHERE subject_user_id = $1::uuid
              AND status = 'ACTIVE'
-             AND expires_at > clock_timestamp()
            FOR UPDATE`,
           [tx.claims.sub]
         );
-        if (existingHold.rows.length > 0) {
+        if (subjectHolds.rows.some((r) => !r.is_expired)) {
           return await recordTerminalFailure(
             'ACTIVE_HOLD_EXISTS',
             'Bạn đang có một lượt giữ ghế hiệu lực khác. Vui lòng tiếp tục hoặc hủy lượt giữ hiện tại.'
           );
         }
+        if (subjectHolds.rows.some((r) => r.is_expired)) {
+          await reclaimExpiredSubjectHoldTx(tx.client, tx.claims.sub);
+        }
 
-        // Verify none of the selected seats are in maintenance right now
-        const maintRes = await tx.client.query<{ seat_id: string }>(
-          `SELECT seat_id
-           FROM booking_layout_seats
-           WHERE layout_id = $1
-             AND seat_id = ANY($2::varchar[])
-             AND is_maintenance = true`,
-          [showtime.layoutId, quote.seat_ids_json]
-        );
-        if (maintRes.rows.length > 0) {
+        if (quote.maint_seat_ids.length > 0) {
           return await recordTerminalFailure(
             'SEAT_MAINTENANCE',
-            `Ghế ${maintRes.rows.map((r) => r.seat_id).join(', ')} hiện đang bảo trì.`
+            `Ghế ${quote.maint_seat_ids.join(', ')} hiện đang bảo trì.`
           );
         }
 
@@ -723,21 +806,21 @@ export async function createOrder(params: {
              hold_id, subject_user_id, showtime_id, seat_count, status
            ) VALUES ($1, $2::uuid, $3, $4, 'ACTIVE')
            RETURNING expires_at, created_at`,
-          [holdId, tx.claims.sub, showtime.showtimeId, quote.seat_ids_json.length]
+          [holdId, tx.claims.sub, quote.showtime_id, quote.seat_ids_json.length]
         );
         const holdRow = holdInsert.rows[0]!;
 
-        for (const seatId of quote.seat_ids_json) {
+        if (quote.seat_ids_json.length > 0) {
           await tx.client.query(
             `INSERT INTO booking_seat_hold_items (hold_id, seat_id, showtime_id)
-             VALUES ($1, $2, $3)`,
-            [holdId, seatId, showtime.showtimeId]
+             SELECT $1, seat_id, $2
+             FROM unnest($3::varchar[]) AS seat_id`,
+            [holdId, quote.showtime_id, quote.seat_ids_json]
           );
         }
 
-        await tx.applyStatementTimeout();
         const seatClaim = await claimSeatsAtomicForHoldTx(tx.client, {
-          showtimeId: showtime.showtimeId,
+          showtimeId: quote.showtime_id,
           holdId,
           seatIds: quote.seat_ids_json,
           holdExpiresAt: holdRow.expires_at,
@@ -752,6 +835,55 @@ export async function createOrder(params: {
           );
         }
 
+        // Re-verify T-5 cutoff, active showtime status, and quote/hold expiry AFTER seat/hold locks
+        const postLockCheck = await tx.client.query<{
+          sale_status: 'ACTIVE' | 'SUSPENDED' | 'CANCELLED';
+          sale_cutoff_at_utc: Date;
+          quote_expires_at: Date;
+          hold_expires_at: Date;
+          decision_now: Date;
+        }>(
+          `SELECT s.sale_status, s.sale_cutoff_at_utc,
+                  q.expires_at AS quote_expires_at,
+                  h.expires_at AS hold_expires_at,
+                  clock_timestamp() AS decision_now
+           FROM booking_showtimes s
+           JOIN booking_quotes q ON q.quote_id = $2
+           JOIN booking_seat_holds h ON h.hold_id = $3
+           WHERE s.showtime_id = $1`,
+           [quote.showtime_id, quote.quote_id, holdId]
+        );
+        const postLock = postLockCheck.rows[0];
+        if (
+          !postLock ||
+          postLock.sale_status !== 'ACTIVE' ||
+          postLock.decision_now.getTime() >= postLock.sale_cutoff_at_utc.getTime()
+        ) {
+          await tx.client.query('ROLLBACK TO SAVEPOINT booking_domain_step');
+          await tx.client.query('RELEASE SAVEPOINT booking_domain_step');
+          return await recordTerminalFailure(
+            'SHOWTIME_NOT_BOOKABLE',
+            'Suất chiếu đã dừng bán hoặc đã qua mốc đóng bán T−5 trong lúc giữ ghế.'
+          );
+        }
+        if (postLock.decision_now.getTime() >= postLock.quote_expires_at.getTime()) {
+          await tx.client.query('ROLLBACK TO SAVEPOINT booking_domain_step');
+          await tx.client.query('RELEASE SAVEPOINT booking_domain_step');
+          await tx.client.query(
+            `UPDATE booking_quotes SET status = 'EXPIRED' WHERE quote_id = $1 AND status = 'ACTIVE'`,
+            [quote.quote_id]
+          );
+          return await recordTerminalFailure(
+            'QUOTE_EXPIRED',
+            'Báo giá đã hết hiệu lực trong lúc giữ ghế.'
+          );
+        }
+        if (postLock.hold_expires_at.getTime() <= postLock.decision_now.getTime()) {
+          await tx.client.query('ROLLBACK TO SAVEPOINT booking_domain_step');
+          await tx.client.query('RELEASE SAVEPOINT booking_domain_step');
+          return await recordTerminalFailure('HOLD_EXPIRED', 'Lượt giữ ghế đã hết hạn.');
+        }
+
         const totalBase = BigInt(quote.total_base_vnd);
         const totalDiscount =
           BigInt(quote.total_auto_discount_vnd) + BigInt(quote.total_voucher_discount_vnd);
@@ -763,7 +895,7 @@ export async function createOrder(params: {
              order_id, subject_user_id, showtime_id, hold_id,
              current_revision, purchase_generation, order_status
            ) VALUES ($1, $2::uuid, $3, $4, 1, 1, 'OPEN')`,
-          [orderId, tx.claims.sub, showtime.showtimeId, holdId]
+          [orderId, tx.claims.sub, quote.showtime_id, holdId]
         );
 
         await tx.client.query(
@@ -791,76 +923,162 @@ export async function createOrder(params: {
           ]
         );
 
-        let sortOrder = 1;
-        for (const line of quote.lines_json) {
-          const linePk = `${orderId}:rev1:${line.lineId}`;
+        if (quote.lines_json.length > 0) {
+          const linePks: string[] = [];
+          const lineIds: string[] = [];
+          const lineKinds: string[] = [];
+          const refIds: string[] = [];
+          const labels: string[] = [];
+          const unitKinds: Array<string | null> = [];
+          const quantities: number[] = [];
+          const sortOrders: number[] = [];
+          const baseAmounts: string[] = [];
+          const autoDiscounts: string[] = [];
+          const autoCampaignIds: Array<string | null> = [];
+          const voucherDiscounts: string[] = [];
+          const finalAmounts: string[] = [];
+
+          const seatLinePks: string[] = [];
+          const seatIds: string[] = [];
+          const seatPositions: number[] = [];
+
+          const discPks: string[] = [];
+          const discLineIds: string[] = [];
+          const discSourceIds: string[] = [];
+          const discAmounts: string[] = [];
+
+          let sortOrder = 1;
+          for (const line of quote.lines_json) {
+            const linePk = `${orderId}:rev1:${line.lineId}`;
+            linePks.push(linePk);
+            lineIds.push(line.lineId);
+            lineKinds.push(line.lineKind);
+            refIds.push(line.refId);
+            labels.push(line.label);
+            unitKinds.push(line.unitKind ?? null);
+            quantities.push(line.quantity);
+            sortOrders.push(sortOrder);
+            baseAmounts.push(line.baseAmountVnd);
+            autoDiscounts.push(line.autoDiscountVnd);
+            autoCampaignIds.push(line.autoDiscountCampaignId ?? null);
+            voucherDiscounts.push(line.voucherDiscountVnd);
+            finalAmounts.push(line.finalAmountVnd);
+
+            let seatPos = 1;
+            for (const seatId of line.seatIds) {
+              seatLinePks.push(linePk);
+              seatIds.push(seatId);
+              seatPositions.push(seatPos);
+              seatPos += 1;
+            }
+
+            if (BigInt(line.autoDiscountVnd) > 0n && line.autoDiscountCampaignId) {
+              discPks.push(`disc_${crypto.randomUUID()}`);
+              discLineIds.push(line.lineId);
+              discSourceIds.push(line.autoDiscountCampaignId);
+              discAmounts.push(line.autoDiscountVnd);
+            }
+            sortOrder += 1;
+          }
+
           await tx.client.query(
             `INSERT INTO booking_order_priced_lines (
                line_pk, order_id, revision, line_id, line_kind, ref_id, label,
                unit_kind, quantity, sort_order,
                base_amount_vnd, auto_discount_vnd, auto_discount_campaign_id,
                voucher_discount_vnd, final_amount_vnd
-             ) VALUES (
-               $1, $2, 1, $3, $4, $5, $6,
-               $7, $8, $9,
-               $10::bigint, $11::bigint, $12,
-               $13::bigint, $14::bigint
+             )
+             SELECT t.line_pk, $1, 1, t.line_id, t.line_kind, t.ref_id, t.label,
+                    t.unit_kind, t.quantity, t.sort_order,
+                    t.base_amount_vnd, t.auto_discount_vnd, t.auto_discount_campaign_id,
+                    t.voucher_discount_vnd, t.final_amount_vnd
+             FROM unnest(
+               $2::varchar[], $3::varchar[], $4::varchar[], $5::varchar[], $6::varchar[],
+               $7::varchar[], $8::integer[], $9::integer[],
+               $10::bigint[], $11::bigint[], $12::varchar[], $13::bigint[], $14::bigint[]
+             ) AS t(
+               line_pk, line_id, line_kind, ref_id, label,
+               unit_kind, quantity, sort_order,
+               base_amount_vnd, auto_discount_vnd, auto_discount_campaign_id,
+               voucher_discount_vnd, final_amount_vnd
              )`,
             [
-              linePk,
               orderId,
-              line.lineId,
-              line.lineKind,
-              line.refId,
-              line.label,
-              line.unitKind,
-              line.quantity,
-              sortOrder,
-              line.baseAmountVnd,
-              line.autoDiscountVnd,
-              line.autoDiscountCampaignId,
-              line.voucherDiscountVnd,
-              line.finalAmountVnd,
+              linePks,
+              lineIds,
+              lineKinds,
+              refIds,
+              labels,
+              unitKinds,
+              quantities,
+              sortOrders,
+              baseAmounts,
+              autoDiscounts,
+              autoCampaignIds,
+              voucherDiscounts,
+              finalAmounts,
             ]
           );
 
-          let seatPos = 1;
-          for (const seatId of line.seatIds) {
+          if (seatLinePks.length > 0) {
             await tx.client.query(
               `INSERT INTO booking_order_line_seats (line_pk, seat_id, seat_position)
-               VALUES ($1, $2, $3)`,
-              [linePk, seatId, seatPos]
+               SELECT t.line_pk, t.seat_id, t.seat_position
+               FROM unnest($1::varchar[], $2::varchar[], $3::integer[]) AS t(line_pk, seat_id, seat_position)`,
+              [seatLinePks, seatIds, seatPositions]
             );
-            seatPos += 1;
           }
 
-          if (BigInt(line.autoDiscountVnd) > 0n && line.autoDiscountCampaignId) {
+          if (discPks.length > 0) {
             await tx.client.query(
               `INSERT INTO booking_order_discounts (
                  discount_pk, order_id, revision, line_id, source_kind, source_id, amount_vnd
-               ) VALUES ($1, $2, 1, $3, 'AUTO_CAMPAIGN', $4, $5::bigint)`,
-              [
-                `disc_${crypto.randomUUID()}`,
-                orderId,
-                line.lineId,
-                line.autoDiscountCampaignId,
-                line.autoDiscountVnd,
-              ]
+               )
+               SELECT t.discount_pk, $1, 1, t.line_id, 'AUTO_CAMPAIGN', t.source_id, t.amount_vnd
+               FROM unnest($2::varchar[], $3::varchar[], $4::varchar[], $5::bigint[]) AS t(
+                 discount_pk, line_id, source_id, amount_vnd
+               )`,
+              [orderId, discPks, discLineIds, discSourceIds, discAmounts]
             );
           }
-          sortOrder += 1;
         }
 
-        const consumeRes = await tx.client.query(
-          `UPDATE booking_quotes
-           SET status = 'CONSUMED',
-               consumed_by_operation_id = $2::uuid,
-               consumed_order_id = $3,
-               consumed_revision = 1
-           WHERE quote_id = $1 AND status = 'ACTIVE'`,
-          [quote.quote_id, cmd.operationId, orderId]
+        const outboxPayload = buildShowtimeOutboxEvent({
+          showtimeId: quote.showtime_id,
+          eventType: 'SHOWTIME_SNAPSHOT_INVALIDATED',
+          layoutVersionHint: quote.st_layout_version,
+          pricingVersionHint: quote.st_pricing_version,
+          comboMenuVersionHint: quote.st_combo_menu_version,
+          reason: 'HOLD_CREATED',
+        });
+        const consumeOutboxRes = await tx.client.query<{ consumed: boolean }>(
+          `WITH upd_quote AS (
+             UPDATE booking_quotes
+             SET status = 'CONSUMED',
+                 consumed_by_operation_id = $2::uuid,
+                 consumed_order_id = $3,
+                 consumed_revision = 1
+             WHERE quote_id = $1 AND status = 'ACTIVE'
+             RETURNING quote_id
+           ),
+           ins_outbox AS (
+             INSERT INTO booking_outbox_events (
+               event_id, aggregate_type, aggregate_id, event_type, payload_json
+             )
+             SELECT $4::uuid, 'SHOWTIME', $5, 'SHOWTIME_SNAPSHOT_INVALIDATED', $6::jsonb
+             FROM upd_quote
+           )
+           SELECT EXISTS (SELECT 1 FROM upd_quote) AS consumed`,
+          [
+            quote.quote_id,
+            cmd.operationId,
+            orderId,
+            outboxPayload.eventId,
+            quote.showtime_id,
+            JSON.stringify(outboxPayload),
+          ]
         );
-        if ((consumeRes.rowCount ?? 0) !== 1) {
+        if (!consumeOutboxRes.rows[0]?.consumed) {
           await tx.client.query('ROLLBACK TO SAVEPOINT booking_domain_step');
           await tx.client.query('RELEASE SAVEPOINT booking_domain_step');
           return await recordTerminalFailure(
@@ -884,19 +1102,9 @@ export async function createOrder(params: {
           operationId: cmd.operationId,
         });
 
-        await recordShowtimeOutboxEventTx(tx.client, {
-          showtimeId: showtime.showtimeId,
-          eventType: 'SHOWTIME_SNAPSHOT_INVALIDATED',
-          layoutVersionHint: showtime.layoutVersion,
-          pricingVersionHint: showtime.pricingVersion,
-          comboMenuVersionHint: showtime.comboMenuVersion,
-          reason: 'HOLD_CREATED',
-        });
-        invalidatedShowtime = true;
-
         const orderView = OrderViewSchema.parse({
           orderId,
-          showtimeId: showtime.showtimeId,
+          showtimeId: quote.showtime_id,
           currentRevision: 1,
           purchaseGeneration: 1,
           orderStatus: 'OPEN',
@@ -915,6 +1123,10 @@ export async function createOrder(params: {
           activePurchaseOperationRef: null,
           revisionCreatedAt: holdRow.created_at.toISOString(),
         });
+
+        if (params.txFaultHooks?.beforeOutcomeWrite) {
+          await params.txFaultHooks.beforeOutcomeWrite(tx.client);
+        }
 
         const committed = await commitOperationOutcome(tx.client, {
           subjectUserId: tx.claims.sub,
@@ -938,21 +1150,50 @@ export async function createOrder(params: {
         }
 
         await tx.client.query('RELEASE SAVEPOINT booking_domain_step');
+        createdOrderMeta = { showtimeId: quote.showtime_id, holdId };
         return { ok: true, httpStatus: 201, data: orderView };
       },
     });
 
-    if (invalidatedShowtime && params.eventBus) {
-      await flushOutboxInvalidations(params.pool, params.eventBus).catch(() => undefined);
-    }
-
     return txOutcome;
   } catch (err) {
+    if (err instanceof BookingAuditPersistenceError) {
+      return buildBookingErrorResult({
+        code: 'AUDIT_SOURCE_UNAVAILABLE',
+        message: 'Không thể lưu kiểm toán bắt buộc cho giao dịch; thao tác đã được hủy an toàn.',
+        retryable: true,
+      });
+    }
     if (err instanceof BookingTransactionError) {
+      if (
+        err.code === 'INVALID_AUTH_CLAIM' ||
+        err.code === 'SESSION_REVOKED' ||
+        err.code === 'AUTH_VERIFICATION_DEGRADED'
+      ) {
+        await persistPreClaimDenialSafe(
+          params.pool,
+          {
+            eventId: crypto.randomUUID(),
+            serviceName: 'cinema-core',
+            environment: params.guard.coreConfig.nodeEnv,
+            subjectUserId: localJwt.claims.sub,
+            isAuthenticated: true,
+            entitlementScope: localJwt.claims.accountStatus,
+            actionCode: 'CREATE_ORDER',
+            targetRef: cmd.quoteId,
+            decisionOutcome: 'DENIED',
+            reasonCode: err.code,
+            requestRef: cmd.confirmationId,
+            operationId: cmd.operationId,
+          },
+          params.onAuditGap
+        );
+      }
       return buildBookingErrorResult({
         code: err.code,
         message: err.message,
         retryable: err.httpStatus === 503,
+        nextAction: err.ambiguousCommit ? 'POLL_OPERATION' : undefined,
         operationRef: err.ambiguousCommit
           ? {
               operationType: 'CREATE_ORDER',
@@ -977,6 +1218,8 @@ export async function releaseOrder(params: {
   assertionJwt: string | null | undefined;
   orderId: string;
   command: ReleaseOrderCommand | Record<string, unknown>;
+  txFaultHooks?: BookingWriteFaultHooks;
+  onAuditGap?: (signal: AuditGapSignal) => void;
 }): Promise<CoreBookingResult<ReleaseOrderResponse | OperationView>> {
   const rawCmd = params.command as Partial<ReleaseOrderCommand>;
   if (typeof rawCmd?.operationId !== 'string' || !UuidV7Schema.safeParse(rawCmd.operationId).success) {
@@ -995,6 +1238,24 @@ export async function releaseOrder(params: {
   const cmd = parsed.data;
 
   if (!params.assertionJwt || params.assertionJwt.trim().length === 0) {
+    await persistPreClaimDenialSafe(
+      params.pool,
+      {
+        eventId: crypto.randomUUID(),
+        serviceName: 'cinema-core',
+        environment: params.guard.coreConfig.nodeEnv,
+        subjectUserId: null,
+        isAuthenticated: false,
+        entitlementScope: null,
+        actionCode: 'CANCEL_OWNED_HOLD',
+        targetRef: params.orderId,
+        decisionOutcome: 'DENIED',
+        reasonCode: 'AUTH_REQUIRED',
+        requestRef: cmd.holdId,
+        operationId: cmd.operationId,
+      },
+      params.onAuditGap
+    );
     return buildBookingErrorResult({
       code: 'AUTH_REQUIRED',
       message: 'Cần đăng nhập để hủy giữ chỗ.',
@@ -1002,6 +1263,24 @@ export async function releaseOrder(params: {
   }
   const localJwt = params.guard.verifyAssertionJwt(params.assertionJwt);
   if (!localJwt.valid) {
+    await persistPreClaimDenialSafe(
+      params.pool,
+      {
+        eventId: crypto.randomUUID(),
+        serviceName: 'cinema-core',
+        environment: params.guard.coreConfig.nodeEnv,
+        subjectUserId: null,
+        isAuthenticated: false,
+        entitlementScope: null,
+        actionCode: 'CANCEL_OWNED_HOLD',
+        targetRef: params.orderId,
+        decisionOutcome: 'DENIED',
+        reasonCode: 'INVALID_AUTH_CLAIM',
+        requestRef: cmd.holdId,
+        operationId: cmd.operationId,
+      },
+      params.onAuditGap
+    );
     return buildBookingErrorResult({
       code: 'INVALID_AUTH_CLAIM',
       message: 'Assertion phiên không hợp lệ.',
@@ -1015,20 +1294,24 @@ export async function releaseOrder(params: {
   });
   if (!authRes.allowed) {
     const mapped = mapGuardDenialToBookingError(authRes.code);
-    await recordPreClaimDenialAudit(params.pool, {
-      eventId: crypto.randomUUID(),
-      serviceName: 'cinema-core',
-      environment: params.guard.coreConfig.nodeEnv,
-      subjectUserId: localJwt.claims.sub,
-      isAuthenticated: true,
-      entitlementScope: localJwt.claims.accountStatus,
-      actionCode: 'CANCEL_OWNED_HOLD',
-      targetRef: params.orderId,
-      decisionOutcome: 'DENIED',
-      reasonCode: mapped.error.code,
-      requestRef: cmd.holdId,
-      operationId: cmd.operationId,
-    }).catch(() => undefined);
+    await persistPreClaimDenialSafe(
+      params.pool,
+      {
+        eventId: crypto.randomUUID(),
+        serviceName: 'cinema-core',
+        environment: params.guard.coreConfig.nodeEnv,
+        subjectUserId: localJwt.claims.sub,
+        isAuthenticated: true,
+        entitlementScope: localJwt.claims.accountStatus,
+        actionCode: 'CANCEL_OWNED_HOLD',
+        targetRef: params.orderId,
+        decisionOutcome: 'DENIED',
+        reasonCode: mapped.error.code,
+        requestRef: cmd.holdId,
+        operationId: cmd.operationId,
+      },
+      params.onAuditGap
+    );
     return mapped;
   }
 
@@ -1039,13 +1322,12 @@ export async function releaseOrder(params: {
     holdId: cmd.holdId,
   });
 
-  let invalidatedShowtime = false;
-
   try {
     const res = await runBookingWriteTransaction<CoreBookingResult<ReleaseOrderResponse | OperationView>>({
       pool: params.pool,
       guard: params.guard,
       claims: localJwt.claims,
+      faultHooks: params.txFaultHooks,
       execute: async (tx) => {
         const claim = await claimOperation(tx.client, {
           subjectUserId: tx.claims.sub,
@@ -1081,8 +1363,20 @@ export async function releaseOrder(params: {
           code: Parameters<typeof buildBookingErrorResult>[0]['code'],
           message: string
         ): Promise<CoreBookingFailure> => {
-          const errRes = buildBookingErrorResult({ code, message, serverTime: tx.dbNowAfterLock });
-          await failOperationOutcome(tx.client, {
+          const errRes = buildBookingErrorResult({
+            code,
+            message,
+            operationRef: {
+              operationType: 'RELEASE_ORDER',
+              operationId: cmd.operationId,
+              href: `/api/v1/booking/operations/RELEASE_ORDER/${cmd.operationId}`,
+            },
+            serverTime: tx.dbNowAfterLock,
+          });
+          if (params.txFaultHooks?.beforeOutcomeWrite) {
+            await params.txFaultHooks.beforeOutcomeWrite(tx.client);
+          }
+          const recordedFail = await failOperationOutcome(tx.client, {
             subjectUserId: tx.claims.sub,
             operationType: 'RELEASE_ORDER',
             operationId: cmd.operationId,
@@ -1090,6 +1384,27 @@ export async function releaseOrder(params: {
             httpStatus: errRes.httpStatus,
             errorCode: errRes.error.code,
             outcomeJson: errRes.error,
+          });
+          if (!recordedFail) {
+            throw new BookingTransactionError({
+              httpStatus: 503,
+              code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
+              message: 'Operation lease or fence token expired before recording release rejection.',
+            });
+          }
+          await recordSensitiveMutationAuditTx(tx.client, {
+            eventId: crypto.randomUUID(),
+            serviceName: 'cinema-core',
+            environment: params.guard.coreConfig.nodeEnv,
+            subjectUserId: tx.claims.sub,
+            isAuthenticated: true,
+            entitlementScope: tx.claims.accountStatus,
+            actionCode: 'CANCEL_OWNED_HOLD',
+            targetRef: params.orderId,
+            decisionOutcome: 'DENIED',
+            reasonCode: code,
+            requestRef: cmd.holdId,
+            operationId: cmd.operationId,
           });
           return errRes;
         };
@@ -1114,8 +1429,10 @@ export async function releaseOrder(params: {
           return await recordReleaseFail('INVALID_INPUT', 'Mã holdId không khớp với đơn hiện tại.');
         }
 
+        await tx.client.query('SAVEPOINT release_domain_step');
+
         const isAlreadyExpired = boundary.holdStatus === 'EXPIRED' || boundary.orderStatus === 'EXPIRED';
-        let finalStatus: 'RELEASED' | 'EXPIRED' = isAlreadyExpired ? 'EXPIRED' : 'RELEASED';
+        const finalStatus: 'RELEASED' | 'EXPIRED' = isAlreadyExpired ? 'EXPIRED' : 'RELEASED';
         let releasedAt = boundary.dbNow;
 
         if (finalStatus === 'RELEASED') {
@@ -1175,7 +1492,6 @@ export async function releaseOrder(params: {
             comboMenuVersionHint: showtimeMeta.comboMenuVersion,
             reason: 'HOLD_RELEASED',
           });
-          invalidatedShowtime = true;
         }
 
         await recordSensitiveMutationAuditTx(tx.client, {
@@ -1203,7 +1519,11 @@ export async function releaseOrder(params: {
           serverTime: boundary.dbNow.toISOString(),
         });
 
-        await commitOperationOutcome(tx.client, {
+        if (params.txFaultHooks?.beforeOutcomeWrite) {
+          await params.txFaultHooks.beforeOutcomeWrite(tx.client);
+        }
+
+        const committed = await commitOperationOutcome(tx.client, {
           subjectUserId: tx.claims.sub,
           operationType: 'RELEASE_ORDER',
           operationId: cmd.operationId,
@@ -1214,22 +1534,67 @@ export async function releaseOrder(params: {
           orderRevision: boundary.currentRevision,
           outcomeJson: response,
         });
+        if (!committed) {
+          await tx.client.query('ROLLBACK TO SAVEPOINT release_domain_step');
+          await tx.client.query('RELEASE SAVEPOINT release_domain_step');
+          throw new BookingTransactionError({
+            httpStatus: 503,
+            code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
+            message: 'Lease or fence lost while committing order release; all mutations rolled back.',
+          });
+        }
 
+        await tx.client.query('RELEASE SAVEPOINT release_domain_step');
         return { ok: true, httpStatus: 200, data: response };
       },
     });
 
-    if (invalidatedShowtime && params.eventBus) {
-      await flushOutboxInvalidations(params.pool, params.eventBus).catch(() => undefined);
-    }
-
     return res;
   } catch (err) {
+    if (err instanceof BookingAuditPersistenceError) {
+      return buildBookingErrorResult({
+        code: 'AUDIT_SOURCE_UNAVAILABLE',
+        message: 'Không thể lưu kiểm toán bắt buộc cho thao tác hủy giữ chỗ; giao dịch đã được hủy an toàn.',
+        retryable: true,
+      });
+    }
     if (err instanceof BookingTransactionError) {
+      if (
+        err.code === 'INVALID_AUTH_CLAIM' ||
+        err.code === 'SESSION_REVOKED' ||
+        err.code === 'AUTH_VERIFICATION_DEGRADED'
+      ) {
+        await persistPreClaimDenialSafe(
+          params.pool,
+          {
+            eventId: crypto.randomUUID(),
+            serviceName: 'cinema-core',
+            environment: params.guard.coreConfig.nodeEnv,
+            subjectUserId: localJwt.claims.sub,
+            isAuthenticated: true,
+            entitlementScope: localJwt.claims.accountStatus,
+            actionCode: 'CANCEL_OWNED_HOLD',
+            targetRef: params.orderId,
+            decisionOutcome: 'DENIED',
+            reasonCode: err.code,
+            requestRef: cmd.holdId,
+            operationId: cmd.operationId,
+          },
+          params.onAuditGap
+        );
+      }
       return buildBookingErrorResult({
         code: err.code,
         message: err.message,
         retryable: err.httpStatus === 503,
+        nextAction: err.ambiguousCommit ? 'POLL_OPERATION' : undefined,
+        operationRef: err.ambiguousCommit
+          ? {
+              operationType: 'RELEASE_ORDER',
+              operationId: cmd.operationId,
+              href: `/api/v1/booking/operations/RELEASE_ORDER/${cmd.operationId}`,
+            }
+          : null,
       });
     }
     throw err;
@@ -1243,10 +1608,38 @@ export async function readOrder(params: {
   orderId: string;
 }): Promise<CoreBookingResult<OrderView>> {
   if (!params.assertionJwt) {
+    await persistPreClaimDenialSafe(params.pool, {
+      eventId: crypto.randomUUID(),
+      serviceName: 'cinema-core',
+      environment: params.guard.coreConfig.nodeEnv,
+      subjectUserId: null,
+      isAuthenticated: false,
+      entitlementScope: null,
+      actionCode: 'READ_OWNED_RESOURCE',
+      targetRef: params.orderId,
+      decisionOutcome: 'DENIED',
+      reasonCode: 'AUTH_REQUIRED',
+      requestRef: null,
+      operationId: null,
+    });
     return buildBookingErrorResult({ code: 'AUTH_REQUIRED', message: 'Cần đăng nhập để xem đơn đặt vé.' });
   }
   const localJwt = params.guard.verifyAssertionJwt(params.assertionJwt);
   if (!localJwt.valid) {
+    await persistPreClaimDenialSafe(params.pool, {
+      eventId: crypto.randomUUID(),
+      serviceName: 'cinema-core',
+      environment: params.guard.coreConfig.nodeEnv,
+      subjectUserId: null,
+      isAuthenticated: false,
+      entitlementScope: null,
+      actionCode: 'READ_OWNED_RESOURCE',
+      targetRef: params.orderId,
+      decisionOutcome: 'DENIED',
+      reasonCode: 'INVALID_AUTH_CLAIM',
+      requestRef: null,
+      operationId: null,
+    });
     return buildBookingErrorResult({ code: 'INVALID_AUTH_CLAIM', message: 'Assertion phiên không hợp lệ.' });
   }
   const decision = await params.guard.authorizeCoreRequest({
@@ -1255,7 +1648,22 @@ export async function readOrder(params: {
     resourceOwnerUserId: localJwt.claims.sub,
   });
   if (!decision.allowed) {
-    return mapGuardDenialToBookingError(decision.code);
+    const mapped = mapGuardDenialToBookingError(decision.code);
+    await persistPreClaimDenialSafe(params.pool, {
+      eventId: crypto.randomUUID(),
+      serviceName: 'cinema-core',
+      environment: params.guard.coreConfig.nodeEnv,
+      subjectUserId: localJwt.claims.sub,
+      isAuthenticated: true,
+      entitlementScope: localJwt.claims.accountStatus,
+      actionCode: 'READ_OWNED_RESOURCE',
+      targetRef: params.orderId,
+      decisionOutcome: 'DENIED',
+      reasonCode: mapped.error.code,
+      requestRef: null,
+      operationId: null,
+    });
+    return mapped;
   }
 
   const order = await loadOrderViewFromDb(
@@ -1275,10 +1683,38 @@ export async function lookupActiveHold(params: {
   assertionJwt: string | null | undefined;
 }): Promise<CoreBookingResult<ActiveHoldLookupResponse>> {
   if (!params.assertionJwt) {
+    await persistPreClaimDenialSafe(params.pool, {
+      eventId: crypto.randomUUID(),
+      serviceName: 'cinema-core',
+      environment: params.guard.coreConfig.nodeEnv,
+      subjectUserId: null,
+      isAuthenticated: false,
+      entitlementScope: null,
+      actionCode: 'READ_OWNED_RESOURCE',
+      targetRef: 'me:active-hold',
+      decisionOutcome: 'DENIED',
+      reasonCode: 'AUTH_REQUIRED',
+      requestRef: null,
+      operationId: null,
+    });
     return buildBookingErrorResult({ code: 'AUTH_REQUIRED', message: 'Cần đăng nhập để kiểm tra lượt giữ ghế.' });
   }
   const localJwt = params.guard.verifyAssertionJwt(params.assertionJwt);
   if (!localJwt.valid) {
+    await persistPreClaimDenialSafe(params.pool, {
+      eventId: crypto.randomUUID(),
+      serviceName: 'cinema-core',
+      environment: params.guard.coreConfig.nodeEnv,
+      subjectUserId: null,
+      isAuthenticated: false,
+      entitlementScope: null,
+      actionCode: 'READ_OWNED_RESOURCE',
+      targetRef: 'me:active-hold',
+      decisionOutcome: 'DENIED',
+      reasonCode: 'INVALID_AUTH_CLAIM',
+      requestRef: null,
+      operationId: null,
+    });
     return buildBookingErrorResult({ code: 'INVALID_AUTH_CLAIM', message: 'Assertion phiên không hợp lệ.' });
   }
   const decision = await params.guard.authorizeCoreRequest({
@@ -1287,7 +1723,22 @@ export async function lookupActiveHold(params: {
     resourceOwnerUserId: localJwt.claims.sub,
   });
   if (!decision.allowed) {
-    return mapGuardDenialToBookingError(decision.code);
+    const mapped = mapGuardDenialToBookingError(decision.code);
+    await persistPreClaimDenialSafe(params.pool, {
+      eventId: crypto.randomUUID(),
+      serviceName: 'cinema-core',
+      environment: params.guard.coreConfig.nodeEnv,
+      subjectUserId: localJwt.claims.sub,
+      isAuthenticated: true,
+      entitlementScope: localJwt.claims.accountStatus,
+      actionCode: 'READ_OWNED_RESOURCE',
+      targetRef: 'me:active-hold',
+      decisionOutcome: 'DENIED',
+      reasonCode: mapped.error.code,
+      requestRef: null,
+      operationId: null,
+    });
+    return mapped;
   }
 
   const order = await loadOrderViewFromDb(
@@ -1324,10 +1775,38 @@ export async function lookupOperationForSubject(params: {
     return buildBookingErrorResult({ code: 'INVALID_OPERATION_ID', message: 'Mã operationId không hợp lệ.' });
   }
   if (!params.assertionJwt) {
+    await persistPreClaimDenialSafe(params.pool, {
+      eventId: crypto.randomUUID(),
+      serviceName: 'cinema-core',
+      environment: params.guard.coreConfig.nodeEnv,
+      subjectUserId: null,
+      isAuthenticated: false,
+      entitlementScope: null,
+      actionCode: 'READ_OWNED_RESOURCE',
+      targetRef: `operation:${parsedType.data}`,
+      decisionOutcome: 'DENIED',
+      reasonCode: 'AUTH_REQUIRED',
+      requestRef: null,
+      operationId: params.operationId,
+    });
     return buildBookingErrorResult({ code: 'AUTH_REQUIRED', message: 'Cần đăng nhập để tra cứu thao tác.' });
   }
   const localJwt = params.guard.verifyAssertionJwt(params.assertionJwt);
   if (!localJwt.valid) {
+    await persistPreClaimDenialSafe(params.pool, {
+      eventId: crypto.randomUUID(),
+      serviceName: 'cinema-core',
+      environment: params.guard.coreConfig.nodeEnv,
+      subjectUserId: null,
+      isAuthenticated: false,
+      entitlementScope: null,
+      actionCode: 'READ_OWNED_RESOURCE',
+      targetRef: `operation:${parsedType.data}`,
+      decisionOutcome: 'DENIED',
+      reasonCode: 'INVALID_AUTH_CLAIM',
+      requestRef: null,
+      operationId: params.operationId,
+    });
     return buildBookingErrorResult({ code: 'INVALID_AUTH_CLAIM', message: 'Assertion phiên không hợp lệ.' });
   }
   const decision = await params.guard.authorizeCoreRequest({
@@ -1336,7 +1815,22 @@ export async function lookupOperationForSubject(params: {
     resourceOwnerUserId: localJwt.claims.sub,
   });
   if (!decision.allowed) {
-    return mapGuardDenialToBookingError(decision.code);
+    const mapped = mapGuardDenialToBookingError(decision.code);
+    await persistPreClaimDenialSafe(params.pool, {
+      eventId: crypto.randomUUID(),
+      serviceName: 'cinema-core',
+      environment: params.guard.coreConfig.nodeEnv,
+      subjectUserId: localJwt.claims.sub,
+      isAuthenticated: true,
+      entitlementScope: localJwt.claims.accountStatus,
+      actionCode: 'READ_OWNED_RESOURCE',
+      targetRef: `operation:${parsedType.data}`,
+      decisionOutcome: 'DENIED',
+      reasonCode: mapped.error.code,
+      requestRef: null,
+      operationId: params.operationId,
+    });
+    return mapped;
   }
 
   const op = await lookupOperation(params.pool, {

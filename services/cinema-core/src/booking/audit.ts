@@ -37,6 +37,8 @@ export const DIAGNOSTICS_RETENTION_DAYS = 7 as const;
 const FORBIDDEN_TOKEN_PATTERNS = [
   /bearer\s+[a-z0-9._-]+/gi,
   /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g,
+  /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
+  /\b(?:voucher(?:_?code)?|password|secret|token|jwt|assertion|cookie|authorization)\s*[=:]\s*\S+/gi,
 ];
 
 function sanitizeSafeRef(raw: string | null): string | null {
@@ -46,6 +48,99 @@ function sanitizeSafeRef(raw: string | null): string | null {
     value = value.replace(pat, '[REDACTED]');
   }
   return value;
+}
+
+export interface AuditGapSignal {
+  signalId: string;
+  occurredAt: string;
+  serviceName: string;
+  environment: string;
+  actionCode: string;
+  decisionOutcome: 'ALLOWED' | 'DENIED' | 'FAILED';
+  reasonCode: string;
+  targetRef: string | null;
+  operationId: string | null;
+  errorCode: 'AUDIT_SOURCE_UNAVAILABLE';
+}
+
+export type AuditGapSignalListener = (signal: AuditGapSignal) => void;
+
+const gapSignalListeners = new Set<AuditGapSignalListener>();
+const recentGapSignals: AuditGapSignal[] = [];
+
+export function registerAuditGapSignalListener(listener: AuditGapSignalListener): () => void {
+  gapSignalListeners.add(listener);
+  return () => {
+    gapSignalListeners.delete(listener);
+  };
+}
+
+export function getRecentAuditGapSignals(): ReadonlyArray<AuditGapSignal> {
+  return [...recentGapSignals];
+}
+
+export function clearAuditGapSignalsForTest(): void {
+  recentGapSignals.length = 0;
+}
+
+export class BookingAuditPersistenceError extends Error {
+  readonly code = 'AUDIT_SOURCE_UNAVAILABLE' as const;
+  readonly httpStatus = 503 as const;
+
+  constructor(message = 'Audit storage unavailable; failing closed.') {
+    super(message);
+    this.name = 'BookingAuditPersistenceError';
+  }
+}
+
+function buildFilteredGapSignal(input: AuditWriteInput): AuditGapSignal {
+  const safe = validateSafeAuditInput(input);
+  return {
+    signalId: crypto.randomUUID(),
+    occurredAt: new Date().toISOString(),
+    serviceName: safe.serviceName,
+    environment: safe.environment,
+    actionCode: safe.actionCode,
+    decisionOutcome: safe.decisionOutcome,
+    reasonCode: safe.reasonCode,
+    targetRef: safe.targetRef,
+    operationId: safe.operationId,
+    errorCode: 'AUDIT_SOURCE_UNAVAILABLE',
+  };
+}
+
+export function emitAuditGapSignal(
+  input: AuditWriteInput,
+  extraSink?: AuditGapSignalListener
+): AuditGapSignal {
+  const signal = buildFilteredGapSignal(input);
+  recentGapSignals.push(signal);
+  if (recentGapSignals.length > 200) {
+    recentGapSignals.shift();
+  }
+
+  for (const listener of gapSignalListeners) {
+    try {
+      listener(signal);
+    } catch {
+      // Do not allow an individual telemetry sink failure to crash caller error path
+    }
+  }
+  if (extraSink) {
+    try {
+      extraSink(signal);
+    } catch {
+      // Isolate custom sink errors
+    }
+  }
+
+  console.warn(
+    JSON.stringify({
+      event: 'BOOKING_AUDIT_GAP_SIGNAL',
+      signal,
+    })
+  );
+  return signal;
 }
 
 function validateSafeAuditInput(input: AuditWriteInput): AuditWriteInput {
@@ -106,25 +201,28 @@ async function insertAuditRow(
 /**
  * Records a pre-claim guard denial inside an independent short transaction so
  * 0 business/idempotency mutations remain while NFR-SEC-02 audit stays durable.
- * If audit storage fails, returns `{ persisted: false, gapSignalEmitted: true }` so
- * callers still preserve the exact guard error precedence.
+ * If audit storage fails, emits a real filtered gap signal via operational sinks
+ * (`emitAuditGapSignal`) and returns `{ persisted: false, gapSignalEmitted: true, gapSignal }`
+ * so callers can surface audit degradation while preserving auth error precedence.
  */
 export async function recordPreClaimDenialAudit(
   pool: pg.Pool,
-  input: AuditWriteInput
-): Promise<{ persisted: boolean; gapSignalEmitted: boolean }> {
+  input: AuditWriteInput,
+  options?: { onGapSignal?: AuditGapSignalListener }
+): Promise<{ persisted: boolean; gapSignalEmitted: boolean; gapSignal: AuditGapSignal | null }> {
   let client: pg.PoolClient | undefined;
   try {
     client = await pool.connect();
     await client.query('BEGIN');
     await insertAuditRow(client, input);
     await client.query('COMMIT');
-    return { persisted: true, gapSignalEmitted: false };
+    return { persisted: true, gapSignalEmitted: false, gapSignal: null };
   } catch {
     if (client) {
       await client.query('ROLLBACK').catch(() => undefined);
     }
-    return { persisted: false, gapSignalEmitted: true };
+    const signal = emitAuditGapSignal(input, options?.onGapSignal);
+    return { persisted: false, gapSignalEmitted: true, gapSignal: signal };
   } finally {
     client?.release();
   }
@@ -132,12 +230,18 @@ export async function recordPreClaimDenialAudit(
 
 /**
  * Records mandatory durable audit inside a sensitive business write transaction (fail-closed AC-25).
+ * Throws BookingAuditPersistenceError (and emits filtered gap signal) if source write fails.
  */
 export async function recordSensitiveMutationAuditTx(
   tx: pg.PoolClient,
   input: AuditWriteInput
 ): Promise<void> {
-  await insertAuditRow(tx, input);
+  try {
+    await insertAuditRow(tx, input);
+  } catch {
+    emitAuditGapSignal(input);
+    throw new BookingAuditPersistenceError();
+  }
 }
 
 interface PendingAuditRow {
@@ -293,6 +397,20 @@ export async function readAuditEvents(
     return { httpStatus: 200, events: rowsRes.rows };
   } catch {
     await client.query('ROLLBACK').catch(() => undefined);
+    emitAuditGapSignal({
+      eventId: crypto.randomUUID(),
+      serviceName: 'cinema-core',
+      environment: 'core-audit-access',
+      subjectUserId: caller.actorId,
+      isAuthenticated: true,
+      entitlementScope: caller.role,
+      actionCode: 'AUDIT_READ',
+      targetRef: 'store:booking_audit_events',
+      decisionOutcome: 'FAILED',
+      reasonCode: 'AUDIT_SOURCE_UNAVAILABLE',
+      requestRef: null,
+      operationId: null,
+    });
     return { httpStatus: 503, events: [] };
   } finally {
     client.release();
@@ -343,6 +461,20 @@ export async function exportAuditEvents(
     return { httpStatus: 200, events: rowsRes.rows, exportAuditEventId };
   } catch {
     await client.query('ROLLBACK').catch(() => undefined);
+    emitAuditGapSignal({
+      eventId: exportAuditEventId,
+      serviceName: 'cinema-core',
+      environment: 'core-audit-export',
+      subjectUserId: caller.actorId,
+      isAuthenticated: true,
+      entitlementScope: caller.role,
+      actionCode: 'AUDIT_EXPORT',
+      targetRef: 'store:booking_audit_events',
+      decisionOutcome: 'FAILED',
+      reasonCode: 'AUDIT_SOURCE_UNAVAILABLE',
+      requestRef: null,
+      operationId: null,
+    });
     return { httpStatus: 503, events: [] };
   } finally {
     client.release();

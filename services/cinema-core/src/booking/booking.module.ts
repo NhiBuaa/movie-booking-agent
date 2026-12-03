@@ -17,7 +17,11 @@ import {
   BookingController,
   type BookingRuntimeDeps,
 } from './booking.controller.ts';
-import { BookingSeatEventBus } from './seat-events.ts';
+import {
+  BookingKafkaOutboxBridge,
+  BookingOutboxPollingRelay,
+  BookingSeatEventBus,
+} from './seat-events.ts';
 
 @Module({})
 export class BookingModule {
@@ -42,6 +46,8 @@ export interface StartCinemaCoreHttpRuntimeOptions {
   guard: SessionFreshnessGuard;
   syncWorker?: RevocationSyncWorker;
   consumer?: IdentityRevocationConsumer;
+  outboxRelayMode?: 'DEBEZIUM_KAFKA' | 'ISOLATED_POLLING_RELAY';
+  outboxPollIntervalMs?: number;
   bindHost?: string;
   port?: number;
   https?: { key: string; cert: string };
@@ -52,12 +58,16 @@ export interface StartedCinemaCoreHttpRuntime {
   config: CinemaCoreConfig;
   pool: pg.Pool;
   eventBus: BookingSeatEventBus;
+  kafkaBridge: BookingKafkaOutboxBridge;
+  pollingRelay: BookingOutboxPollingRelay | null;
+  outboxRelayMode: 'DEBEZIUM_KAFKA' | 'ISOLATED_POLLING_RELAY';
   close(): Promise<void>;
 }
 
 /**
  * Starts the NestJS + Fastify Cinema Core HTTP runtime (ADR-0036).
- * Fails closed in NODE_ENV=production unless public booking and ADR-0008 JWKS are enabled.
+ * Fails closed in NODE_ENV=production unless public booking and ADR-0008 JWKS are enabled,
+ * and blocks isolated polling outbox relay in production (ADR-0029 mandates Debezium/Kafka bridge).
  */
 export async function startCinemaCoreHttpRuntime(
   options: StartCinemaCoreHttpRuntimeOptions
@@ -72,7 +82,27 @@ export async function startCinemaCoreHttpRuntime(
     );
   }
 
+  const outboxRelayMode =
+    options.outboxRelayMode ??
+    (options.config.nodeEnv === 'test' ? 'ISOLATED_POLLING_RELAY' : options.config.bookingOutboxRelayMode);
+
+  if (options.config.nodeEnv === 'production' && outboxRelayMode === 'ISOLATED_POLLING_RELAY') {
+    throw new Error(
+      'CLOSED_BY_ADR_0029_GATE: Isolated polling outbox relay cannot run in production; wire Debezium/Kafka + BookingKafkaOutboxBridge instead.'
+    );
+  }
+
   const eventBus = new BookingSeatEventBus(options.redis);
+  const kafkaBridge = new BookingKafkaOutboxBridge(eventBus);
+  const pollingRelay =
+    outboxRelayMode === 'ISOLATED_POLLING_RELAY'
+      ? new BookingOutboxPollingRelay({
+          pool: options.pool,
+          bus: eventBus,
+          pollIntervalMs: options.outboxPollIntervalMs ?? (options.config.nodeEnv === 'test' ? 40 : options.config.bookingOutboxPollIntervalMs),
+        })
+      : null;
+
   const app = await NestFactory.create<NestFastifyApplication>(
     BookingModule.register({
       config: options.config,
@@ -88,6 +118,7 @@ export async function startCinemaCoreHttpRuntime(
   const host = options.bindHost ?? options.config.coreBookingHttpHost;
   const port = options.port ?? options.config.coreBookingHttpPort;
   await app.listen(port, host);
+  pollingRelay?.start();
 
   const addr = app.getHttpServer().address() as AddressInfo | null;
   const boundPort = addr?.port ?? port;
@@ -99,7 +130,11 @@ export async function startCinemaCoreHttpRuntime(
     config: options.config,
     pool: options.pool,
     eventBus,
+    kafkaBridge,
+    pollingRelay,
+    outboxRelayMode,
     async close() {
+      await pollingRelay?.stop();
       await app.close();
     },
   };

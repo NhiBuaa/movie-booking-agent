@@ -13,15 +13,18 @@ export type BookingTxRejectionCode =
   | 'INVALID_AUTH_CLAIM'
   | 'SESSION_REVOKED'
   | 'AUTH_VERIFICATION_DEGRADED'
-  | 'BOOKING_TEMPORARILY_UNAVAILABLE';
+  | 'BOOKING_TEMPORARILY_UNAVAILABLE'
+  | 'SHOWTIME_NOT_BOOKABLE'
+  | 'QUOTE_EXPIRED'
+  | 'HOLD_EXPIRED';
 
 export class BookingTransactionError extends Error {
-  readonly httpStatus: 401 | 503;
+  readonly httpStatus: 401 | 409 | 503;
   readonly code: BookingTxRejectionCode;
   readonly ambiguousCommit: boolean;
 
   constructor(options: {
-    httpStatus: 401 | 503;
+    httpStatus: 401 | 409 | 503;
     code: BookingTxRejectionCode;
     message: string;
     ambiguousCommit?: boolean;
@@ -42,39 +45,150 @@ export interface BookingWriteTxBudgetOptions {
   idleInTxTimeoutMs?: number;
 }
 
+export interface BookingWriteTxFaultHooks {
+  /** Test hook invoked right after domain execute(), before post-lock freshness & tail gates. */
+  afterExecuteBeforeVerify?: (ctx: BookingWriteTxContext) => Promise<void>;
+  /** Override COMMIT execution in fault-injection tests. */
+  commitOverride?: (client: pg.PoolClient) => Promise<unknown>;
+  /** Override ROLLBACK execution in fault-injection tests. */
+  rollbackOverride?: (client: pg.PoolClient) => Promise<unknown>;
+}
+
 export interface BookingWriteTxContext {
   client: pg.PoolClient;
   claims: InternalCoreSessionAssertionClaims;
   dbNowAfterLock: Date;
   remainingWriteBudgetMs: () => number;
+  remainingTotalBudgetMs: () => number;
   applyStatementTimeout: (overrides?: { lockMs?: number; stmtMs?: number }) => Promise<number>;
 }
 
 /**
- * Computes remaining write-phase milliseconds reserving tail budget for COMMIT/ROLLBACK.
+ * Computes remaining write-phase milliseconds reserving tail budget for COMMIT/ROLLBACK/cancellation.
  */
 export function computeRemainingWriteBudgetMs(
   startedPerfMs: number,
   options: Required<BookingWriteTxBudgetOptions>,
   nowPerfMs: number = performance.now()
 ): number {
-  const writeDeadlinePerfMs = startedPerfMs + Math.max(20, options.totalBudgetMs - options.commitTailReserveMs);
+  const writeDeadlinePerfMs = startedPerfMs + Math.max(1, options.totalBudgetMs - options.commitTailReserveMs);
   return Math.floor(writeDeadlinePerfMs - nowPerfMs);
+}
+
+function isControlOrSavepointSql(sql: string): boolean {
+  const trimmed = sql.trimStart().toUpperCase();
+  return (
+    trimmed.startsWith('ROLLBACK') ||
+    trimmed.startsWith('RELEASE') ||
+    trimmed.startsWith('SET LOCAL') ||
+    trimmed.startsWith('COMMIT') ||
+    trimmed.startsWith('BEGIN')
+  );
+}
+
+function normalizeQuerySqlText(queryTextOrConfig: unknown): string {
+  if (typeof queryTextOrConfig === 'string') return queryTextOrConfig;
+  if (queryTextOrConfig && typeof queryTextOrConfig === 'object' && 'text' in queryTextOrConfig) {
+    return String((queryTextOrConfig as { text?: unknown }).text ?? '');
+  }
+  return '';
+}
+
+async function runWithHardDeadline<R>(
+  promise: Promise<R>,
+  deadlineMs: number,
+  onTimeoutMessage: string,
+  options?: { ambiguousCommit?: boolean }
+): Promise<R> {
+  // Attach secondary catch so a query rejecting AFTER timeout does not emit UnhandledRejection
+  promise.catch(() => undefined);
+  const boundedMs = Math.max(1, Math.floor(deadlineMs));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new BookingTransactionError({
+              httpStatus: 503,
+              code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
+              message: onTimeoutMessage,
+              ambiguousCommit: options?.ambiguousCommit,
+            })
+          );
+        }, boundedMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function assertAssertionAndFreshnessInTx(params: {
+  client: pg.PoolClient;
+  guard: SessionFreshnessGuard;
+  claims: InternalCoreSessionAssertionClaims;
+}): Promise<Date> {
+  if (typeof params.guard.assertFreshSessionAndReadClockInLockedTx === 'function') {
+    const state = await params.guard.assertFreshSessionAndReadClockInLockedTx(
+      params.client,
+      params.claims
+    );
+    if (!state.ok) {
+      throw new BookingTransactionError({
+        httpStatus: state.httpStatus,
+        code: state.code,
+        message:
+          state.code === 'INVALID_AUTH_CLAIM'
+            ? 'Session assertion expired prior to transaction commit.'
+            : `Core session freshness check rejected write: ${state.code}`,
+      });
+    }
+    return state.dbNow;
+  }
+
+  const clockRes = await params.client.query<{ db_now: Date; db_epoch_sec: string }>(
+    `SELECT clock_timestamp() AS db_now, EXTRACT(EPOCH FROM clock_timestamp())::double precision::text AS db_epoch_sec`
+  );
+  const dbNow = clockRes.rows[0]!.db_now;
+  const dbEpochSec = Number(clockRes.rows[0]!.db_epoch_sec);
+  if (dbEpochSec >= params.claims.exp) {
+    throw new BookingTransactionError({
+      httpStatus: 401,
+      code: 'INVALID_AUTH_CLAIM',
+      message: 'Session assertion expired prior to transaction commit.',
+    });
+  }
+
+  const freshness = await params.guard.assertFreshSessionInCoreWriteTx(params.client, params.claims);
+  if (!freshness.ok) {
+    throw new BookingTransactionError({
+      httpStatus: freshness.httpStatus,
+      code: freshness.code,
+      message: `Core session freshness check rejected write: ${freshness.code}`,
+    });
+  }
+  return dbNow;
 }
 
 /**
  * Executes a Read Committed Cinema Core write transaction obeying D04 lock ordering and timing bounds:
+ * - Total budget 500ms reserving >= 100ms tail for COMMIT/ROLLBACK/cancellation
  * - Acquires A-05 per-subject advisory lock (`acquireUserRevocationAdvisoryLock`) first
- * - Bounds `lock_timeout` <= 100ms, `statement_timeout` <= 250ms scaled to remaining budget,
- *   and `idle_in_transaction_session_timeout` <= 100ms
+ * - Dynamically clamps `lock_timeout` <= 100ms and `statement_timeout` <= 250ms to remaining write budget before every query
+ * - Bounds `idle_in_transaction_session_timeout` <= 100ms
  * - Re-verifies session freshness, epoch, SID, HEALTHY projection, and assertion `exp` against DB clock
- * - Destroys dirty connection socket on ambiguous COMMIT error so caller can reconcile via operation lookup.
+ *   both after initial lock acquisition and again after domain writes immediately before COMMIT
+ * - Destroys dirty connection socket on ambiguous COMMIT or stalled ROLLBACK/socket timeout.
  */
 export async function runBookingWriteTransaction<T>(params: {
   pool: pg.Pool;
   guard: SessionFreshnessGuard;
   claims: InternalCoreSessionAssertionClaims;
   budget?: BookingWriteTxBudgetOptions;
+  faultHooks?: BookingWriteTxFaultHooks;
+  verifyBeforeCommit?: (ctx: BookingWriteTxContext) => Promise<void>;
   execute: (ctx: BookingWriteTxContext) => Promise<T>;
 }): Promise<T> {
   const budgetCfg: Required<BookingWriteTxBudgetOptions> = {
@@ -86,12 +200,50 @@ export async function runBookingWriteTransaction<T>(params: {
   };
 
   const startedPerfMs = performance.now();
-  const client = await params.pool.connect();
+  const remainingWriteBudgetMs = () => computeRemainingWriteBudgetMs(startedPerfMs, budgetCfg);
+  const remainingTotalBudgetMs = () =>
+    Math.floor(startedPerfMs + budgetCfg.totalBudgetMs - performance.now());
+
+  const connectBudget = remainingWriteBudgetMs();
+  if (connectBudget <= 0) {
+    throw new BookingTransactionError({
+      httpStatus: 503,
+      code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
+      message: 'Transaction budget exhausted before acquiring database connection.',
+    });
+  }
+
+  const client = await runWithHardDeadline(
+    params.pool.connect(),
+    connectBudget,
+    'Timed out acquiring database connection within transaction budget.'
+  );
   let inTransaction = false;
   let commitDispatched = false;
   let destroyConnection = false;
+  let savepointDepth = 0;
+  let inAbortedSubtx = false;
+  let lastAppliedLockMs: number | null = null;
+  let lastAppliedStmtMs: number | null = null;
 
-  const remainingWriteBudgetMs = () => computeRemainingWriteBudgetMs(startedPerfMs, budgetCfg);
+  const onClientError = () => {
+    destroyConnection = true;
+  };
+  client.on('error', onClientError);
+
+  const setLocalTimeoutsRaw = async (lockMs: number, stmtMs: number): Promise<void> => {
+    const deadlineMs = Math.max(5, Math.min(remainingTotalBudgetMs(), Math.max(lockMs, stmtMs) + 25));
+    await runWithHardDeadline(
+      client.query(
+        `SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)`,
+        [`${lockMs}ms`, `${stmtMs}ms`]
+      ),
+      deadlineMs,
+      'Timed out applying transaction statement/lock timeout.'
+    );
+    lastAppliedLockMs = lockMs;
+    lastAppliedStmtMs = stmtMs;
+  };
 
   const applyStatementTimeout = async (overrides?: {
     lockMs?: number;
@@ -102,7 +254,7 @@ export async function runBookingWriteTransaction<T>(params: {
       throw new BookingTransactionError({
         httpStatus: 503,
         code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
-        message: 'Transaction budget exhausted before executing statement.',
+        message: 'Transaction budget exhausted reserving COMMIT tail.',
       });
     }
     const lockMs = Math.max(
@@ -117,75 +269,211 @@ export async function runBookingWriteTransaction<T>(params: {
         remaining
       )
     );
-    // Use PostgreSQL integer literal values bounded safely within [1, 250] ms
-    await client.query(`SET LOCAL lock_timeout = '${lockMs}ms'`);
-    await client.query(`SET LOCAL statement_timeout = '${stmtMs}ms'`);
+    if (overrides || lockMs !== lastAppliedLockMs || stmtMs !== lastAppliedStmtMs) {
+      await setLocalTimeoutsRaw(lockMs, stmtMs);
+    }
     return remaining;
   };
 
+  // Transparent query proxy ensuring cumulative SQL latency cannot overrun remaining write budget
+  const budgetedClient = new Proxy(client, {
+    get(target, prop, receiver) {
+      if (prop !== 'query') {
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      }
+      return async (...args: unknown[]) => {
+        const sqlText = normalizeQuerySqlText(args[0]);
+        const isSavepointCmd = /^\s*SAVEPOINT\b/i.test(sqlText);
+        const isRollbackToSavepoint = /^\s*ROLLBACK\s+TO\s+SAVEPOINT\b/i.test(sqlText);
+        const isReleaseSavepoint = /^\s*RELEASE\s+SAVEPOINT\b/i.test(sqlText);
+        const isControl = isControlOrSavepointSql(sqlText);
+
+        if (isSavepointCmd) savepointDepth += 1;
+
+        let remWrite = remainingWriteBudgetMs();
+        if (!isControl && !inAbortedSubtx) {
+          if (remWrite <= 0) {
+            throw new BookingTransactionError({
+              httpStatus: 503,
+              code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
+              message: 'Transaction budget exhausted reserving COMMIT tail.',
+            });
+          }
+          const desiredLockMs = Math.max(1, Math.min(budgetCfg.maxLockTimeoutMs, remWrite));
+          const desiredStmtMs = Math.max(1, Math.min(budgetCfg.maxStatementTimeoutMs, remWrite));
+          if (desiredLockMs !== lastAppliedLockMs || desiredStmtMs !== lastAppliedStmtMs) {
+            await setLocalTimeoutsRaw(desiredLockMs, desiredStmtMs);
+            remWrite = remainingWriteBudgetMs();
+          }
+        }
+        if (!isRollbackToSavepoint && !isReleaseSavepoint && remWrite <= 0) {
+          throw new BookingTransactionError({
+            httpStatus: 503,
+            code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
+            message: 'Transaction write budget exhausted before executing domain SQL.',
+          });
+        }
+
+        const hardQueryDeadlineMs = isControl
+          ? Math.max(10, Math.min(budgetCfg.commitTailReserveMs, Math.max(10, remainingTotalBudgetMs())))
+          : Math.max(10, Math.min(budgetCfg.maxStatementTimeoutMs, remWrite) + 25);
+
+        try {
+          const res = await runWithHardDeadline(
+            Reflect.apply(target.query as (...qArgs: unknown[]) => Promise<unknown>, target, args),
+            hardQueryDeadlineMs,
+            'Database query exceeded remaining D04 transaction budget.'
+          );
+          if (isRollbackToSavepoint) {
+            inAbortedSubtx = false;
+          }
+          if (isReleaseSavepoint && savepointDepth > 0) {
+            savepointDepth -= 1;
+          }
+          return res;
+        } catch (qErr) {
+          if (savepointDepth > 0 && !isRollbackToSavepoint) {
+            inAbortedSubtx = true;
+          }
+          if (qErr instanceof BookingTransactionError && qErr.code === 'BOOKING_TEMPORARILY_UNAVAILABLE') {
+            destroyConnection = true;
+          }
+          throw qErr;
+        }
+      };
+    },
+  }) as pg.PoolClient;
+
   try {
-    await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+    const beginBudget = Math.max(10, Math.min(budgetCfg.maxStatementTimeoutMs, remainingWriteBudgetMs()));
+    await runWithHardDeadline(
+      client.query('BEGIN ISOLATION LEVEL READ COMMITTED'),
+      beginBudget,
+      'Timed out starting READ COMMITTED booking transaction.'
+    );
     inTransaction = true;
 
-    const idleMs = Math.max(10, Math.min(budgetCfg.idleInTxTimeoutMs, BOOKING_IDLE_IN_TX_TIMEOUT_MS));
-    await client.query(`SET LOCAL idle_in_transaction_session_timeout = '${idleMs}ms'`);
-
-    // 1. Canonical lock order step 1: A-05 user revocation advisory lock under bounded timeouts
-    await applyStatementTimeout();
-    await acquireUserRevocationAdvisoryLock(client, params.claims.sub);
-
-    // 2. Re-check DB clock + assertion expiry + A-05 session freshness AFTER acquiring subject lock
-    await applyStatementTimeout();
-    const clockRes = await client.query<{ db_now: Date; db_epoch_sec: string }>(
-      `SELECT clock_timestamp() AS db_now, EXTRACT(EPOCH FROM clock_timestamp())::double precision::text AS db_epoch_sec`
-    );
-    const dbNowAfterLock = clockRes.rows[0]!.db_now;
-    const dbEpochSec = Number(clockRes.rows[0]!.db_epoch_sec);
-    if (dbEpochSec >= params.claims.exp) {
-      throw new BookingTransactionError({
-        httpStatus: 401,
-        code: 'INVALID_AUTH_CLAIM',
-        message: 'Session assertion expired prior to transaction commit.',
-      });
-    }
-
-    const freshness = await params.guard.assertFreshSessionInCoreWriteTx(client, params.claims);
-    if (!freshness.ok) {
-      throw new BookingTransactionError({
-        httpStatus: freshness.httpStatus,
-        code: freshness.code,
-        message: `Core session freshness check rejected write: ${freshness.code}`,
-      });
-    }
-
-    // 3. Execute caller's locked domain writes
-    const result = await params.execute({
-      client,
-      claims: params.claims,
-      dbNowAfterLock,
-      remainingWriteBudgetMs,
-      applyStatementTimeout,
-    });
-
-    // 4. Verify total transaction budget before COMMIT
-    const totalElapsedMs = performance.now() - startedPerfMs;
-    if (totalElapsedMs >= budgetCfg.totalBudgetMs - 10) {
+    const initRemWrite = remainingWriteBudgetMs();
+    if (initRemWrite <= 0) {
       throw new BookingTransactionError({
         httpStatus: 503,
         code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
-        message: 'Transaction budget exceeded prior to COMMIT.',
+        message: 'Transaction budget exhausted after starting READ COMMITTED transaction.',
+      });
+    }
+    const idleMs = Math.max(10, Math.min(budgetCfg.idleInTxTimeoutMs, BOOKING_IDLE_IN_TX_TIMEOUT_MS));
+    const initLockMs = Math.max(1, Math.min(budgetCfg.maxLockTimeoutMs, initRemWrite));
+    const initStmtMs = Math.max(1, Math.min(budgetCfg.maxStatementTimeoutMs, initRemWrite));
+    await runWithHardDeadline(
+      client.query(
+        `SELECT set_config('idle_in_transaction_session_timeout', $1, true), set_config('lock_timeout', $2, true), set_config('statement_timeout', $3, true)`,
+        [`${idleMs}ms`, `${initLockMs}ms`, `${initStmtMs}ms`]
+      ),
+      Math.max(5, Math.min(remainingTotalBudgetMs(), Math.max(initLockMs, initStmtMs) + 25)),
+      'Timed out configuring D04 transaction session timeouts.'
+    );
+    lastAppliedLockMs = initLockMs;
+    lastAppliedStmtMs = initStmtMs;
+
+    // 1. Canonical lock order step 1: A-05 user revocation advisory lock under bounded timeouts
+    await runWithHardDeadline(
+      acquireUserRevocationAdvisoryLock(budgetedClient, params.claims.sub),
+      Math.max(10, Math.min(budgetCfg.maxLockTimeoutMs, remainingWriteBudgetMs()) + 25),
+      'Timed out acquiring A-05 user revocation advisory lock.'
+    );
+
+    // 2. Re-check DB clock + assertion expiry + A-05 session freshness AFTER acquiring subject lock
+    const dbNowAfterLock = await assertAssertionAndFreshnessInTx({
+      client: budgetedClient,
+      guard: params.guard,
+      claims: params.claims,
+    });
+
+    const ctx: BookingWriteTxContext = {
+      client: budgetedClient,
+      claims: params.claims,
+      dbNowAfterLock,
+      remainingWriteBudgetMs,
+      remainingTotalBudgetMs,
+      applyStatementTimeout,
+    };
+
+    // 3. Execute caller's locked domain writes
+    const result = await params.execute(ctx);
+
+    if (params.faultHooks?.afterExecuteBeforeVerify) {
+      await params.faultHooks.afterExecuteBeforeVerify(ctx);
+    }
+
+    // 4. Post-domain-write verification BEFORE committing:
+    // re-check write budget (100ms tail reserve), assertion expiry, local freshness, and caller decision invariants.
+    if (remainingWriteBudgetMs() <= 0) {
+      throw new BookingTransactionError({
+        httpStatus: 503,
+        code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
+        message: 'Transaction budget exceeded prior to COMMIT tail reserve.',
       });
     }
 
+    if (params.verifyBeforeCommit) {
+      await params.verifyBeforeCommit(ctx);
+    }
+
+    await assertAssertionAndFreshnessInTx({
+      client: budgetedClient,
+      guard: params.guard,
+      claims: params.claims,
+    });
+
+    const remainingBeforeCommitMs = remainingTotalBudgetMs();
+    if (
+      remainingWriteBudgetMs() <= 0 ||
+      remainingBeforeCommitMs < budgetCfg.commitTailReserveMs
+    ) {
+      throw new BookingTransactionError({
+        httpStatus: 503,
+        code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
+        message: 'Insufficient remaining transaction budget to preserve COMMIT tail reserve.',
+      });
+    }
+
+    const commitTimeoutMs = Math.max(
+      1,
+      Math.min(budgetCfg.commitTailReserveMs, remainingBeforeCommitMs)
+    );
+    await runWithHardDeadline(
+      client.query(
+        `SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)`,
+        [`${commitTimeoutMs}ms`, `${commitTimeoutMs}ms`]
+      ),
+      commitTimeoutMs,
+      'Timed out configuring COMMIT tail deadline.'
+    );
+
     commitDispatched = true;
-    await client.query('COMMIT');
+    const commitExec = params.faultHooks?.commitOverride
+      ? params.faultHooks.commitOverride(client)
+      : client.query('COMMIT');
+    await runWithHardDeadline(
+      commitExec,
+      commitTimeoutMs + 15,
+      'COMMIT outcome unknown after tail deadline elapsed; inspect operation lookup.',
+      { ambiguousCommit: true }
+    );
     inTransaction = false;
     return result;
   } catch (err) {
     if (commitDispatched) {
       destroyConnection = true;
       if (err instanceof BookingTransactionError) {
-        throw err;
+        if (err.ambiguousCommit) throw err;
+        throw new BookingTransactionError({
+          httpStatus: err.httpStatus,
+          code: err.code,
+          message: err.message,
+          ambiguousCommit: true,
+        });
       }
       throw new BookingTransactionError({
         httpStatus: 503,
@@ -196,8 +484,19 @@ export async function runBookingWriteTransaction<T>(params: {
     }
 
     if (inTransaction) {
+      const rollbackBudgetMs = Math.max(
+        15,
+        Math.min(budgetCfg.commitTailReserveMs, Math.max(15, remainingTotalBudgetMs()))
+      );
       try {
-        await client.query('ROLLBACK');
+        const rollbackExec = params.faultHooks?.rollbackOverride
+          ? params.faultHooks.rollbackOverride(client)
+          : client.query('ROLLBACK');
+        await runWithHardDeadline(
+          rollbackExec,
+          rollbackBudgetMs,
+          'ROLLBACK exceeded tail budget; destroying dirty DB socket.'
+        );
       } catch {
         destroyConnection = true;
       }
@@ -208,15 +507,28 @@ export async function runBookingWriteTransaction<T>(params: {
       throw err;
     }
     const pgCode = (err as { code?: string })?.code;
-    if (pgCode === '55P03' || pgCode === '57014' || pgCode === '25P03') {
+    const errMsg = err instanceof Error ? err.message : '';
+    const isConnectionOrTimeout =
+      pgCode === '55P03' ||
+      pgCode === '57014' ||
+      pgCode === '25P03' ||
+      pgCode === '57P01' ||
+      pgCode === '08006' ||
+      pgCode === '08003' ||
+      /connection error|connection terminated|not queryable/i.test(errMsg);
+    if (isConnectionOrTimeout) {
+      destroyConnection = true;
       throw new BookingTransactionError({
         httpStatus: 503,
         code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
-        message: `Database lock/statement/idle timeout (${pgCode}) aborted booking transaction.`,
+        message: `Database connection/timeout (${pgCode ?? 'SOCKET_ERR'}) aborted booking transaction.`,
       });
     }
     throw err;
   } finally {
+    if (!destroyConnection) {
+      client.off('error', onClientError);
+    }
     client.release(destroyConnection);
   }
 }

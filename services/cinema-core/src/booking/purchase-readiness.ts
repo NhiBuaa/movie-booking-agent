@@ -4,12 +4,16 @@ import {
   PurchaseReadinessResponseSchema,
   type BookingErrorCode,
   type BookingPurchaseBranch,
+  type CoreAccountStatusClaimSchema,
   type OrderView,
   type PurchaseHandoffRef,
   type PurchaseReadinessResponse,
   type ReleaseOrderResponse,
 } from '@platform/contracts';
+import type { z } from 'zod';
 import type { DbReader } from './source-repository.ts';
+
+export type CoreAccountStatus = z.infer<typeof CoreAccountStatusClaimSchema>;
 
 export interface BookingPurchaseHandlerSeam {
   checkPurchaseReadiness(input: {
@@ -18,6 +22,8 @@ export interface BookingPurchaseHandlerSeam {
     expectedRevision: number;
     expectedPurchaseGeneration: number;
     branch: BookingPurchaseBranch;
+    accountStatus?: CoreAccountStatus;
+    emailVerified?: boolean;
   }): Promise<PurchaseReadinessResponse>;
   reviseOrderAtBoundary(input: {
     subjectUserId: string;
@@ -48,6 +54,7 @@ export interface PurchaseBoundaryInspection {
   holdExpiresAt: Date;
   showtimeId: string;
   showtimeStatus: 'ACTIVE' | 'SUSPENDED' | 'CANCELLED';
+  showtimeStartsAt: Date;
   showtimeSaleCutoffAt: Date;
   branch: BookingPurchaseBranch;
   totalPayableVnd: string;
@@ -74,6 +81,7 @@ export async function inspectOrderPurchaseBoundary(
     hold_status: 'ACTIVE' | 'RELEASED' | 'CONVERTED' | 'EXPIRED';
     hold_expires_at: Date;
     showtime_status: 'ACTIVE' | 'SUSPENDED' | 'CANCELLED';
+    starts_at_utc: Date;
     sale_cutoff_at_utc: Date;
     branch: BookingPurchaseBranch;
     total_payable_vnd: string;
@@ -82,7 +90,7 @@ export async function inspectOrderPurchaseBoundary(
     `SELECT o.order_id, o.subject_user_id::text, o.showtime_id, o.hold_id,
             o.current_revision, o.purchase_generation, o.order_status,
             h.status AS hold_status, h.expires_at AS hold_expires_at,
-            s.sale_status AS showtime_status, s.sale_cutoff_at_utc,
+            s.sale_status AS showtime_status, s.starts_at_utc, s.sale_cutoff_at_utc,
             r.branch, r.total_payable_vnd::text,
             clock_timestamp() AS db_now
      FROM booking_orders o
@@ -155,7 +163,8 @@ export async function inspectOrderPurchaseBoundary(
     blockingReason = 'HOLD_EXPIRED';
   } else if (
     row.showtime_status !== 'ACTIVE' ||
-    row.db_now.getTime() >= row.sale_cutoff_at_utc.getTime()
+    // Purchase admission closes at showtime start T (starts_at_utc), distinct from new-hold T-5 cutoff.
+    row.db_now.getTime() >= row.starts_at_utc.getTime()
   ) {
     blockingReason = 'SHOWTIME_NOT_BOOKABLE';
   }
@@ -172,6 +181,7 @@ export async function inspectOrderPurchaseBoundary(
     holdExpiresAt: row.hold_expires_at,
     showtimeId: row.showtime_id,
     showtimeStatus: row.showtime_status,
+    showtimeStartsAt: row.starts_at_utc,
     showtimeSaleCutoffAt: row.sale_cutoff_at_utc,
     branch: row.branch,
     totalPayableVnd: row.total_payable_vnd,
@@ -188,6 +198,8 @@ export async function checkOrderPurchaseReadiness(params: {
   orderId: string;
   expectedRevision: number;
   expectedPurchaseGeneration: number;
+  accountStatus?: CoreAccountStatus;
+  emailVerified?: boolean;
 }): Promise<PurchaseReadinessResponse | null> {
   const info = await inspectOrderPurchaseBoundary(params.db, params.orderId);
   if (!info || info.subjectUserId !== params.subjectUserId) {
@@ -195,6 +207,13 @@ export async function checkOrderPurchaseReadiness(params: {
   }
 
   let blockingReason = info.blockingReason;
+  if (params.accountStatus === 'LOCKED' || params.accountStatus === 'DELETED') {
+    blockingReason = 'RESOURCE_FORBIDDEN';
+  } else if (params.accountStatus === 'PENDING_CLOSURE') {
+    blockingReason = 'ACCOUNT_PENDING_CLOSURE';
+  } else if (params.emailVerified === false) {
+    blockingReason = 'EMAIL_VERIFICATION_REQUIRED';
+  }
   if (!blockingReason && info.currentRevision !== params.expectedRevision) {
     blockingReason = 'ORDER_REVISION_CHANGED';
   }
@@ -231,6 +250,8 @@ export function createPurchaseBoundaryAdapter(pool: pg.Pool): BookingPurchaseHan
         orderId: input.orderId,
         expectedRevision: input.expectedRevision,
         expectedPurchaseGeneration: input.expectedPurchaseGeneration,
+        accountStatus: input.accountStatus,
+        emailVerified: input.emailVerified,
       });
       if (!res) {
         return PurchaseReadinessResponseSchema.parse({
@@ -297,19 +318,42 @@ export function createPurchaseBoundaryAdapter(pool: pg.Pool): BookingPurchaseHan
           return { httpStatus: 400, errorCode: 'INVALID_INPUT' };
         }
 
-        const relHold = await client.query<{ released_at: Date; now_ts: Date }>(
-          `UPDATE booking_seat_holds
-           SET status = 'RELEASED', released_at = COALESCE(released_at, clock_timestamp())
-           WHERE hold_id = $1 AND status = 'ACTIVE'
-           RETURNING released_at, clock_timestamp() AS now_ts`,
-          [info.holdId]
-        );
-        await client.query(
-          `UPDATE booking_orders
-           SET order_status = 'RELEASED', updated_at = clock_timestamp()
-           WHERE order_id = $1 AND order_status = 'OPEN'`,
-          [info.orderId]
-        );
+        const isAlreadyExpired = info.holdStatus === 'EXPIRED' || info.orderStatus === 'EXPIRED';
+        const finalStatus: 'RELEASED' | 'EXPIRED' = isAlreadyExpired ? 'EXPIRED' : 'RELEASED';
+        let releasedAt = info.dbNow;
+        let nowTs = info.dbNow;
+
+        if (finalStatus === 'RELEASED') {
+          const relHold = await client.query<{ released_at: Date; now_ts: Date }>(
+            `UPDATE booking_seat_holds
+             SET status = 'RELEASED', released_at = COALESCE(released_at, clock_timestamp())
+             WHERE hold_id = $1 AND status IN ('ACTIVE', 'RELEASED')
+             RETURNING released_at, clock_timestamp() AS now_ts`,
+            [info.holdId]
+          );
+          if (relHold.rows[0]?.released_at) releasedAt = relHold.rows[0].released_at;
+          if (relHold.rows[0]?.now_ts) nowTs = relHold.rows[0].now_ts;
+          await client.query(
+            `UPDATE booking_orders
+             SET order_status = 'RELEASED', updated_at = clock_timestamp()
+             WHERE order_id = $1 AND order_status = 'OPEN'`,
+            [info.orderId]
+          );
+        } else {
+          await client.query(
+            `UPDATE booking_seat_holds
+             SET status = 'EXPIRED'
+             WHERE hold_id = $1 AND status = 'ACTIVE'`,
+            [info.holdId]
+          );
+          await client.query(
+            `UPDATE booking_orders
+             SET order_status = 'EXPIRED', updated_at = clock_timestamp()
+             WHERE order_id = $1 AND order_status = 'OPEN'`,
+            [info.orderId]
+          );
+        }
+
         await client.query(
           `DELETE FROM booking_showtime_seat_allocations
            WHERE hold_id = $1 AND allocation_type = 'HOLD'`,
@@ -317,10 +361,10 @@ export function createPurchaseBoundaryAdapter(pool: pg.Pool): BookingPurchaseHan
         );
         const relVouch = await client.query<{ voucher_id: string }>(
           `UPDATE booking_order_voucher_reservations
-           SET status = 'RELEASED', updated_at = clock_timestamp()
+           SET status = $2, updated_at = clock_timestamp()
            WHERE order_id = $1 AND status = 'RESERVED'
            RETURNING voucher_id`,
-          [info.orderId]
+          [info.orderId, finalStatus]
         );
         for (const v of relVouch.rows) {
           await client.query(
@@ -331,8 +375,6 @@ export function createPurchaseBoundaryAdapter(pool: pg.Pool): BookingPurchaseHan
           );
         }
 
-        const releasedAt = relHold.rows[0]?.released_at ?? info.dbNow;
-        const nowTs = relHold.rows[0]?.now_ts ?? info.dbNow;
         await client.query('COMMIT');
 
         return {
@@ -341,8 +383,8 @@ export function createPurchaseBoundaryAdapter(pool: pg.Pool): BookingPurchaseHan
             operationId: input.operationId || crypto.randomUUID(),
             orderId: info.orderId,
             holdId: info.holdId,
-            holdStatus: 'RELEASED',
-            orderStatus: 'RELEASED',
+            holdStatus: finalStatus,
+            orderStatus: finalStatus,
             releasedAt: releasedAt.toISOString(),
             serverTime: nowTs.toISOString(),
           },

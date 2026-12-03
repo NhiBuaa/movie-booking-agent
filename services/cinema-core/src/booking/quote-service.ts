@@ -12,6 +12,7 @@ import {
   type QuoteView,
 } from '@platform/contracts';
 import type { SessionFreshnessGuard } from '../auth/session-freshness.guard.ts';
+import { recordPreClaimDenialAudit } from './audit.ts';
 import { calculateLinesWithAutomaticDiscounts } from './discount-allocation.ts';
 import {
   buildBookingErrorResult,
@@ -73,6 +74,20 @@ export async function createQuoteForShowtime(params: {
   request: CreateQuoteRequest | Record<string, unknown>;
 }): Promise<CoreBookingResult<QuoteView>> {
   if (!params.assertionJwt || params.assertionJwt.trim().length === 0) {
+    await recordPreClaimDenialAudit(params.pool, {
+      eventId: crypto.randomUUID(),
+      serviceName: 'cinema-core',
+      environment: params.guard.coreConfig.nodeEnv,
+      subjectUserId: null,
+      isAuthenticated: false,
+      entitlementScope: null,
+      actionCode: 'READ_OWNED_RESOURCE',
+      targetRef: `showtime:${params.showtimeId}`,
+      decisionOutcome: 'DENIED',
+      reasonCode: 'AUTH_REQUIRED',
+      requestRef: null,
+      operationId: null,
+    });
     return buildBookingErrorResult({
       code: 'AUTH_REQUIRED',
       message: 'Cần đăng nhập để tạo báo giá giữ vé.',
@@ -81,6 +96,20 @@ export async function createQuoteForShowtime(params: {
 
   const localJwt = params.guard.verifyAssertionJwt(params.assertionJwt);
   if (!localJwt.valid) {
+    await recordPreClaimDenialAudit(params.pool, {
+      eventId: crypto.randomUUID(),
+      serviceName: 'cinema-core',
+      environment: params.guard.coreConfig.nodeEnv,
+      subjectUserId: null,
+      isAuthenticated: false,
+      entitlementScope: null,
+      actionCode: 'READ_OWNED_RESOURCE',
+      targetRef: `showtime:${params.showtimeId}`,
+      decisionOutcome: 'DENIED',
+      reasonCode: 'INVALID_AUTH_CLAIM',
+      requestRef: null,
+      operationId: null,
+    });
     return buildBookingErrorResult({
       code: 'INVALID_AUTH_CLAIM',
       message: 'Assertion phiên không hợp lệ hoặc đã hết hạn.',
@@ -93,7 +122,22 @@ export async function createQuoteForShowtime(params: {
     resourceOwnerUserId: localJwt.claims.sub,
   });
   if (!authRes.allowed) {
-    return mapGuardDenialToBookingError(authRes.code);
+    const mapped = mapGuardDenialToBookingError(authRes.code);
+    await recordPreClaimDenialAudit(params.pool, {
+      eventId: crypto.randomUUID(),
+      serviceName: 'cinema-core',
+      environment: params.guard.coreConfig.nodeEnv,
+      subjectUserId: localJwt.claims.sub,
+      isAuthenticated: true,
+      entitlementScope: localJwt.claims.accountStatus,
+      actionCode: 'READ_OWNED_RESOURCE',
+      targetRef: `showtime:${params.showtimeId}`,
+      decisionOutcome: 'DENIED',
+      reasonCode: mapped.error.code,
+      requestRef: null,
+      operationId: null,
+    });
+    return mapped;
   }
 
   // Domain-specific count validation before Zod schema cap so >6 seats returns SEAT_SELECTION_LIMIT_EXCEEDED
@@ -253,6 +297,17 @@ export async function createQuoteForShowtime(params: {
   );
 
   const inserted = insertRes.rows[0]!;
+  if (inserted.expires_at.getTime() <= inserted.created_at.getTime()) {
+    await params.pool.query(
+      `UPDATE booking_quotes SET status = 'EXPIRED' WHERE quote_id = $1 AND status = 'ACTIVE'`,
+      [quoteId]
+    );
+    return buildBookingErrorResult({
+      code: 'SHOWTIME_NOT_BOOKABLE',
+      message: 'Suất chiếu đã dừng bán hoặc đã qua mốc đóng bán trước giờ chiếu.',
+      serverTime: inserted.created_at,
+    });
+  }
   const view = QuoteViewSchema.parse({
     quoteId,
     quoteVersion: 1,

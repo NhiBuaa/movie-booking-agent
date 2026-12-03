@@ -126,4 +126,59 @@ describe('T007 — Core Mandatory Audit (NFR-SEC-02 5 Groups, Pre-Claim Denial, 
     expect(delivered[0]?.eventId).toBe(eventId);
     expect(delivered[0]?.attemptNumber).toBe(2);
   });
+
+  it('PR-38-R05: emits real filtered gap signal without raw credentials/voucher/PII on audit source outage', async () => {
+    const auditMod = await import('../../src/booking/audit.ts');
+    auditMod.clearAuditGapSignalsForTest();
+
+    const capturedSignals: Array<import('../../src/booking/audit.ts').AuditGapSignal> = [];
+    const unsubscribe = auditMod.registerAuditGapSignalListener((sig) => {
+      capturedSignals.push(sig);
+    });
+
+    const brokenPool = {
+      async connect() {
+        throw new Error('SIMULATED_AUDIT_DB_OUTAGE');
+      },
+    } as unknown as import('pg').Pool;
+
+    try {
+      const eventId = createTestUuidV7();
+      const opId = createTestUuidV7();
+      const res = await auditMod.recordPreClaimDenialAudit(brokenPool, {
+        eventId,
+        serviceName: 'cinema-core',
+        environment: 'test',
+        subjectUserId: null,
+        isAuthenticated: false,
+        entitlementScope: 'UNAUTHENTICATED',
+        actionCode: 'CANCEL_OWNED_HOLD',
+        targetRef: 'order:ord-1 voucherCode=SECRET_VOUCHER_2026',
+        decisionOutcome: 'DENIED',
+        reasonCode: 'INVALID_AUTH_CLAIM',
+        requestRef: 'Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig email=alice@cinora.vn',
+        operationId: opId,
+      });
+
+      expect(res.persisted).toBe(false);
+      expect(res.gapSignalEmitted).toBe(true);
+      expect(capturedSignals).toHaveLength(1);
+      expect(capturedSignals[0]).toMatchObject({
+        actionCode: 'CANCEL_OWNED_HOLD',
+        decisionOutcome: 'DENIED',
+        reasonCode: 'INVALID_AUTH_CLAIM',
+        operationId: opId,
+        errorCode: 'AUDIT_SOURCE_UNAVAILABLE',
+      });
+
+      const serialized = JSON.stringify(capturedSignals[0]);
+      expect(serialized).not.toContain('eyJhbGciOiJIUzI1NiJ9');
+      expect(serialized).not.toContain('SECRET_VOUCHER_2026');
+      expect(serialized).not.toContain('alice@cinora.vn');
+      expect(serialized).toContain('[REDACTED]');
+    } finally {
+      unsubscribe();
+      auditMod.clearAuditGapSignalsForTest();
+    }
+  });
 });

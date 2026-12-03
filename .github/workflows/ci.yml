@@ -204,6 +204,52 @@ jobs:
           COMMUNITY_SERVICE_URL="http://127.0.0.1:4023" \
           node scripts/test-discovery-integration.mjs --live-endpoints
 
+  booking-core:
+    name: Booking Core & Web E2E
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out tested commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Verify tested commit
+        env:
+          EVENT_SHA: ${{ github.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          tested_sha=$(git rev-parse HEAD)
+          printf 'Event SHA: %s\nTested SHA: %s\nPR head SHA: %s\n' "$EVENT_SHA" "$tested_sha" "$PR_HEAD_SHA"
+          test "$tested_sha" = "$EVENT_SHA"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: apps/customer-web/package.json
+          package-manager-cache: false
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Run Cinema Core B-01 & Discovery integration suites sequentially (Testcontainers)
+        run: npm test --workspace=@platform/cinema-core -- --no-file-parallelism
+
+      - name: Run Identity B-01 authorization integration test
+        run: npm test --workspace=@platform/identity-service -- tests/integration/booking-authorization.test.ts
+
+      - name: Build Customer Web & install Chromium for B-01 E2E
+        run: |
+          npm run build --workspace=apps/customer-web
+          npx --workspace=apps/customer-web playwright install chromium --with-deps
+
+      - name: Run B-01 Core/Web ticket order E2E suite
+        run: npm --workspace=apps/customer-web run test:e2e -- --project=desktop-chromium e2e/booking-ticket.spec.ts
+
   documentation:
     name: Documentation integrity
     runs-on: ubuntu-24.04

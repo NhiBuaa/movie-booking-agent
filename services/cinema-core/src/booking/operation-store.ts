@@ -24,6 +24,7 @@ export interface OperationClaimInput {
   canonicalDigest?: string;
   requestHash: string;
   ownerInstanceId: string;
+  dbNow?: Date;
 }
 
 export type OperationClaimResult =
@@ -173,10 +174,13 @@ export async function claimOperation(
     };
   }
 
-  const nowRes = await tx.query<{ db_now: Date }>(
-    `SELECT clock_timestamp() AS db_now`
-  );
-  const dbNowMs = nowRes.rows[0]!.db_now.getTime();
+  let dbNowMs: number;
+  if (input.dbNow) {
+    dbNowMs = input.dbNow.getTime();
+  } else {
+    const nowRes = await tx.query<{ db_now: Date }>(`SELECT clock_timestamp() AS db_now`);
+    dbNowMs = nowRes.rows[0]!.db_now.getTime();
+  }
   if (issuedAtMs > dbNowMs + FUTURE_CLOCK_SKEW_MS) {
     return {
       kind: 'REJECTED',
@@ -198,6 +202,9 @@ export async function claimOperation(
     const first = existingRes.rows[0];
     if (first) {
       return { row: first, dbNowMs: first.db_now.getTime() };
+    }
+    if (input.dbNow) {
+      return { row: undefined, dbNowMs };
     }
     const freshClock = await tx.query<{ db_now: Date }>(`SELECT clock_timestamp() AS db_now`);
     return { row: undefined, dbNowMs: freshClock.rows[0]!.db_now.getTime() };
@@ -307,18 +314,44 @@ export async function claimOperation(
     };
   }
 
-  // Atomically bind UUIDv7 confirmationId once if supplied
+  // Atomically bind UUIDv7 confirmationId and insert PROCESSING idempotency record in 1 statement when possible
   const issuedAtDate = new Date(issuedAtMs);
   const admissionUntilDate = new Date(admissionUntilMs);
   if (input.confirmationId) {
     const confirmRetainUntil = new Date(admissionUntilMs + 24 * 60 * 60 * 1000);
-    const bindRes = await tx.query<{ confirmation_id: string }>(
-      `INSERT INTO booking_confirmation_bindings (
-         subject_user_id, confirmation_id, operation_type, operation_id,
-         quote_id, quote_version, canonical_digest, issued_at, retain_until
-       ) VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5, $6, $7, $8, $9)
-       ON CONFLICT (subject_user_id, confirmation_id) DO NOTHING
-       RETURNING confirmation_id`,
+    const combinedRes = await tx.query<{
+      bound_ok: boolean;
+      fence_token: string | number | null;
+      attempt_count: number | null;
+      locked_until: Date | null;
+    }>(
+      `WITH bind_ins AS (
+         INSERT INTO booking_confirmation_bindings (
+           subject_user_id, confirmation_id, operation_type, operation_id,
+           quote_id, quote_version, canonical_digest, issued_at, retain_until
+         ) VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5, $6, $7, $8, $9)
+         ON CONFLICT (subject_user_id, confirmation_id) DO NOTHING
+         RETURNING confirmation_id
+       ),
+       idemp_ins AS (
+         INSERT INTO booking_idempotency_records (
+           subject_user_id, operation_type, operation_id, request_hash, confirmation_id,
+           status, owner_instance_id, fence_token, attempt_count,
+           locked_until, issued_at, admission_until
+         )
+         SELECT
+           $1::uuid, $3, $4::uuid, $10, $2::uuid,
+           'PROCESSING', $11, 1, 1,
+           clock_timestamp() + make_interval(secs => $12::integer), $8, $13
+         FROM bind_ins
+         ON CONFLICT (subject_user_id, operation_type, operation_id) DO NOTHING
+         RETURNING fence_token, attempt_count, locked_until
+       )
+       SELECT
+         EXISTS(SELECT 1 FROM bind_ins) AS bound_ok,
+         (SELECT fence_token FROM idemp_ins LIMIT 1) AS fence_token,
+         (SELECT attempt_count FROM idemp_ins LIMIT 1) AS attempt_count,
+         (SELECT locked_until FROM idemp_ins LIMIT 1) AS locked_until`,
       [
         input.subjectUserId,
         input.confirmationId,
@@ -329,10 +362,24 @@ export async function claimOperation(
         input.canonicalDigest ?? input.requestHash,
         issuedAtDate,
         confirmRetainUntil,
+        input.requestHash,
+        input.ownerInstanceId,
+        OPERATION_LEASE_SECONDS,
+        admissionUntilDate,
       ]
     );
 
-    if (bindRes.rows.length === 0) {
+    const row = combinedRes.rows[0];
+    if (row?.fence_token !== null && row?.fence_token !== undefined && row.locked_until) {
+      return {
+        kind: 'CLAIMED',
+        fenceToken: Number(row.fence_token),
+        attemptCount: row.attempt_count ?? 1,
+        lockedUntil: row.locked_until,
+      };
+    }
+
+    if (!row?.bound_ok) {
       const boundRow = await tx.query<{
         operation_type: BookingOperationType;
         operation_id: string;

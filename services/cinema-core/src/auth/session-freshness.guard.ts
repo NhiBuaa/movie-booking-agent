@@ -67,6 +67,9 @@ export function createHttpIdentityAuthorizeClient(options: {
   };
 }
 
+const CORE_ASSERTION_UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 export function verifyCoreAssertionJwtLocal(params: {
   jwt: string | null | undefined;
   signingSecret: string;
@@ -99,6 +102,12 @@ export function verifyCoreAssertionJwtLocal(params: {
     if (!parsed.success) return { valid: false };
 
     const claims = parsed.data;
+    if (
+      !CORE_ASSERTION_UUID_REGEX.test(claims.sub) ||
+      !CORE_ASSERTION_UUID_REGEX.test(claims.sid)
+    ) {
+      return { valid: false };
+    }
     const nowSec = params.nowUtcSeconds ?? Math.floor(Date.now() / 1000);
     if (
       claims.iss !== params.expectedIssuer ||
@@ -251,6 +260,68 @@ export class SessionFreshnessGuard {
     };
   }
 
+  private async queryFreshSessionStateTx(
+    tx: DbQueryExecutor,
+    claims: InternalCoreSessionAssertionClaims,
+    checkExpiry: boolean
+  ): Promise<
+    | { ok: true; dbNow: Date }
+    | {
+        ok: false;
+        httpStatus: 401 | 503;
+        code: 'INVALID_AUTH_CLAIM' | 'SESSION_REVOKED' | 'AUTH_VERIFICATION_DEGRADED';
+      }
+  > {
+    const recheck = await tx.query<{
+      db_now: Date;
+      db_epoch_sec: string;
+      epoch_revoked: boolean;
+      sid_revoked: boolean;
+      sync_healthy: boolean;
+      heartbeat_fresh: boolean;
+      behind_watermark: boolean;
+    }>(
+      `SELECT
+         clock_timestamp() AS db_now,
+         EXTRACT(EPOCH FROM clock_timestamp())::double precision::text AS db_epoch_sec,
+         COALESCE((SELECT $2::integer < min_valid_session_epoch FROM core_identity_revocations WHERE user_id = $1::uuid), FALSE) AS epoch_revoked,
+         EXISTS(SELECT 1 FROM core_identity_session_revocations WHERE session_id = $3::uuid) AS sid_revoked,
+         COALESCE((SELECT sync_health = 'HEALTHY' FROM core_revocation_sync_state WHERE singleton_id = 1), FALSE) AS sync_healthy,
+         COALESCE((SELECT (clock_timestamp() - last_stream_heartbeat_at) <= make_interval(secs => $4::integer) FROM core_revocation_sync_state WHERE singleton_id = 1), FALSE) AS heartbeat_fresh,
+         COALESCE((SELECT target_source_watermark > last_applied_source_seq FROM core_revocation_sync_state WHERE singleton_id = 1), TRUE) AS behind_watermark`,
+      [claims.sub, claims.sessionEpoch, claims.sid, this.config.heartbeatStaleSeconds]
+    );
+    const r = recheck.rows[0];
+    if (checkExpiry && Number(r?.db_epoch_sec ?? 0) >= claims.exp) {
+      return { ok: false, httpStatus: 401, code: 'INVALID_AUTH_CLAIM' };
+    }
+    if (r?.epoch_revoked || r?.sid_revoked) {
+      return { ok: false, httpStatus: 401, code: 'SESSION_REVOKED' };
+    }
+    if (!this.isStartupSynced() || !r?.sync_healthy || !r?.heartbeat_fresh || r?.behind_watermark) {
+      return { ok: false, httpStatus: 503, code: 'AUTH_VERIFICATION_DEGRADED' };
+    }
+    return { ok: true, dbNow: r.db_now };
+  }
+
+  /**
+   * Single-roundtrip DB clock + assertion expiry + session freshness check for callers
+   * that already hold `acquireUserRevocationAdvisoryLock(tx, claims.sub)` in the current tx.
+   */
+  async assertFreshSessionAndReadClockInLockedTx(
+    tx: DbQueryExecutor,
+    claims: InternalCoreSessionAssertionClaims
+  ): Promise<
+    | { ok: true; dbNow: Date }
+    | {
+        ok: false;
+        httpStatus: 401 | 503;
+        code: 'INVALID_AUTH_CLAIM' | 'SESSION_REVOKED' | 'AUTH_VERIFICATION_DEGRADED';
+      }
+  > {
+    return await this.queryFreshSessionStateTx(tx, claims, true);
+  }
+
   /**
    * R5 Transaction Hook for `createHoldHandler`, `createOrderHandler`, `createPaymentIntentHandler`:
    * Acquires shared `pg_advisory_xact_lock(userId)` inside the handler's ACID write transaction and
@@ -265,27 +336,13 @@ export class SessionFreshnessGuard {
   > {
     await acquireUserRevocationAdvisoryLock(tx, claims.sub);
 
-    const recheck = await tx.query<{
-      epoch_revoked: boolean;
-      sid_revoked: boolean;
-      sync_healthy: boolean;
-      heartbeat_fresh: boolean;
-      behind_watermark: boolean;
-    }>(
-      `SELECT
-         COALESCE((SELECT $2::integer < min_valid_session_epoch FROM core_identity_revocations WHERE user_id = $1::uuid), FALSE) AS epoch_revoked,
-         EXISTS(SELECT 1 FROM core_identity_session_revocations WHERE session_id = $3::uuid) AS sid_revoked,
-         COALESCE((SELECT sync_health = 'HEALTHY' FROM core_revocation_sync_state WHERE singleton_id = 1), FALSE) AS sync_healthy,
-         COALESCE((SELECT (clock_timestamp() - last_stream_heartbeat_at) <= make_interval(secs => $4::integer) FROM core_revocation_sync_state WHERE singleton_id = 1), FALSE) AS heartbeat_fresh,
-         COALESCE((SELECT target_source_watermark > last_applied_source_seq FROM core_revocation_sync_state WHERE singleton_id = 1), TRUE) AS behind_watermark`,
-      [claims.sub, claims.sessionEpoch, claims.sid, this.config.heartbeatStaleSeconds]
-    );
-    const r = recheck.rows[0];
-    if (r?.epoch_revoked || r?.sid_revoked) {
-      return { ok: false, httpStatus: 401, code: 'SESSION_REVOKED' };
-    }
-    if (!this.isStartupSynced() || !r?.sync_healthy || !r?.heartbeat_fresh || r?.behind_watermark) {
-      return { ok: false, httpStatus: 503, code: 'AUTH_VERIFICATION_DEGRADED' };
+    const state = await this.queryFreshSessionStateTx(tx, claims, false);
+    if (!state.ok) {
+      return state as {
+        ok: false;
+        httpStatus: 401 | 503;
+        code: 'SESSION_REVOKED' | 'AUTH_VERIFICATION_DEGRADED';
+      };
     }
     return { ok: true };
   }
