@@ -50,7 +50,7 @@ Cinema Core thực hiện B-01 bằng một lệnh tạo đơn chờ kèm giữ 
 
 ## Migration và quyết định cần duyệt
 
-- Duyệt [thứ tự M1–M4](data-model.md#migration-và-quay-lui) để bổ sung dữ liệu Core từ nền 0004, dùng runner có lịch sử và transaction. Không lấy dữ liệu fixture Web làm dữ liệu nâng cấp.
+- Duyệt [thứ tự M1–M4](data-model.md#migration-và-quay-lui) để nâng chuỗi 0001–0004 và thêm Booking qua manifest/ledger chung, với job DDL one-shot và startup xác minh bằng runtime role. Không lấy dữ liệu fixture Web làm dữ liệu nâng cấp.
 - Duyệt thứ tự Core/Web trước, Mobile/Buaa sau phụ thuộc, cùng phương thức đối soát bằng chứng. Chứng minh từng bề mặt với dependency thật trước khi tuyên bố spec đủ mọi kênh.
 - Chủ sở hữu Identity/Core cần xác nhận hợp đồng REVISE_ORDER và đường ký/verifier phù hợp ADR-0008. Giữ shared lock và fail-closed của A-05 R5/R9. Kiểm SES-03/05/06 dưới tranh chấp với mọi điểm Core trước khi bật luồng thật. Đo latency Identity riêng và đo từ mốc Identity ghi bền đến khi mọi điểm Core áp dụng.
 - Chủ sở hữu mua cần xác nhận contract trạng thái/lần bắt đầu và quy tắc gắn version để thực hiện B-05/B-06. Với cổng/provider, OPEN-03 và các điều kiện Merchant thuộc chủ sở hữu bước mua. Khi chưa có, nghiệm thu B-01 dừng ở readiness và bản chốt.
@@ -77,7 +77,7 @@ docs/05-specs/010-booking-order/
 packages/contracts/src/                  # Booking schemas, tương thích và export
 services/identity-service/src/           # Cầu nối assertion/quyền dùng lại
 services/cinema-core/src/                # HTTP, booking domain, DB đã chọn và event relay
-services/cinema-core/src/infrastructure/migrations/
+services/cinema-core/src/db/migrations/
 services/cinema-core/tests/              # Giá chính xác, quyền, giao dịch và phục hồi
 apps/customer-web/src/app/api/booking/   # BFF Core thật
 apps/customer-web/src/features/booking/  # Hành trình chọn, xác nhận, đơn chờ

@@ -1,5 +1,7 @@
 # Migration Cinema Core
 
+Đích tích hợp được ghi tại [B-01 M1/M2](../05-specs/010-booking-order/data-model.md#migration-và-quay-lui). Dùng đường dẫn và lệnh bên dưới sau khi xác minh SHA được bàn giao cho môi trường.
+
 [Manifest](../../services/cinema-core/src/infrastructure/migration-manifest.ts) định nghĩa thứ tự, ID, SHA-256 của từng file SQL và fingerprint schema PostgreSQL 16. [Engine](../../services/cinema-core/src/infrastructure/migrate.ts) giữ một kết nối và advisory lock suốt lần chạy. Mỗi migration ghi schema, dữ liệu và ledger `public.schema_migrations` trong cùng transaction. Nếu kết quả `COMMIT` chưa rõ, chạy lại cùng lệnh. Kết nối mới lấy khóa và kiểm ledger cùng schema đã lưu trước khi chạy SQL còn thiếu.
 
 ## Khởi động và phân quyền
@@ -15,7 +17,7 @@
 Startup kiểm đúng vai trò DB (mặc định `cinema_core_app`), chủ sở hữu đối tượng, quyền từ membership và ACL hiệu lực, ledger/fingerprint và sync-state singleton trước khi lắng nghe HTTP. Nếu lỗi quyền ở DB legacy, DBA đối chiếu owner, quyền qua role trung gian, `PUBLIC` và ACL cấp cột. DBA chuyển ownership hoặc thu hồi quyền dư theo quy trình được duyệt. Job chỉ thêm các GRANT cần thiết sau khi qua kiểm tra quyền cấm.
 
 - Với local ngoài Compose, đặt DSN migration rồi chạy `npm run db:migrate --workspace=@platform/cinema-core`. CLI cũ tiếp tục nhận `CINEMA_CORE_DATABASE_URL` khi thiếu biến migration. Nếu dùng vai trò runtime riêng đã có quyền `CONNECT`, đặt `CINEMA_CORE_RUNTIME_DB_ROLE` cho job migration và lúc khởi động.
-- Job dev có thể đặt `NODE_ENV=development` và `SEED_D01_FIXTURES=true` để nạp dữ liệu Discovery sau migration. Image production chạy `node dist/db/migrate.js` và từ chối cấu hình seed.
+- Job dev có thể đặt `NODE_ENV=development` và `SEED_D01_FIXTURES=true` để nạp dữ liệu Discovery sau migration. Image production chạy `node dist/db/migrate.js` và từ chối cấu hình seed. CLI dev dùng `services/cinema-core/src/db/migrate.ts`. Manifest đọc một thư mục SQL `src/db/migrations/` ở dev và `dist/db/migrations/` trong image. Kiểm bytes/checksum trong image, giữ nguyên bytes và ID của 0004 khi chuyển đường dẫn.
 
 ## Nâng từ nền cũ
 
@@ -36,7 +38,7 @@ Startup kiểm đúng vai trò DB (mặc định `cinema_core_app`), chủ sở 
    }
    ```
 
-4. Cho CLI đọc JSON qua `CINEMA_CORE_LEGACY_MIGRATION_EVIDENCE_FILE`. Với Compose, chạy job riêng cùng file mount chỉ đọc và đặt seed thành `false` khi nâng dữ liệu có sẵn. Engine kiểm tên DB, danh sách, checksum, fingerprint và dữ liệu thu hồi. 0001–0003 giữ `applied_at` lịch sử. Với 0004 ngoài ledger, `applied_at` ghi thời điểm adoption và `legacy_source` lưu tham chiếu lịch sử.
+4. Cho CLI đọc JSON qua `CINEMA_CORE_LEGACY_MIGRATION_EVIDENCE_FILE`. Với Compose, chạy job riêng cùng file mount chỉ đọc và đặt seed thành `false` khi nâng dữ liệu có sẵn. Engine kiểm tên DB, danh sách, checksum, fingerprint và dữ liệu thu hồi. 0001–0003 giữ `applied_at` lịch sử. Với 0004 ngoài ledger, `applied_at` ghi thời điểm áp dụng gốc nếu nguồn xác minh được, hoặc NULL nếu chưa biết. Lần tiếp nhận phải có `adopted_at` và `legacy_source`. Migration mới dùng `applied_at` thật, với hai trường tiếp nhận để trống. Nếu phát hiện `core_schema_migrations` hoặc Booking DDL ngoài manifest, dừng để owner phê duyệt phương án riêng và giữ nguyên mọi ledger.
 5. Đối chiếu ledger và dữ liệu với backup, sau đó kiểm startup qua `/readyz`. Nếu báo schema dở dang, thiếu bằng chứng hoặc checksum lệch, giữ DB để điều tra. Việc xóa ledger hay chạy lại SQL lịch sử có thể làm mất bằng chứng.
 
 ### Bằng chứng dữ liệu thu hồi 0004
