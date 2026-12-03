@@ -566,21 +566,23 @@ export async function lookupOperation(
   return row ? rowToOperationView(row) : null;
 }
 
-export async function lookupMatchingTerminalOperation(
+export async function lookupMatchingOperationOutcome(
   db: pg.Pool,
-  input: Pick<OperationClaimInput, 'subjectUserId' | 'operationType' | 'operationId' | 'requestHash'>
+  input: Pick<OperationClaimInput, 'subjectUserId' | 'operationType' | 'operationId' | 'requestHash'>,
+  includeActiveProcessing = false
 ): Promise<{ operation: OperationView; httpStatus: number; outcomeJson: unknown } | null> {
   const res = await db.query<IdempotencyRow>(
     `SELECT *
      FROM booking_idempotency_records
      WHERE subject_user_id = $1::uuid AND operation_type = $2 AND operation_id = $3::uuid
-       AND request_hash = $4 AND status IN ('COMMITTED', 'FAILED')`,
-    [input.subjectUserId, input.operationType, input.operationId, input.requestHash]
+       AND request_hash = $4
+       AND (status IN ('COMMITTED', 'FAILED')
+         OR ($5 AND status = 'PROCESSING' AND locked_until > clock_timestamp()))`,
+    [input.subjectUserId, input.operationType, input.operationId, input.requestHash, includeActiveProcessing]
   );
   const row = res.rows[0];
-  return row && row.http_status !== null
-    ? { operation: rowToOperationView(row), httpStatus: row.http_status, outcomeJson: row.outcome_json }
-    : null;
+  if (!row || (row.status !== 'PROCESSING' && row.http_status === null)) return null;
+  return { operation: rowToOperationView(row), httpStatus: row.http_status ?? 202, outcomeJson: row.outcome_json };
 }
 
 export async function cleanupExpiredTerminalOperations(

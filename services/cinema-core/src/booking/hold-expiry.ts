@@ -2,11 +2,17 @@ import crypto from 'node:crypto';
 import type pg from 'pg';
 import type { Redis } from 'ioredis';
 
+export const REDIS_SEAT_LEASE_MS = 1500;
+
 interface RedisSeatAttempt {
   keys: string[];
   token: string;
   expiresAt: number;
 }
+
+type SeatCoordinationResult =
+  | { kind: 'ACQUIRED'; attempt: RedisSeatAttempt }
+  | { kind: 'BUSY' | 'RETRY' | 'UNAVAILABLE' | 'RECONCILED' };
 
 const RELEASE_IF_OWNER = `
   if redis.call('GET', KEYS[1]) == ARGV[1] then
@@ -15,46 +21,125 @@ const RELEASE_IF_OWNER = `
   return 0
 `;
 
-export async function releaseRedisSeatFastLocks(redis: Redis, attempt: RedisSeatAttempt): Promise<boolean> {
-  const released = await Promise.allSettled(
-    attempt.keys.map((key) => redis.eval(RELEASE_IF_OWNER, 1, key, attempt.token))
-  );
-  return released.every((result) => result.status === 'fulfilled');
+const READ_OWNER_TTL = `
+  local owner = redis.call('GET', KEYS[1])
+  if not owner then return 0 end
+  if owner ~= ARGV[1] then return -1 end
+  return math.max(0, redis.call('PTTL', KEYS[1]))
+`;
+
+export async function releaseRedisSeatFastLocks(redis: Redis, attempt: RedisSeatAttempt): Promise<void> {
+  await Promise.allSettled(attempt.keys.map((key) => redis.eval(RELEASE_IF_OWNER, 1, key, attempt.token)));
 }
 
-/** Redis coordinates one attempt only. PostgreSQL owns seat allocations and the write fence. */
+// Probe one writer at a time. A fallback already admitted keeps its PostgreSQL path.
+const recheckingWriters = new WeakMap<Redis, { probing: boolean; firstSuccessAt: number | null }>();
+
+async function redisSeatWriterReady(redis: Redis, ttlMs: number): Promise<boolean> {
+  if (redis.status !== 'ready') {
+    recheckingWriters.set(redis, { probing: false, firstSuccessAt: null });
+    return false;
+  }
+
+  const recovery = recheckingWriters.get(redis);
+  if (!recovery) return true;
+  if (recovery.probing) return false;
+
+  recovery.probing = true;
+  try {
+    const token = crypto.randomUUID();
+    const key = `booking:fastlock-probe:${token}`;
+    const acquired = await redis.set(key, token, 'PX', ttlMs, 'NX');
+    if (acquired !== 'OK' || await redis.eval(RELEASE_IF_OWNER, 1, key, token) !== 1) {
+      recovery.firstSuccessAt = null;
+      return false;
+    }
+
+    const now = performance.now();
+    if (recheckingWriters.get(redis) !== recovery || redis.status !== 'ready') return false;
+    if (recovery.firstSuccessAt !== null && now - recovery.firstSuccessAt < ttlMs) {
+      recheckingWriters.delete(redis);
+      return true;
+    }
+    recovery.firstSuccessAt = now;
+    return false;
+  } catch {
+    recovery.firstSuccessAt = null;
+    return false;
+  } finally {
+    recovery.probing = false;
+  }
+}
+
+async function confirmSeatAttempt(
+  redis: Redis,
+  attempt: RedisSeatAttempt
+): Promise<'OWNED' | 'BUSY' | 'RETRY' | 'UNAVAILABLE'> {
+  const checks = await Promise.allSettled(attempt.keys.map(async (key) => {
+    const started = performance.now();
+    const ttl = await redis.eval(READ_OWNER_TTL, 1, key, attempt.token);
+    if (typeof ttl !== 'number') throw new TypeError('Invalid Redis seat ownership reply.');
+    return { ttl, expiresAt: started + ttl };
+  }));
+  if (checks.some((check) => check.status === 'fulfilled' && check.value.ttl === -1)) return 'BUSY';
+  if (checks.some((check) => check.status === 'rejected')) return 'UNAVAILABLE';
+  for (const check of checks) {
+    if (check.status !== 'fulfilled' || check.value.ttl <= 0) return 'RETRY';
+    attempt.expiresAt = Math.min(attempt.expiresAt, check.value.expiresAt);
+  }
+  return performance.now() < attempt.expiresAt ? 'OWNED' : 'RETRY';
+}
+
+/** Redis coordinates one attempt only. PostgreSQL owns allocations and the write fence. */
 export async function tryAcquireRedisSeatFastLocks(
   redis: Redis,
   showtimeId: string,
   seatIds: readonly string[],
-  ttlMs = 1500
-): Promise<{ kind: 'ACQUIRED'; attempt: RedisSeatAttempt } | { kind: 'BUSY' | 'RETRY' | 'UNAVAILABLE' }> {
-  if (redis.status !== 'ready') return { kind: 'UNAVAILABLE' };
-  const sorted = [...seatIds].sort((a, b) => a.localeCompare(b));
-  const attempt = { keys: [] as string[], token: crypto.randomUUID(), expiresAt: performance.now() + ttlMs };
-  let kind: 'BUSY' | 'RETRY' = 'RETRY';
+  ttlMs = REDIS_SEAT_LEASE_MS,
+  reconcileOperation?: () => Promise<boolean>,
+  deadline = Infinity
+): Promise<SeatCoordinationResult> {
+  if (performance.now() >= deadline) return { kind: 'RETRY' };
+  if (!await redisSeatWriterReady(redis, ttlMs)) return { kind: 'UNAVAILABLE' };
 
+  const sorted = [...seatIds].sort((a, b) => a.localeCompare(b));
+  const attempt = {
+    keys: [] as string[],
+    token: crypto.randomUUID(),
+    expiresAt: Math.min(performance.now() + ttlMs, deadline),
+  };
+  let acquired = false;
   try {
     for (const seatId of sorted) {
-      if (performance.now() >= attempt.expiresAt) break;
+      if (performance.now() >= attempt.expiresAt) return { kind: 'RETRY' };
       const key = `booking:fastlock:${showtimeId}:${seatId}`;
-      // Include the key before SET so cleanup can reconcile a lost reply.
       attempt.keys.push(key);
-      if (await redis.set(key, attempt.token, 'PX', ttlMs, 'NX') !== 'OK') {
+      let reply: string | null;
+      try {
+        reply = await redis.set(key, attempt.token, 'PX', ttlMs, 'NX');
+      } catch {
+        // A lost reply can hide a successful SET. Check the operation before touching the next seat.
+        if (!reconcileOperation) return { kind: 'RETRY' };
+        if (await reconcileOperation()) return { kind: 'RECONCILED' };
+        if (performance.now() >= attempt.expiresAt) return { kind: 'RETRY' };
+        const ownership = await confirmSeatAttempt(redis, attempt);
+        if (ownership === 'UNAVAILABLE') {
+          recheckingWriters.set(redis, { probing: false, firstSuccessAt: null });
+        }
+        if (ownership !== 'OWNED') return { kind: ownership };
+        continue;
+      }
+      if (reply !== 'OK') {
         attempt.keys.pop();
-        kind = 'BUSY';
-        break;
+        return { kind: 'BUSY' };
       }
     }
-    if (kind !== 'BUSY' && attempt.keys.length === sorted.length && performance.now() < attempt.expiresAt) {
-      return { kind: 'ACQUIRED', attempt };
-    }
-  } catch {
-    // This attempt cannot safely continue. Check PostgreSQL before deciding how to respond.
+    if (performance.now() >= attempt.expiresAt) return { kind: 'RETRY' };
+    acquired = true;
+    return { kind: 'ACQUIRED', attempt };
+  } finally {
+    if (!acquired) await releaseRedisSeatFastLocks(redis, attempt);
   }
-
-  const cleaned = await releaseRedisSeatFastLocks(redis, attempt);
-  return { kind: kind === 'BUSY' || cleaned ? kind : 'UNAVAILABLE' };
 }
 
 /**

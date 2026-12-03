@@ -37,6 +37,8 @@ export class BookingTransactionError extends Error {
   }
 }
 
+export class BookingSeatLeaseExpired extends Error {}
+
 export interface BookingWriteTxBudgetOptions {
   totalBudgetMs?: number;
   commitTailReserveMs?: number;
@@ -94,7 +96,7 @@ function normalizeQuerySqlText(queryTextOrConfig: unknown): string {
   return '';
 }
 
-async function runWithHardDeadline<R>(
+export async function runWithHardDeadline<R>(
   promise: Promise<R>,
   deadlineMs: number,
   onTimeoutMessage: string,
@@ -187,6 +189,7 @@ export async function runBookingWriteTransaction<T>(params: {
   guard: SessionFreshnessGuard;
   claims: InternalCoreSessionAssertionClaims;
   budget?: BookingWriteTxBudgetOptions;
+  seatLeaseExpiresAt?: number;
   faultHooks?: BookingWriteTxFaultHooks;
   verifyBeforeCommit?: (ctx: BookingWriteTxContext) => Promise<void>;
   execute: (ctx: BookingWriteTxContext) => Promise<T>;
@@ -204,7 +207,11 @@ export async function runBookingWriteTransaction<T>(params: {
   const remainingTotalBudgetMs = () =>
     Math.floor(startedPerfMs + budgetCfg.totalBudgetMs - performance.now());
 
-  const connectBudget = remainingWriteBudgetMs();
+  const seatLeaseRemaining = () => (params.seatLeaseExpiresAt ?? Infinity) - performance.now();
+  if (seatLeaseRemaining() <= 0) {
+    throw new BookingSeatLeaseExpired('Redis seat lease expired before pool checkout.');
+  }
+  const connectBudget = Math.min(remainingWriteBudgetMs(), Math.ceil(seatLeaseRemaining()));
   if (connectBudget <= 0) {
     throw new BookingTransactionError({
       httpStatus: 503,
@@ -213,11 +220,22 @@ export async function runBookingWriteTransaction<T>(params: {
     });
   }
 
-  const client = await runWithHardDeadline(
-    params.pool.connect(),
-    connectBudget,
-    'Timed out acquiring database connection within transaction budget.'
-  );
+  const checkout = params.pool.connect();
+  let client: pg.PoolClient;
+  try {
+    client = await runWithHardDeadline(
+      checkout,
+      connectBudget,
+      'Timed out acquiring database connection within transaction budget.'
+    );
+  } catch (error) {
+    // pg may still hand out a connection after the caller's checkout deadline.
+    void checkout.then((lateClient) => lateClient.release(), () => undefined);
+    if (seatLeaseRemaining() <= 0) {
+      throw new BookingSeatLeaseExpired('Redis seat lease expired during pool checkout.');
+    }
+    throw error;
+  }
   let inTransaction = false;
   let commitDispatched = false;
   let destroyConnection = false;
@@ -346,6 +364,9 @@ export async function runBookingWriteTransaction<T>(params: {
   }) as pg.PoolClient;
 
   try {
+    if (seatLeaseRemaining() <= 0) {
+      throw new BookingSeatLeaseExpired('Redis seat lease expired before BEGIN.');
+    }
     const beginBudget = Math.max(10, Math.min(budgetCfg.maxStatementTimeoutMs, remainingWriteBudgetMs()));
     await runWithHardDeadline(
       client.query('BEGIN ISOLATION LEVEL READ COMMITTED'),

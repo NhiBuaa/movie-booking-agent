@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OrderView, QuoteView } from '@platform/contracts';
 import { BookingRevocationTopology } from '../fixtures/booking-revocation-topology.ts';
 import {
@@ -108,6 +108,176 @@ describe('T021 [US1] — PostgreSQL Ticket Transactions, Concurrency, T-5/Expiry
     await redis.set(first, 'successor', 'PX', 10_000);
     await releaseRedisSeatFastLocks(redis, result.attempt);
     expect(await redis.mget(first, second)).toEqual(['successor', null]);
+  });
+
+  it('R16 discards a technical lease that expires during pool checkout and retries the same operation', async () => {
+    const pool = topo.stack.cinemaCorePg.pool;
+    const redis = topo.stack.redis;
+    const guard = topo.getReplica('core-replica-1').guard;
+    const alice = await topo.seedVerifiedCustomerWithSessions(1);
+    const assertionJwt = alice.signAssertion(alice.sessionIds[0]!, 1);
+    const showtimeId = TEST_IDS.showtimeActive64;
+    const q = await quoteAndAssertOk(assertionJwt, showtimeId, ['A1']);
+    const operationId = createTestUuidV7();
+    const key = `booking:fastlock:${showtimeId}:A1`;
+    const sql: string[] = [];
+    const originalSet = redis.set.bind(redis);
+    const now = performance.now();
+    let elapsed = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now + elapsed);
+    const redisSet = vi.spyOn(redis, 'set').mockImplementationOnce((async (...args: unknown[]) => {
+      const result = await Reflect.apply(originalSet, redis, args);
+      elapsed = 1350;
+      return result;
+    }) as typeof redis.set);
+    const delayedPool = new Proxy(pool, {
+      get(target, prop) {
+        if (prop === 'connect') {
+          return async () => {
+            const client = await target.connect();
+            const originalQuery = client.query;
+            const originalRelease = client.release;
+            client.query = ((...args: unknown[]) => {
+              if (typeof args[0] === 'string') sql.push(args[0]);
+              return Reflect.apply(originalQuery, client, args);
+            }) as typeof client.query;
+            client.release = (error) => {
+              client.query = originalQuery;
+              client.release = originalRelease;
+              originalRelease.call(client, error);
+            };
+            elapsed = 1510;
+            return client;
+          };
+        }
+        const member = Reflect.get(target, prop);
+        return typeof member === 'function' ? member.bind(target) : member;
+      },
+    });
+    const request = { pool: delayedPool, redis, guard, assertionJwt, ownerInstanceId: 'core-replica-1', command: {
+      operationId,
+      confirmationId: createTestUuidV7(),
+      quoteId: q.quoteId,
+      quoteVersion: q.quoteVersion,
+      admissionAck: { policyVersion: q.admissionPolicy.version, acknowledgedGroupEligibility: true as const },
+    } };
+    try {
+      expect(await coreSvc.createOrder(request)).toMatchObject({
+        ok: false, httpStatus: 503,
+        error: { code: 'BOOKING_TEMPORARILY_UNAVAILABLE', operationRef: { operationId } },
+      });
+      expect(sql.some((statement) => statement.startsWith('BEGIN'))).toBe(false);
+      expect(await redis.get(key)).toBeNull();
+      expect((await pool.query('SELECT 1 FROM booking_idempotency_records WHERE operation_id = $1', [operationId])).rowCount).toBe(0);
+    } finally {
+      redisSet.mockRestore();
+      clock.mockRestore();
+    }
+    expect(await coreSvc.createOrder({ ...request, pool })).toMatchObject({ ok: true, httpStatus: 201 });
+  });
+
+  it.each(['granted', 'other-owner'] as const)('R16 reconciles an unknown SET when the writer shows %s', async (state) => {
+    const redis = topo.stack.redis;
+    const { releaseRedisSeatFastLocks, tryAcquireRedisSeatFastLocks } = await import('../../src/booking/hold-expiry.ts');
+    const first = 'booking:fastlock:unknown-grant-fixture:A1';
+    const other = 'booking:fastlock:unknown-grant-fixture:A2';
+    const originalSet = redis.set.bind(redis);
+    const reconcile = vi.fn(async () => {
+      expect(await redis.get(other)).toBeNull();
+      return false;
+    });
+    const set = vi.spyOn(redis, 'set').mockImplementationOnce((async (...args: unknown[]) => {
+      if (state === 'granted') {
+        await Reflect.apply(originalSet, redis, args);
+      } else {
+        await originalSet(first, 'other-attempt', 'PX', 10_000);
+      }
+      throw new Error('fixture lost the SET reply');
+    }) as typeof redis.set);
+    try {
+      const result = await tryAcquireRedisSeatFastLocks(
+        redis, 'unknown-grant-fixture', ['A2', 'A1'], 1500, reconcile
+      );
+      expect(reconcile).toHaveBeenCalledOnce();
+      if (state === 'granted') {
+        expect(result.kind).toBe('ACQUIRED');
+        if (result.kind !== 'ACQUIRED') throw new Error(result.kind);
+        expect(await redis.mget(first, other)).toEqual([result.attempt.token, result.attempt.token]);
+        await releaseRedisSeatFastLocks(redis, result.attempt);
+      } else {
+        expect(result.kind).toBe('BUSY');
+        expect(await redis.mget(first, other)).toEqual(['other-attempt', null]);
+      }
+    } finally {
+      set.mockRestore();
+    }
+  });
+
+  it('R16 requires successive writer probes before Redis acquisition resumes after an outage', async () => {
+    const redis = topo.stack.redis;
+    const { releaseRedisSeatFastLocks, tryAcquireRedisSeatFastLocks } = await import('../../src/booking/hold-expiry.ts');
+    let unavailable = true;
+    const writer = new Proxy(redis, {
+      get(target, prop) {
+        if (prop === 'status' && unavailable) return 'reconnecting';
+        const member = Reflect.get(target, prop);
+        return typeof member === 'function' ? member.bind(target) : member;
+      },
+    });
+
+    expect((await tryAcquireRedisSeatFastLocks(writer, 'recovery-fixture', ['A1'])).kind).toBe('UNAVAILABLE');
+    unavailable = false;
+    expect((await tryAcquireRedisSeatFastLocks(writer, 'recovery-fixture', ['A1'])).kind).toBe('UNAVAILABLE');
+    expect(await redis.get('booking:fastlock:recovery-fixture:A1')).toBeNull();
+    const recovered = await tryAcquireRedisSeatFastLocks(writer, 'recovery-fixture', ['A1']);
+    expect(recovered.kind).toBe('ACQUIRED');
+    if (recovered.kind === 'ACQUIRED') await releaseRedisSeatFastLocks(writer, recovered.attempt);
+  });
+
+  it('R16 sheds fallback at the pool reserve and commits exactly once when capacity returns', async () => {
+    const pool = topo.stack.cinemaCorePg.pool;
+    const guard = topo.getReplica('core-replica-1').guard;
+    const redis = topo.stack.redis;
+    const alice = await topo.seedVerifiedCustomerWithSessions(1);
+    const assertionJwt = alice.signAssertion(alice.sessionIds[0]!, 1);
+    const showtimeId = TEST_IDS.showtimeActive64;
+    const q = await quoteAndAssertOk(assertionJwt, showtimeId, ['A1']);
+    const operationId = createTestUuidV7();
+    let reserve = true;
+    const boundedPool = new Proxy(pool, {
+      get(target, prop) {
+        if (prop === 'waitingCount' && reserve) return 1;
+        const member = Reflect.get(target, prop);
+        return typeof member === 'function' ? member.bind(target) : member;
+      },
+    });
+    const unavailableRedis = new Proxy(redis, {
+      get(target, prop) {
+        if (prop === 'status') return 'reconnecting';
+        const member = Reflect.get(target, prop);
+        return typeof member === 'function' ? member.bind(target) : member;
+      },
+    });
+    const request = { pool: boundedPool, redis: unavailableRedis, guard, assertionJwt, ownerInstanceId: 'core-replica-1', command: {
+      operationId,
+      confirmationId: createTestUuidV7(),
+      quoteId: q.quoteId,
+      quoteVersion: q.quoteVersion,
+      admissionAck: { policyVersion: q.admissionPolicy.version, acknowledgedGroupEligibility: true as const },
+    } };
+
+    expect(await coreSvc.createOrder(request)).toMatchObject({
+      ok: false, httpStatus: 503,
+      error: { code: 'BOOKING_TEMPORARILY_UNAVAILABLE', operationRef: { operationId } },
+    });
+    expect((await pool.query('SELECT 1 FROM booking_idempotency_records WHERE operation_id = $1', [operationId])).rowCount).toBe(0);
+    reserve = false;
+    const created = await coreSvc.createOrder(request);
+    expect(created).toMatchObject({ ok: true, httpStatus: 201 });
+    expect(await coreSvc.createOrder(request)).toEqual(created);
+    expect((await pool.query('SELECT status FROM booking_idempotency_records WHERE operation_id = $1', [operationId])).rows)
+      .toEqual([{ status: 'COMMITTED' }]);
+    expect((await pool.query('SELECT 1 FROM booking_showtime_seat_allocations WHERE showtime_id = $1', [showtimeId])).rowCount).toBe(1);
   });
 
   it('SC-01 & AC-04: concurrent overlapping seat sets yield 1 winner and 409 SEATS_UNAVAILABLE with 0 partial seats; disjoint sets both win', async () => {

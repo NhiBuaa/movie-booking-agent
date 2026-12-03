@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { setTimeout as wait } from 'node:timers/promises';
 import type pg from 'pg';
 import type { Redis } from 'ioredis';
 import {
@@ -41,6 +42,7 @@ import {
 } from './errors.ts';
 import {
   reclaimExpiredSubjectHoldTx,
+  REDIS_SEAT_LEASE_MS,
   releaseRedisSeatFastLocks,
   tryAcquireRedisSeatFastLocks,
 } from './hold-expiry.ts';
@@ -49,7 +51,7 @@ import {
   commitOperationOutcome,
   computeCanonicalBookingRequestHash,
   failOperationOutcome,
-  lookupMatchingTerminalOperation,
+  lookupMatchingOperationOutcome,
   lookupOperation,
 } from './operation-store.ts';
 import { inspectOrderPurchaseBoundary } from './purchase-readiness.ts';
@@ -69,8 +71,12 @@ import {
 } from './source-repository.ts';
 import { buildPricedTicketUnits } from './ticket-pricing.ts';
 import {
+  BOOKING_COMMIT_TAIL_RESERVE_MS,
+  BOOKING_TX_BUDGET_MS,
+  BookingSeatLeaseExpired,
   BookingTransactionError,
   runBookingWriteTransaction,
+  runWithHardDeadline,
   type BookingWriteTxFaultHooks,
 } from './transaction.ts';
 
@@ -339,6 +345,9 @@ export async function createOrder(params: {
     });
   }
   const cmd = parsedCmd.data;
+  const authorizationTimeout = params.guard.coreConfig.authorizeTimeoutMs ?? CORE_IDENTITY_AUTHORIZE_TIMEOUT_MS;
+  // A request shares the existing authorization, coordination and PostgreSQL budgets.
+  const requestDeadline = performance.now() + authorizationTimeout + REDIS_SEAT_LEASE_MS + BOOKING_TX_BUDGET_MS;
 
   // 1. Auth before claim (A-05 BOTH CREATE_HOLD & CREATE_ORDER on same claims)
   if (!params.assertionJwt || params.assertionJwt.trim().length === 0) {
@@ -408,7 +417,27 @@ export async function createOrder(params: {
     operationId: cmd.operationId,
     requestHash,
   };
-  const terminal = await lookupMatchingTerminalOperation(params.pool, operationKey);
+  const temporaryCoordinationFailure = () => buildBookingErrorResult({
+    code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
+    message: 'Chưa thể điều phối giữ ghế. Hãy tra cứu hoặc thử lại bằng cùng mã thao tác.',
+    operationRef: {
+      operationType: 'CREATE_ORDER',
+      operationId: cmd.operationId,
+      href: `/api/v1/booking/operations/CREATE_ORDER/${cmd.operationId}`,
+    },
+  });
+  const readWithinRequest = async <T>(read: () => Promise<T>): Promise<T | undefined> => {
+    const remaining = Math.floor(requestDeadline - performance.now());
+    if (remaining <= 0) return undefined;
+    try {
+      return await runWithHardDeadline(read(), remaining, 'Booking request deadline reached before a write.');
+    } catch (error) {
+      if (error instanceof BookingTransactionError) return undefined;
+      throw error;
+    }
+  };
+  const terminal = await readWithinRequest(() => lookupMatchingOperationOutcome(params.pool, operationKey));
+  if (terminal === undefined) return temporaryCoordinationFailure();
 
   const authorize = (action: 'CREATE_HOLD' | 'CREATE_ORDER' | 'READ_OWNED_RESOURCE', signal?: AbortSignal) =>
     params.guard.authorizeCoreRequest({
@@ -422,7 +451,8 @@ export async function createOrder(params: {
   const precedence = ['INVALID_AUTH_CLAIM', 'SESSION_REVOKED', 'AUTH_VERIFICATION_DEGRADED'] as const;
   let refusal: { action: (typeof actions)[number] | 'READ_OWNED_RESOURCE'; code: string } | undefined;
   if (terminal) {
-    const decision = await authorize('READ_OWNED_RESOURCE');
+    const decision = await readWithinRequest(() => authorize('READ_OWNED_RESOURCE'));
+    if (decision === undefined) return temporaryCoordinationFailure();
     if (decision.allowed) return replayTerminalResult<OrderView>(terminal, terminal.operation);
     refusal = { action: 'READ_OWNED_RESOURCE', code: decision.code };
   } else {
@@ -433,7 +463,7 @@ export async function createOrder(params: {
       timer = setTimeout(() => {
         controller.abort();
         resolve(degraded);
-      }, CORE_IDENTITY_AUTHORIZE_TIMEOUT_MS);
+      }, Math.max(0, Math.min(authorizationTimeout, requestDeadline - performance.now())));
     });
     const denials = await Promise.all(actions.map(async (action) => {
       const decision = await Promise.race([authorize(action, controller.signal).catch(() => degraded), timeout]);
@@ -470,7 +500,7 @@ export async function createOrder(params: {
   }
 
   // 2. Load quote & recompute source pricing digest OUTSIDE DB write lock (D04)
-  const quotePreRes = await params.pool.query<{
+  const quotePreRes = await readWithinRequest(() => params.pool.query<{
     quote_id: string;
     quote_version: number;
     kind: 'CREATE' | 'REVISE';
@@ -489,7 +519,8 @@ export async function createOrder(params: {
      FROM booking_quotes
      WHERE quote_id = $1`,
     [cmd.quoteId]
-  );
+  ));
+  if (quotePreRes === undefined) return temporaryCoordinationFailure();
   const preQuote = quotePreRes.rows[0] ?? null;
 
   let expectedLiveDigest: string | null = null;
@@ -497,17 +528,19 @@ export async function createOrder(params: {
   let preSeatIds: string[] = [];
 
   if (preQuote && preQuote.subject_user_id === localJwt.claims.sub && preQuote.kind === 'CREATE') {
-    const preShowtime = await loadShowtimeById(params.pool, preQuote.showtime_id);
+    const preShowtime = await readWithinRequest(() => loadShowtimeById(params.pool, preQuote.showtime_id));
+    if (preShowtime === undefined) return temporaryCoordinationFailure();
     if (preShowtime) {
-      const [{ seats: layoutSeats, pairs }, { ticketPricesBySeatType, activeCampaigns }] =
-        await Promise.all([
-          loadLayoutSeatsAndPairs(params.pool, preShowtime.layoutId),
-          loadPricingRulesAndCampaigns(
-            params.pool,
-            preShowtime.showtimeId,
-            preShowtime.pricingVersion
-          ),
-        ]);
+      const inputs = await readWithinRequest(() => Promise.all([
+        loadLayoutSeatsAndPairs(params.pool, preShowtime.layoutId),
+        loadPricingRulesAndCampaigns(
+          params.pool,
+          preShowtime.showtimeId,
+          preShowtime.pricingVersion
+        ),
+      ]));
+      if (inputs === undefined) return temporaryCoordinationFailure();
+      const [{ seats: layoutSeats, pairs }, { ticketPricesBySeatType, activeCampaigns }] = inputs;
       const preTickets = buildPricedTicketUnits({
         requestedSeatIds: preQuote.seat_ids_json,
         layoutSeats,
@@ -569,38 +602,78 @@ export async function createOrder(params: {
     }
   }
 
-  const coordination = params.redis && preShowtimeId
-    ? await tryAcquireRedisSeatFastLocks(params.redis, preShowtimeId, preSeatIds)
-    : null;
+  let reconciled: CoreBookingResult<OrderView | OperationView> | undefined;
+  const reconcileOperation = async (): Promise<boolean> => {
+    const read = await readWithinRequest(() => authorize('READ_OWNED_RESOURCE'));
+    if (read === undefined) {
+      reconciled = temporaryCoordinationFailure();
+    } else if (!read.allowed) {
+      reconciled = mapGuardDenialToBookingError(read.code);
+    } else {
+      const outcome = await readWithinRequest(() => lookupMatchingOperationOutcome(params.pool, operationKey, true));
+      if (outcome === undefined) {
+        reconciled = temporaryCoordinationFailure();
+      } else if (outcome) {
+        reconciled = outcome.operation.state === 'PROCESSING'
+          ? { ok: true, httpStatus: 202, data: outcome.operation }
+          : replayTerminalResult<OrderView>(outcome, outcome.operation);
+      }
+    }
+    return reconciled !== undefined;
+  };
+
+  const writeBudgetRemaining = () => Math.min(
+    BOOKING_TX_BUDGET_MS, Math.floor(requestDeadline - performance.now())
+  );
+  const coordinationDeadline = Math.min(
+    performance.now() + REDIS_SEAT_LEASE_MS, requestDeadline - BOOKING_TX_BUDGET_MS
+  );
+  let coordination: Awaited<ReturnType<typeof tryAcquireRedisSeatFastLocks>> | null = null;
   let fallback = false;
-  if (coordination && coordination.kind !== 'ACQUIRED') {
-    const read = await authorize('READ_OWNED_RESOURCE');
-    if (!read.allowed) return mapGuardDenialToBookingError(read.code);
-    const reconciled = await lookupMatchingTerminalOperation(params.pool, operationKey);
-    if (reconciled) return replayTerminalResult<OrderView>(reconciled, reconciled.operation);
-    if (coordination.kind === 'UNAVAILABLE' && !redisFallbackInUse.has(params.pool)) {
+  if (params.redis && preShowtimeId) {
+    const { redis } = params;
+    const showtimeId = preShowtimeId;
+    const acquire = () => tryAcquireRedisSeatFastLocks(
+      redis, showtimeId, preSeatIds, REDIS_SEAT_LEASE_MS, reconcileOperation, coordinationDeadline
+    );
+    coordination = await acquire();
+    const observedBusy = coordination.kind === 'BUSY';
+    if (observedBusy || coordination.kind === 'RETRY') {
+      if (await reconcileOperation()) return reconciled ?? temporaryCoordinationFailure();
+      const jitterLimit = Math.min(25, Math.floor(coordinationDeadline - performance.now()) - 1);
+      if (jitterLimit > 0) {
+        await wait(crypto.randomInt(1, jitterLimit + 1));
+        coordination = await acquire();
+      }
+    }
+    if (coordination.kind !== 'ACQUIRED') {
+      if (coordination.kind === 'RECONCILED' || await reconcileOperation()) {
+        return reconciled ?? temporaryCoordinationFailure();
+      }
+
+      // Shed instead of queueing. Keep one DB pool slot available to other work.
+      if (observedBusy || coordination.kind !== 'UNAVAILABLE' || redisFallbackInUse.has(params.pool)
+        || params.pool.waitingCount > 0
+        || params.pool.totalCount - params.pool.idleCount >= (params.pool.options.max ?? 10) - 1
+        || writeBudgetRemaining() <= BOOKING_COMMIT_TAIL_RESERVE_MS) {
+        return temporaryCoordinationFailure();
+      }
       redisFallbackInUse.add(params.pool);
       fallback = true;
-    } else {
-      return buildBookingErrorResult({
-        code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
-        message: 'Chưa thể điều phối giữ ghế. Hãy tra cứu hoặc thử lại bằng cùng mã thao tác.',
-        operationRef: {
-          operationType: 'CREATE_ORDER',
-          operationId: cmd.operationId,
-          href: `/api/v1/booking/operations/CREATE_ORDER/${cmd.operationId}`,
-        },
-      });
     }
   }
 
   let createdOrderMeta: { showtimeId: string; holdId: string } | null = null;
 
   try {
+    const writeBudget = writeBudgetRemaining();
+    if (writeBudget <= BOOKING_COMMIT_TAIL_RESERVE_MS) return temporaryCoordinationFailure();
     const txOutcome = await runBookingWriteTransaction<CoreBookingResult<OrderView | OperationView>>({
       pool: params.pool,
       guard: params.guard,
       claims: localJwt.claims,
+      budget: { totalBudgetMs: writeBudget },
+      seatLeaseExpiresAt: coordination?.kind === 'ACQUIRED' ? coordination.attempt.expiresAt : undefined,
       faultHooks: params.txFaultHooks,
       verifyBeforeCommit: async (tx) => {
         if (!createdOrderMeta) return;
@@ -1224,6 +1297,12 @@ export async function createOrder(params: {
 
     return txOutcome;
   } catch (err) {
+    if (err instanceof BookingSeatLeaseExpired && params.redis && coordination?.kind === 'ACQUIRED') {
+      await releaseRedisSeatFastLocks(params.redis, coordination.attempt);
+      coordination = null;
+      await reconcileOperation();
+      return reconciled ?? temporaryCoordinationFailure();
+    }
     if (err instanceof BookingAuditPersistenceError) {
       return buildBookingErrorResult({
         code: 'AUDIT_SOURCE_UNAVAILABLE',
