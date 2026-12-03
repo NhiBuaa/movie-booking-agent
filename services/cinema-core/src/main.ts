@@ -954,7 +954,7 @@ if (isMainModule) {
   }
   const pool = new Pool({ connectionString: databaseUrl });
   try {
-    await assertCinemaCoreSchema(pool, process.env.CINEMA_CORE_RUNTIME_DB_ROLE);
+    await assertCinemaCoreSchema(pool, process.env.CINEMA_CORE_RUNTIME_DB_ROLE || 'cinema_core_app');
   } catch (error) {
     await pool.end();
     throw error;

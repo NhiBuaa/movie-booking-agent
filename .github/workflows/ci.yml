@@ -187,10 +187,31 @@ jobs:
       - name: Verify Identity CDC scope and mock email delivery
         run: node infra/debezium/identity-cdc-smoke.mjs
 
-      - name: Verify Cinema Core migration foundation and production startup
+      - name: Check out approved Cinema Core rollback baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: c45b6b588f6e1615383afa5d72cb3408b92df2ad
+          path: .core-migration-rollback
+          persist-credentials: false
+
+      - name: Build the pinned rollback binary
+        working-directory: .core-migration-rollback
+        run: |
+          revision=$(git rev-parse HEAD)
+          test "$revision" = c45b6b588f6e1615383afa5d72cb3408b92df2ad
+          docker build --target prd -f services/cinema-core/Dockerfile \
+            --label "org.opencontainers.image.revision=$revision" \
+            --iidfile "$RUNNER_TEMP/cinema-core-rollback.iid" .
+          image=$(cat "$RUNNER_TEMP/cinema-core-rollback.iid")
+          printf 'Rollback source SHA: %s\nRollback image ID: %s\n' "$revision" "$image"
+          printf 'CINEMA_CORE_MIGRATION_ROLLBACK_IMAGE=%s\n' "$image" >> "$GITHUB_ENV"
+
+      - name: Verify Cinema Core migration foundation, production startup and binary rollback
         env:
           CINEMA_CORE_MIGRATION_TEST_IMAGE: d01-ci-production-cinema-core
-        run: npm run test:migrations --workspace=@platform/cinema-core
+        run: |
+          test -n "$CINEMA_CORE_MIGRATION_ROLLBACK_IMAGE"
+          npm run test:migrations --workspace=@platform/cinema-core -- --reporter=verbose
 
       - name: Run Cinema Core Identity revocation integration tests
         run: npm exec --workspace=@platform/cinema-core -- vitest run tests/integration/revocation-sync.test.ts tests/integration/booking-vs-revocation-races.test.ts

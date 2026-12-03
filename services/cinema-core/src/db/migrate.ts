@@ -3,9 +3,11 @@ import { pathToFileURL } from 'node:url';
 import { Pool } from 'pg';
 import { z } from 'zod';
 import { runCinemaCoreMigrations } from '../infrastructure/migrate.ts';
+import { revocationHistorySchema } from '../infrastructure/migration-revocations.ts';
 
 const legacyEvidenceSchema = z.strictObject({
   database: z.string().min(1),
+  revocationHistory: revocationHistorySchema.optional(),
   migrations: z.array(z.strictObject({
     id: z.string().min(1),
     checksum: z.string().regex(/^[0-9a-f]{64}$/),

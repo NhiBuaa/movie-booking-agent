@@ -20,6 +20,7 @@ const history = [
 const runDocker = promisify(execFile);
 const productionImage = process.env.CINEMA_CORE_MIGRATION_TEST_IMAGE;
 const rollbackImage = process.env.CINEMA_CORE_MIGRATION_ROLLBACK_IMAGE;
+const rollbackBase = 'c45b6b588f6e1615383afa5d72cb3408b92df2ad';
 
 describe('B-01 T005 — shared Cinema Core migration foundation', () => {
   let network: StartedNetwork | undefined;
@@ -32,12 +33,13 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
 
   beforeAll(async () => {
     let postgres = new PostgreSqlContainer('postgres:16-alpine');
-    if (productionImage) {
+    if (productionImage || rollbackImage) {
       network = await new Network().start();
       postgres = postgres.withNetwork(network).withNetworkAliases('core-db');
     }
     container = await postgres.start();
     admin = new pg.Pool({ connectionString: container.getConnectionUri() });
+    await admin.query('CREATE ROLE fixture_migration_owner; CREATE ROLE fixture_owner_bridge');
   });
 
   beforeEach(async () => {
@@ -102,10 +104,12 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
       (user_id, min_valid_session_epoch, last_revocation_seq, revoked_at) VALUES ($1, 3, 11, now())`, [subject]);
     await pool.query(`INSERT INTO core_identity_session_revocations
       (session_id, user_id, last_revocation_seq, revoked_at, retain_until)
-      VALUES ($1, $2, 12, now(), now() + interval '1 hour')`, [session, subject]);
+      VALUES ($1, $2, 12, now(), now() + interval '24 hours')`, [session, subject]);
     await pool.query(`INSERT INTO core_applied_revocation_seqs
       (revocation_seq, user_id, min_valid_session_epoch, revoked_session_id)
       VALUES (11, $1, 3, NULL), (12, $1, NULL, $2)`, [subject, session]);
+    await pool.query(`INSERT INTO core_applied_revocation_seqs (revocation_seq, user_id, min_valid_session_epoch)
+      SELECT seq, $1, 3 FROM generate_series(1, 10) AS seq`, [subject]);
     return readIdentityHistory();
   }
 
@@ -179,6 +183,118 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
     await pool.query("UPDATE schema_migrations SET checksum = repeat('0',64) WHERE version = 4");
     await expect(migrations.assertCinemaCoreSchema(pool)).rejects.toThrow(/checksum/i);
     await expect(migrations.runCinemaCoreMigrations(pool)).rejects.toThrow(/checksum/i);
+  });
+
+  it.each([
+    ['missing epoch projection', 'DELETE FROM core_identity_revocations'],
+    ['epoch behind the applied event', 'UPDATE core_identity_revocations SET min_valid_session_epoch = 2'],
+    ['missing live SID projection', 'DELETE FROM core_identity_session_revocations'],
+    ['SID projected for another subject', "UPDATE core_identity_session_revocations SET user_id = '00000000-0000-4000-8000-000000000099'"],
+    ['SID retention shortened', "UPDATE core_identity_session_revocations SET retain_until = revoked_at + interval '1 hour'"],
+    ['unproved contiguous checkpoint', 'DELETE FROM core_applied_revocation_seqs WHERE revocation_seq = 7'],
+    ['next contiguous event ahead of checkpoint', 'UPDATE core_revocation_sync_state SET last_applied_source_seq = 11'],
+    ['projection sequence for another event', 'UPDATE core_identity_revocations SET last_revocation_seq = 12'],
+  ])('R01 rejects %s without changing data or the legacy ledger', async (_case, change) => {
+    await legacy([1, 2, 3, 4]);
+    await seedIdentityHistory();
+    await pool.query('UPDATE core_revocation_sync_state SET last_applied_source_seq = 12, last_acked_to_identity_seq = 11, target_source_watermark = 13');
+    await pool.query(change);
+    const readLegacyLedger = async () => (await pool.query('SELECT * FROM schema_migrations ORDER BY id')).rows;
+    const before = await readLegacyLedger();
+    const identityBefore = await readIdentityHistory();
+    await expect(migrations.runCinemaCoreMigrations(pool, evidence([1, 2, 3, 4]))).rejects.toThrow(/revocation data/i);
+    expect(await readLegacyLedger()).toEqual(before);
+    expect(await readIdentityHistory()).toEqual(identityBefore);
+  });
+
+  it('R01 allows authorized sequence-prefix pruning and a proved expired SID', async () => {
+    await legacy([4]);
+    await seedIdentityHistory();
+    await pool.query(`INSERT INTO core_applied_revocation_seqs (revocation_seq, user_id, min_valid_session_epoch)
+      SELECT seq, '00000000-0000-4000-8000-000000000001', 3 FROM generate_series(13, 10004) AS seq`);
+    await pool.query('UPDATE core_identity_revocations SET last_revocation_seq = 10004');
+    await pool.query('UPDATE core_revocation_sync_state SET last_applied_source_seq = 10004, last_acked_to_identity_seq = 10004, target_source_watermark = 10004');
+    await pool.query('DELETE FROM core_applied_revocation_seqs WHERE revocation_seq < 4');
+    await pool.query(`UPDATE core_applied_revocation_seqs SET applied_at = '2025-01-01T00:01:00Z' WHERE revocation_seq = 12;
+      UPDATE core_identity_session_revocations SET revoked_at = '2025-01-01T00:00:00Z', retain_until = '2025-01-02T00:00:00Z';
+      DELETE FROM core_identity_session_revocations`);
+    const before = await readIdentityHistory();
+    const proof = {
+      ...evidence([4]),
+      revocationHistory: {
+        prunedSids: [{
+          throughSeq: '12',
+          userId: '00000000-0000-4000-8000-000000000001',
+          sessionId: '00000000-0000-4000-8000-000000000002',
+          revokedAt: '2025-01-01T00:00:00Z',
+          retainUntil: '2025-01-02T00:00:00Z',
+          source: 'isolated fixture: Identity logout record and Core retention audit',
+        }],
+      },
+    };
+    await expect(migrations.runCinemaCoreMigrations(pool, evidence([4]))).rejects.toThrow(/revocation data/i);
+    await migrations.runCinemaCoreMigrations(pool, proof);
+    expect(await readIdentityHistory()).toEqual(before);
+  });
+
+  it('R01 admits a separately proved trusted reseed prefix and validates its surviving history', async () => {
+    await legacy([4]);
+    await seedIdentityHistory();
+    await pool.query('DELETE FROM core_applied_revocation_seqs WHERE revocation_seq <= 10');
+    await pool.query('UPDATE core_revocation_sync_state SET last_applied_source_seq = 12, last_acked_to_identity_seq = 11, target_source_watermark = 13');
+    const proof = {
+      ...evidence([4]),
+      revocationHistory: { trustedReseed: { throughSeq: '10', source: 'isolated fixture: approved snapshot reconciliation at 10' } },
+    };
+    const before = await readIdentityHistory();
+    await expect(migrations.runCinemaCoreMigrations(pool, evidence([4]))).rejects.toThrow(/revocation data/i);
+    await migrations.runCinemaCoreMigrations(pool, proof);
+    expect(await readIdentityHistory()).toEqual(before);
+  });
+
+  it.each([
+    ['table owner', (role: string) => `ALTER TABLE public.cinemas OWNER TO ${role}`, true],
+    ['direct owner membership', (role: string) => `GRANT fixture_migration_owner TO ${role}`, true],
+    ['indirect owner membership', (role: string) => `GRANT fixture_migration_owner TO fixture_owner_bridge; GRANT fixture_owner_bridge TO ${role}`, true],
+    ['column-only ledger write', (role: string) => `GRANT UPDATE (legacy_source) ON public.schema_migrations TO ${role}`, true],
+    ['ledger write via PUBLIC', () => 'GRANT DELETE ON public.schema_migrations TO PUBLIC', true],
+    ['missing business DML', (role: string) => `REVOKE DELETE ON public.discovery_signals FROM ${role}`, false],
+    ['business trigger privilege', (role: string) => `GRANT TRIGGER ON public.cinemas TO ${role}`, true],
+  ] as const)('R02 rejects runtime %s despite a compatible schema', async (_case, alter, rejectMigration) => {
+    const role = `fixture_runtime_${nextDatabase}`;
+    await pool.query(`CREATE ROLE ${role} LOGIN PASSWORD 'local_fixture_role'`);
+    await migrations.runCinemaCoreMigrations(pool, undefined, { runtimeRole: role });
+    await pool.query(`ALTER TABLE public.cinemas OWNER TO fixture_migration_owner; ${alter(role)}`);
+    const runtime = new URL(connectionString);
+    runtime.username = role;
+    runtime.password = 'local_fixture_role';
+    const runtimePool = new pg.Pool({ connectionString: runtime.toString() });
+    try {
+      if (rejectMigration) {
+        await expect(migrations.runCinemaCoreMigrations(pool, undefined, { runtimeRole: role })).rejects.toThrow(/runtime/i);
+      }
+      await expect(migrations.assertCinemaCoreSchema(runtimePool, role)).rejects.toThrow(/runtime/i);
+    } finally {
+      await runtimePool.end();
+    }
+  });
+
+  it('R02 provisions an existing runtime login on a legacy Core database', async () => {
+    const role = 'fixture_legacy_runtime';
+    await pool.query(`CREATE ROLE ${role} LOGIN PASSWORD 'local_fixture_role'`);
+    await legacy([1, 2, 3, 4]);
+    await migrations.runCinemaCoreMigrations(pool, evidence([1, 2, 3, 4]), { runtimeRole: role });
+    const runtime = new URL(connectionString);
+    runtime.username = role;
+    runtime.password = 'local_fixture_role';
+    const runtimePool = new pg.Pool({ connectionString: runtime.toString() });
+    try {
+      await migrations.assertCinemaCoreSchema(runtimePool, role);
+      await runtimePool.query("INSERT INTO public.cinemas (cinema_id, slug, name, city, address) VALUES ('runtime', 'runtime', 'Runtime', 'City', 'Address')");
+      await expect(runtimePool.query('ALTER TABLE public.cinemas ADD COLUMN unexpected text')).rejects.toMatchObject({ code: '42501' });
+    } finally {
+      await runtimePool.end();
+    }
   });
 
   it('MIG-07 serializes two independent runner connections', async () => {
@@ -267,27 +383,36 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
       }
     }
 
-    await expect(runImage(['node', 'dist/main.js'], env)).rejects.toThrow(/schema/i);
+    await pool.query("CREATE ROLE core_migration_login LOGIN PASSWORD 'local_fixture_migrator'");
+    await pool.query("CREATE ROLE core_runtime LOGIN PASSWORD 'local_fixture_role'");
+    await pool.query(`ALTER DATABASE ${database} OWNER TO core_migration_login`);
+    const migratorUrl = new URL(ownerUrl);
+    migratorUrl.username = 'core_migration_login';
+    migratorUrl.password = 'local_fixture_migrator';
+    const runtimeUrl = new URL(ownerUrl);
+    runtimeUrl.username = 'core_runtime';
+    runtimeUrl.password = 'local_fixture_role';
+    await expect(runImage(['node', 'dist/main.js'], {
+      ...env, CINEMA_CORE_DATABASE_URL: runtimeUrl.toString(),
+    })).rejects.toThrow(/schema is incompatible/);
     expect((await pool.query("SELECT to_regclass('public.schema_migrations') AS ledger")).rows).toEqual([{ ledger: null }]);
     await expect(runImage(['node', 'dist/db/migrate.js'], {
       CINEMA_CORE_DATABASE_URL: ownerUrl.toString(), SEED_D01_FIXTURES: 'true',
     })).rejects.toThrow(/NODE_ENV=development/);
     expect((await pool.query("SELECT to_regclass('public.schema_migrations') AS ledger")).rows).toEqual([{ ledger: null }]);
 
-    await pool.query("CREATE ROLE core_runtime LOGIN PASSWORD 'local_fixture_role'");
     const migrationArgs = ['node', 'dist/db/migrate.js'];
     const migrationVariables = {
-      CINEMA_CORE_MIGRATION_DATABASE_URL: ownerUrl.toString(),
+      CINEMA_CORE_MIGRATION_DATABASE_URL: migratorUrl.toString(),
       CINEMA_CORE_RUNTIME_DB_ROLE: 'core_runtime',
     };
     expect((await runImage(migrationArgs, migrationVariables)).stdout).toContain(history[3][0]);
     expect((await runImage(migrationArgs, migrationVariables)).stdout).toContain('Migrations applied: []');
     expect(await ledger()).toHaveLength(4);
+    expect((await pool.query("SELECT tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = 'schema_migrations'")).rows)
+      .toEqual([{ tableowner: 'core_migration_login' }]);
     expect((await pool.query('SELECT count(*)::int AS count FROM public.cinemas')).rows).toEqual([{ count: 0 }]);
 
-    const runtimeUrl = new URL(ownerUrl);
-    runtimeUrl.username = 'core_runtime';
-    runtimeUrl.password = 'local_fixture_role';
     const hostRuntimeUrl = new URL(connectionString);
     hostRuntimeUrl.username = runtimeUrl.username;
     hostRuntimeUrl.password = runtimeUrl.password;
@@ -303,6 +428,11 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
       .withNetwork(network!).withNetworkAliases('core-redis')
       .withWaitStrategy(Wait.forLogMessage('Ready to accept connections')).start();
     try {
+      await pool.query('REVOKE DELETE ON public.discovery_signals FROM core_runtime');
+      await expect(runImage(['node', 'dist/main.js'], {
+        ...env, CINEMA_CORE_DATABASE_URL: runtimeUrl.toString(),
+      })).rejects.toThrow(/lacks required schema, business table or ledger privileges/);
+      await runImage(migrationArgs, migrationVariables);
       const start = (image: string, variables: Record<string, string>) => new GenericContainer(image)
         .withNetwork(network!).withEnvironment(variables)
         .withExposedPorts(4022).withWaitStrategy(Wait.forHttp('/readyz', 4022))
@@ -310,25 +440,66 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
 
       const current = await start(productionImage!, { ...env, CINEMA_CORE_DATABASE_URL: runtimeUrl.toString() });
       await current.stop();
-      if (rollbackImage) {
-        // The previous executable runs the legacy startup check with its old owner DSN.
-        // Quiesce the new migration job throughout this rollback rehearsal.
-        await pool.query("UPDATE core_revocation_sync_state SET target_source_watermark = 25");
-        const before = await ledger();
-        const legacyApp = await start(rollbackImage, {
-          ...env, CINEMA_CORE_DATABASE_URL: ownerUrl.toString(),
-        });
-        await legacyApp.stop();
-        expect(await ledger()).toEqual(before);
-        expect((await pool.query('SELECT target_source_watermark FROM core_revocation_sync_state')).rows)
-          .toEqual([{ target_source_watermark: '25' }]);
-      }
     } finally {
       await redis.stop();
     }
   }, 120_000);
 
-  it('MIG-12/13 preserves the old Discovery ledger reader and Identity data over app rollback/replay', async () => {
+  it.skipIf(!rollbackImage)('MIG-12/R03 boots the pinned base binary after upgrading the same legacy DB', async () => {
+    const { stdout } = await runDocker('docker', ['image', 'inspect', rollbackImage!, '--format', '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}']);
+    const [imageId, revision] = stdout.trim().split(/\s+/);
+    expect(imageId).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(revision).toBe(rollbackBase);
+    console.info(`MIG-12 rollback binary: revision=${revision} image=${imageId}`);
+
+    await legacy([1, 2, 3, 4]);
+    await seedIdentityHistory();
+    await pool.query('UPDATE core_revocation_sync_state SET last_applied_source_seq = 12, last_acked_to_identity_seq = 11, target_source_watermark = 13');
+    await pool.query("INSERT INTO cinemas (cinema_id, slug, name, city, address) VALUES ('rollback-cinema', 'rollback-cinema', 'Preserved Cinema', 'City', 'Address')");
+    const oldLedger = (await pool.query('SELECT id, applied_at FROM schema_migrations ORDER BY id')).rows;
+    const identity = await readIdentityHistory();
+    const cinemas = (await pool.query('SELECT * FROM cinemas')).rows;
+    await migrations.runCinemaCoreMigrations(pool, evidence([1, 2, 3, 4]));
+    await migrations.assertCinemaCoreSchema(pool);
+    const upgraded = await ledger();
+    expect(upgraded.slice(0, 3).map(({ id, applied_at }) => ({ id, applied_at }))).toEqual(oldLedger);
+
+    const ownerUrl = new URL(connectionString);
+    ownerUrl.host = 'core-db:5432';
+    const redis = await new GenericContainer('redis:7-alpine')
+      .withNetwork(network!).withNetworkAliases('core-redis')
+      .withWaitStrategy(Wait.forLogMessage('Ready to accept connections')).start();
+    try {
+      const internalKey = 'fixture-only-core-key-long-enough';
+      const app = await new GenericContainer(imageId)
+        .withNetwork(network!).withEnvironment({
+          CINEMA_CORE_DATABASE_URL: ownerUrl.toString(),
+          INTERNAL_SERVICE_KEY: internalKey,
+          DISCOVERY_REDIS_URL: 'redis://core-redis:6379',
+        })
+        .withExposedPorts(4022).withWaitStrategy(Wait.forHttp('/readyz', 4022))
+        .withStartupTimeout(30_000).start();
+      try {
+        const response = await fetch(
+          `http://${app.getHost()}:${app.getMappedPort(4022)}/internal/public/cinemas`,
+          { headers: { 'x-internal-service-key': internalKey }, signal: AbortSignal.timeout(5000) },
+        );
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ cinemas: [{ name: 'Preserved Cinema' }] });
+      } finally {
+        await app.stop();
+      }
+    } finally {
+      await redis.stop();
+    }
+    await migrations.assertCinemaCoreSchema(pool);
+    expect(await ledger()).toEqual(upgraded);
+    expect(await readIdentityHistory()).toEqual(identity);
+    expect((await pool.query('SELECT * FROM cinemas')).rows).toEqual(cinemas);
+    console.info('MIG-12 rollback binary passed the Discovery probe and pre/post persistence checks.');
+  }, 120_000);
+
+  it('MIG-13 preserves the old Discovery ledger reader and Identity data on engine replay', async () => {
     await legacy([1, 2, 3, 4]);
     await migrations.runCinemaCoreMigrations(pool, evidence([1, 2, 3, 4]));
     const stateBefore = (await pool.query('SELECT * FROM core_revocation_sync_state')).rows;

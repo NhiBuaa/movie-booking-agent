@@ -5,7 +5,15 @@
 ## Khởi động và phân quyền
 
 - Compose chạy `cinema-core-migrate` một lần rồi mới khởi động `cinema-core`. Runtime dùng `CINEMA_CORE_DATABASE_URL` theo vai trò `cinema_core_app`. Job dùng `CINEMA_CORE_MIGRATION_DATABASE_URL` theo vai trò chủ sở hữu `cinema_core_owner`. Cả hai trỏ cùng DB Core. Recovery fence dùng kết nối riêng.
-- Runtime có quyền đọc ledger và DML trên các bảng trong manifest. Startup xác minh ledger, fingerprint schema và bản ghi trạng thái đồng bộ Identity trước khi lắng nghe HTTP.
+
+| Đối tượng | Vai trò migration | Vai trò runtime |
+| --- | --- | --- |
+| Database Core, schema `public`, đối tượng do Core sở hữu | Owner/DDL theo cấu hình triển khai | `CONNECT` và `USAGE` schema, không có quyền tạo đối tượng bền hoặc sử dụng quyền của owner trực tiếp hay qua role khác |
+| Bảng nghiệp vụ trong manifest | Chạy migration, cấp quyền cần thiết | `SELECT`, `INSERT`, `UPDATE`, `DELETE` |
+| `public.schema_migrations` | Quản lý lịch sử | `SELECT` |
+
+Startup kiểm đúng vai trò DB (mặc định `cinema_core_app`), chủ sở hữu đối tượng, quyền từ membership và ACL hiệu lực, ledger/fingerprint và sync-state singleton trước khi lắng nghe HTTP. Nếu lỗi quyền ở DB legacy, DBA đối chiếu owner, quyền qua role trung gian, `PUBLIC` và ACL cấp cột. DBA chuyển ownership hoặc thu hồi quyền dư theo quy trình được duyệt. Job chỉ thêm các GRANT cần thiết sau khi qua kiểm tra quyền cấm.
+
 - Với local ngoài Compose, đặt DSN migration rồi chạy `npm run db:migrate --workspace=@platform/cinema-core`. CLI cũ tiếp tục nhận `CINEMA_CORE_DATABASE_URL` khi thiếu biến migration. Nếu dùng vai trò runtime riêng đã có quyền `CONNECT`, đặt `CINEMA_CORE_RUNTIME_DB_ROLE` cho job migration và lúc khởi động.
 - Job dev có thể đặt `NODE_ENV=development` và `SEED_D01_FIXTURES=true` để nạp dữ liệu Discovery sau migration. Image production chạy `node dist/db/migrate.js` và từ chối cấu hình seed.
 
@@ -31,6 +39,15 @@
 4. Cho CLI đọc JSON qua `CINEMA_CORE_LEGACY_MIGRATION_EVIDENCE_FILE`. Với Compose, chạy job riêng cùng file mount chỉ đọc và đặt seed thành `false` khi nâng dữ liệu có sẵn. Engine kiểm tên DB, danh sách, checksum, fingerprint và dữ liệu thu hồi. 0001–0003 giữ `applied_at` lịch sử. Với 0004 ngoài ledger, `applied_at` ghi thời điểm adoption và `legacy_source` lưu tham chiếu lịch sử.
 5. Đối chiếu ledger và dữ liệu với backup, sau đó kiểm startup qua `/readyz`. Nếu báo schema dở dang, thiếu bằng chứng hoặc checksum lệch, giữ DB để điều tra. Việc xóa ledger hay chạy lại SQL lịch sử có thể làm mất bằng chứng.
 
+### Bằng chứng dữ liệu thu hồi 0004
+
+Áp dụng [A-05, mô hình dữ liệu Core](../05-specs/008-password-recovery/data-model.md), mục 4.1–4.4. Engine kiểm ACK nằm trong checkpoint, chuỗi áp dụng đến checkpoint không thiếu ngoài phần tiền tố cho phép và đối chiếu subject, sequence, epoch cùng SID giữa lịch sử còn giữ và projection. Sự kiện đến lệch thứ tự vẫn có thể được project trước khi checkpoint tiến. Engine không đánh giá lại heartbeat hay nâng trạng thái đồng bộ trong migration.
+
+- Lịch sử sequence có thể thiếu dòng ở dưới `last_applied_source_seq - 10000`. Đối chiếu các epoch/SID không còn căn cứ cục bộ với snapshot hoặc biên bản Identity/Core ở bước 2.
+- Nếu dòng apply SID còn tồn tại nhưng dấu chặn SID đã dọn, thêm mục vào `revocationHistory.prunedSids`. Mỗi mục có `throughSeq` là chuỗi số thứ tự sự kiện cuối của SID đã dọn, `userId`, `sessionId`, `revokedAt`, `retainUntil` là thời gian ISO có múi giờ, và `source` trỏ tới hồ sơ nguồn và dọn. Engine kiểm lại subject/SID/sequence, hạn giữ tối thiểu 24 giờ, hạn đã qua theo đồng hồ DB và sequence đã nằm trong checkpoint.
+- Khi đã hoàn thành trusted reseed theo thẩm quyền Identity/Core, `revocationHistory.trustedReseed` nhận `throughSeq` là chuỗi số thứ tự snapshot cùng `source` trỏ đến biên bản xác minh projection và checkpoint cho đúng DB. Engine kiểm tiếp lịch sử còn lại. Trạng thái `410` hay checkpoint hiện tại tự nó chưa đủ căn cứ. File evidence là đầu vào do vận hành kiểm chứng, không xác thực thay hồ sơ Identity/Core.
+- Giữ file evidence và hồ sơ nguồn trong kho vận hành được cấp quyền. Ledger giữ tham chiếu nguồn. Khi thiếu bằng chứng hoặc có sai lệch, dừng để Identity/Core xử lý phục hồi, sau đó mới thử adoption lại.
+
 ## Quay lui ứng dụng
 
 Dừng job migration trong lúc quay lui và giữ schema cùng ledger đã nâng. Bản Discovery cũ đọc theo cột `id` vẫn nhận đủ 0001–0003. Nếu buộc quay về phiên bản có runner nhúng, chỉ dùng DB đã đủ bốn migration, giữ quyền legacy trong cửa sổ quay lui cô lập và chặn job migration chạy song song. Bật lại quy trình một job khi triển khai phiên bản mới. Khi có DDL nghiệp vụ mới, nghiệm thu khả năng quay lui riêng trước cutover.
@@ -39,4 +56,4 @@ Dừng job migration trong lúc quay lui và giữ schema cùng ledger đã nân
 
 Core/B-01 sở hữu manifest và chốt ID tiếp theo sau khi đối chiếu `main` và các nhánh đang làm. B-01 T011 ghép DDL nghiệp vụ. Combo và Voucher giao phần schema theo owner và tái sử dụng suite nâng cấp. Khi thêm migration, ghim byte SQL và fingerprint PostgreSQL, cập nhật các fingerprint bị tác động, quyền runtime của đối tượng mới và kiểm cả DB sạch lẫn upgrade từ chuỗi trước.
 
-Bộ [kiểm thử migration](../../services/cinema-core/tests/integration/booking-migrations.test.ts) dùng PostgreSQL cô lập. Đặt `CINEMA_CORE_MIGRATION_TEST_IMAGE` để chạy ca production CLI/startup và `CINEMA_CORE_MIGRATION_ROLLBACK_IMAGE` để kiểm startup bản cũ trên cùng DB. Chạy bằng `npm run test:migrations --workspace=@platform/cinema-core`.
+Bộ [kiểm thử migration](../../services/cinema-core/tests/integration/booking-migrations.test.ts) dùng PostgreSQL cô lập. Đặt `CINEMA_CORE_MIGRATION_TEST_IMAGE` để kiểm production CLI/startup. Ca rollback độc lập nhận `CINEMA_CORE_MIGRATION_ROLLBACK_IMAGE`, dựng target `prd` từ base `c45b6b588f6e1615383afa5d72cb3408b92df2ad` với nhãn `org.opencontainers.image.revision` bằng SHA đó. CI ghi image ID và dùng chính ID để chạy binary cũ, kiểm tuyến đọc rạp, đối chiếu schema, ledger và dữ liệu trước/sau. Chạy bằng `npm run test:migrations --workspace=@platform/cinema-core`.

@@ -6,11 +6,14 @@ import {
   versionedLedgerFingerprint,
 } from './migration-manifest.ts';
 import { inspectMigrationSchema, sha256 } from './migration-schema.ts';
+import { assertRuntimeTableAccess, assertSafeRuntimeRole, grantRuntimeAccess } from './migration-privileges.ts';
+import { verifyRevocationData, type RevocationHistoryEvidence } from './migration-revocations.ts';
 
 type Migration = (typeof cinemaCoreMigrationManifest)[number];
 
 export interface LegacyMigrationEvidence {
   database: string;
+  revocationHistory?: RevocationHistoryEvidence;
   migrations: { id: string; checksum: string; source: string }[];
 }
 
@@ -139,27 +142,6 @@ async function inspectHistory(client: PoolClient, ledger: Awaited<ReturnType<typ
   return untracked;
 }
 
-async function verifyRevocationData(client: PoolClient) {
-  const { rows } = await client.query<{ valid: boolean }>(`
-    SELECT EXISTS (
-      SELECT 1 FROM public.core_revocation_sync_state
-      WHERE singleton_id = 1 AND last_applied_source_seq >= 0
-        AND last_acked_to_identity_seq BETWEEN 0 AND last_applied_source_seq
-        AND target_source_watermark >= 0
-    ) AND NOT EXISTS (
-      SELECT 1 FROM public.core_identity_revocations
-      WHERE min_valid_session_epoch < 0 OR last_revocation_seq <= 0
-    ) AND NOT EXISTS (
-      SELECT 1 FROM public.core_applied_revocation_seqs
-      WHERE revocation_seq <= 0 OR min_valid_session_epoch < 0
-         OR (min_valid_session_epoch IS NULL) = (revoked_session_id IS NULL)
-    ) AND NOT EXISTS (
-      SELECT 1 FROM public.core_identity_session_revocations WHERE last_revocation_seq <= 0
-    ) AS valid
-  `);
-  if (!rows[0]?.valid) throw new Error('Cinema Core legacy revocation data is incomplete or inconsistent.');
-}
-
 async function validateEvidence(
   client: PoolClient,
   evidence: LegacyMigrationEvidence | undefined,
@@ -181,7 +163,18 @@ async function validateEvidence(
     if (proof.checksum !== entry.checksum) throw new Error(`Legacy evidence checksum mismatch for ${entry.id}.`);
     sources.set(entry.id, proof.source.trim());
   }
-  if (sources.has(identityMigration)) await verifyRevocationData(client);
+  if (sources.has(identityMigration)) {
+    await client.query(`LOCK TABLE public.core_identity_revocations, public.core_applied_revocation_seqs,
+      public.core_revocation_sync_state, public.core_identity_session_revocations IN SHARE MODE`);
+    await verifyRevocationData(client, evidence.revocationHistory);
+    const recoverySources = [
+      evidence.revocationHistory?.trustedReseed?.source,
+      ...new Set(evidence.revocationHistory?.prunedSids?.map((entry) => entry.source)),
+    ].filter(Boolean);
+    sources.set(identityMigration, [sources.get(identityMigration), ...recoverySources].join(' | '));
+  } else if (evidence.revocationHistory) {
+    throw new Error('Cinema Core legacy revocation evidence requires legacy migration 0004.');
+  }
   return sources;
 }
 
@@ -219,22 +212,6 @@ async function reconcileLedger(client: PoolClient, evidence: LegacyMigrationEvid
   return (await readLedger(client)).rows;
 }
 
-async function grantRuntimeAccess(client: PoolClient, role: string) {
-  const { rows } = await client.query<{ role: string; allowed: boolean }>(`
-    SELECT quote_ident($1) AS role,
-           NOT pg_has_role($1, current_user, 'MEMBER')
-             AND NOT has_schema_privilege($1, 'public', 'CREATE') AS allowed
-  `, [role]);
-  if (!rows[0]?.allowed) throw new Error('Cinema Core runtime role must lack migration permissions.');
-  const identifier = rows[0].role;
-  const tables = cinemaCoreMigrationManifest.flatMap((entry) => entry.tables)
-    .map((name) => `public.${name}`).join(', ');
-  await client.query(`GRANT USAGE ON SCHEMA public TO ${identifier}`);
-  await client.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ${tables} TO ${identifier}`);
-  await client.query(`REVOKE ALL ON public.schema_migrations FROM ${identifier}`);
-  await client.query(`GRANT SELECT ON public.schema_migrations TO ${identifier}`);
-}
-
 export async function runCinemaCoreMigrations(
   database: Pool | string,
   evidence?: LegacyMigrationEvidence,
@@ -245,7 +222,16 @@ export async function runCinemaCoreMigrations(
   const pool = typeof database === 'string' ? new Pool({ connectionString: database }) : database;
   try {
     return await withConnection(pool, false, async (client) => {
-      const existing = await inTransaction(client, () => reconcileLedger(client, evidence));
+      const existing = await inTransaction(client, async () => {
+        if (runtimeRole) {
+          const { rows } = await client.query<{ separate: boolean }>(
+            "SELECT NOT pg_has_role($1::name, current_user, 'MEMBER') AS separate", [runtimeRole],
+          );
+          if (!rows[0]?.separate) throw new Error('Cinema Core runtime database role can use the migration role.');
+          await assertSafeRuntimeRole(client, runtimeRole);
+        }
+        return reconcileLedger(client, evidence);
+      });
       const applied: string[] = [];
       for (const { entry, sql: statement } of sql) {
         if (existing.has(entry.id)) continue;
@@ -271,20 +257,18 @@ export async function runCinemaCoreMigrations(
 export async function assertCinemaCoreSchema(pool: Pool, runtimeRole?: string): Promise<void> {
   await loadSql();
   await withConnection(pool, true, (client) => inTransaction(client, async () => {
-    if (runtimeRole) {
-      const { rows } = await client.query<{ allowed: boolean }>(`
-        SELECT current_user = $1
-          AND NOT has_schema_privilege('public', 'CREATE')
-          AND NOT has_table_privilege(to_regclass('public.schema_migrations'), 'INSERT,UPDATE,DELETE,TRUNCATE')
-          AS allowed
-      `, [runtimeRole]);
-      if (!rows[0]?.allowed) throw new Error('Cinema Core schema or runtime database role is incompatible.');
+    if (runtimeRole && (await client.query('SELECT current_user = $1 AS matches', [runtimeRole])).rows[0]?.matches !== true) {
+      throw new Error('Cinema Core schema or runtime database role is incompatible.');
     }
     const ledger = await readLedger(client);
     if (ledger.layout !== 'versioned' || ledger.rows.size !== cinemaCoreMigrationManifest.length) {
       throw new Error('Cinema Core schema is incompatible. Run the migration CLI before starting the service.');
     }
     await inspectHistory(client, ledger);
+    if (runtimeRole) {
+      await assertSafeRuntimeRole(client, runtimeRole);
+      await assertRuntimeTableAccess(client, runtimeRole);
+    }
     const { rowCount } = await client.query('SELECT 1 FROM public.core_revocation_sync_state WHERE singleton_id = 1');
     if (rowCount !== 1) throw new Error('Cinema Core schema is missing its revocation sync state.');
   }, true));
