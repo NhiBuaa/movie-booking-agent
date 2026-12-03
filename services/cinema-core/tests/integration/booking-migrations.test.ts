@@ -39,7 +39,7 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
     }
     container = await postgres.start();
     admin = new pg.Pool({ connectionString: container.getConnectionUri() });
-    await admin.query('CREATE ROLE fixture_migration_owner; CREATE ROLE fixture_owner_bridge');
+    await admin.query('CREATE ROLE fixture_migration_owner; CREATE ROLE fixture_external_owner; CREATE ROLE fixture_owner_bridge');
   });
 
   beforeEach(async () => {
@@ -188,6 +188,7 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
   it.each([
     ['missing epoch projection', 'DELETE FROM core_identity_revocations'],
     ['epoch behind the applied event', 'UPDATE core_identity_revocations SET min_valid_session_epoch = 2'],
+    ['epoch ahead of the entire recorded history', 'UPDATE core_identity_revocations SET min_valid_session_epoch = 4'],
     ['missing live SID projection', 'DELETE FROM core_identity_session_revocations'],
     ['SID projected for another subject', "UPDATE core_identity_session_revocations SET user_id = '00000000-0000-4000-8000-000000000099'"],
     ['SID retention shortened', "UPDATE core_identity_session_revocations SET retain_until = revoked_at + interval '1 hour'"],
@@ -233,6 +234,10 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
       },
     };
     await expect(migrations.runCinemaCoreMigrations(pool, evidence([4]))).rejects.toThrow(/revocation data/i);
+    const badProof = {
+      ...proof, revocationHistory: { prunedSids: [{ ...proof.revocationHistory.prunedSids[0], throughSeq: '11' }] },
+    };
+    await expect(migrations.runCinemaCoreMigrations(pool, badProof)).rejects.toThrow(/revocation data/i);
     await migrations.runCinemaCoreMigrations(pool, proof);
     expect(await readIdentityHistory()).toEqual(before);
   });
@@ -248,12 +253,30 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
     };
     const before = await readIdentityHistory();
     await expect(migrations.runCinemaCoreMigrations(pool, evidence([4]))).rejects.toThrow(/revocation data/i);
+    const badProof = {
+      ...proof, revocationHistory: { trustedReseed: { ...proof.revocationHistory.trustedReseed, throughSeq: '9' } },
+    };
+    await expect(migrations.runCinemaCoreMigrations(pool, badProof)).rejects.toThrow(/revocation data/i);
     await migrations.runCinemaCoreMigrations(pool, proof);
     expect(await readIdentityHistory()).toEqual(before);
   });
 
   it.each([
     ['table owner', (role: string) => `ALTER TABLE public.cinemas OWNER TO ${role}`, true],
+    ['table owner outside public without schema CREATE', (role: string) => `
+      CREATE SCHEMA legacy_core;
+      CREATE TABLE legacy_core.fixture (id int);
+      ALTER TABLE legacy_core.fixture OWNER TO ${role};
+      REVOKE CREATE ON SCHEMA legacy_core FROM ${role};
+    `, true],
+    ['reachable table owner outside public without schema CREATE', (role: string) => `
+      CREATE SCHEMA legacy_core;
+      CREATE TABLE legacy_core.fixture (id int);
+      ALTER TABLE legacy_core.fixture OWNER TO fixture_external_owner;
+      REVOKE CREATE ON SCHEMA legacy_core FROM fixture_external_owner;
+      GRANT fixture_external_owner TO fixture_owner_bridge;
+      GRANT fixture_owner_bridge TO ${role};
+    `, true],
     ['direct owner membership', (role: string) => `GRANT fixture_migration_owner TO ${role}`, true],
     ['indirect owner membership', (role: string) => `GRANT fixture_migration_owner TO fixture_owner_bridge; GRANT fixture_owner_bridge TO ${role}`, true],
     ['column-only ledger write', (role: string) => `GRANT UPDATE (legacy_source) ON public.schema_migrations TO ${role}`, true],

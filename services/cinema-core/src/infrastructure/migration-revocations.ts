@@ -28,13 +28,20 @@ export async function verifyRevocationData(client: PoolClient, evidence?: Revoca
     revoked_at: entry.revokedAt, retain_until: entry.retainUntil,
   }));
   // A-05 allows pruning strictly below checkpoint - 10,000. Check the
-  // retained suffix by cardinality against the unique sequence key.
+  // retained suffix by cardinality against the unique sequence key. Only a
+  // complete, non-reseeded history can prove an upper bound on projected epochs.
   const { rows } = await client.query<{ valid: boolean }>(`
-    WITH bounds AS (
-      SELECT s.*, GREATEST(GREATEST(10001, last_applied_source_seq) - 10001, $1::bigint) AS prefix
-      FROM public.core_revocation_sync_state s WHERE singleton_id = 1
-    ), logged AS (
+    WITH logged AS (
       SELECT * FROM public.core_applied_revocation_seqs
+    ), bounds AS (
+      SELECT s.*, GREATEST(GREATEST(10001, last_applied_source_seq) - 10001, $1::bigint) AS prefix,
+        $1::bigint = 0 AND (SELECT count(*) FROM logged e
+          WHERE e.revocation_seq BETWEEN 1 AND s.last_applied_source_seq) = s.last_applied_source_seq
+          AS has_full_history
+      FROM public.core_revocation_sync_state s WHERE singleton_id = 1
+    ), epoch_history AS (
+      SELECT user_id, max(min_valid_session_epoch) AS max_epoch
+      FROM logged WHERE min_valid_session_epoch IS NOT NULL GROUP BY user_id
     ), epochs AS (
       SELECT * FROM public.core_identity_revocations
     ), sessions AS (
@@ -57,7 +64,9 @@ export async function verifyRevocationData(client: PoolClient, evidence?: Revoca
     ) AND NOT EXISTS (
       SELECT 1 FROM epochs p CROSS JOIN bounds b
       LEFT JOIN logged e ON e.revocation_seq = p.last_revocation_seq
-      WHERE p.min_valid_session_epoch <= 0 OR p.last_revocation_seq <= 0
+      LEFT JOIN epoch_history h ON h.user_id = p.user_id
+      WHERE (b.has_full_history AND p.min_valid_session_epoch IS DISTINCT FROM h.max_epoch)
+        OR p.min_valid_session_epoch <= 0 OR p.last_revocation_seq <= 0
         OR (e.revocation_seq IS NULL AND p.last_revocation_seq > b.prefix)
         OR (e.revocation_seq IS NOT NULL AND
             (e.user_id <> p.user_id OR e.min_valid_session_epoch IS NULL OR
