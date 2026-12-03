@@ -65,6 +65,32 @@ Dùng bản lưu đã xác minh, ghi dấu Core, mốc thời gian cục bộ v�
 | Giờ thiết bị thay đổi | Kiểm rollback trước/sau hạn và so dấu trước/sau khi chạm hạn. Cả rollback và expiry đều giữ nguyên dấu Core. Mốc cục bộ hợp lệ và dấu hết hạn tiếp tục áp theo R10. |
 | Hồi quy R07 và 4A | Lặp ca cùng/khác/thiếu binding, kết luận Core hết quyền, đổi tài khoản hoặc nhận thu hồi. Kết luận có thẩm quyền vẫn vô hiệu, hàng rào tài khoản vẫn chặn, ca cần xác minh vẫn chỉ dùng Ticket đủ căn cứ. |
 
+### R21 · Mở chi tiết đơn từ S20 trên Web
+
+Tại C2/T017, chạy lát cắt kỹ thuật từ S20 với dữ liệu đơn chờ của B-01 và đối chứng thành phần cho lỗi. T039/C6 mở từ lịch sử qua UI thật, đối chiếu đúng đơn, suất/rạp/ghế/tổng tiền từ Core và thử vào trực tiếp theo `orderId`. T024 đối chiếu các trạng thái mua, xuất trình và hoàn qua dữ liệu thật theo ca. Kiểm `private, no-store`, kiểm chủ/phiên, độ mới và việc không dùng Map/fixture. Quan sát request để xác nhận mở chi tiết không gọi Ticket API.
+
+| Ca | Kết quả cần thấy |
+| --- | --- |
+| Đơn chờ chưa có vé/QR | Bấm “Xem chi tiết đơn” ở S20. Chi tiết hiển thị đúng dữ liệu B-01, không cần ticket ID hay DEP-PAY/DEP-SCAN. Dùng DEP-A05/DEP-B01 và DEP-REV của nguồn đơn cho ca thật. |
+| Đang xử lý hoặc kết quả chưa rõ | Mở cùng đường chi tiết và hiện đúng nhãn Core. Dùng DEP-PAY cho trạng thái tiền thật. Không yêu cầu provider xuất trình, máy quét hoặc kho offline. |
+| Đã phát hành còn hoặc hết quyền xuất trình | Hai nhánh đều mở được chi tiết. Chỉ có hành động trình QR khi Core xác nhận còn quyền. Nếu chọn xuất trình, S16 kiểm lại quyền/evidence trước khi hiện QR. Dùng DEP-PAY cho phát hành và DEP-VENUE theo dữ liệu quyền. Máy quét dùng riêng cho ca đối chứng tại rạp. |
+| Có hủy/hoàn | Hiện phần bị ảnh hưởng, quyền giữ lại và tiến độ hoàn đúng dữ liệu Core/R-04 theo ca R22. Dùng DEP-REFUND/DEP-REV theo nguồn, không đòi mở S16. |
+| Sai chủ, vắng mặt, hết phiên hoặc Core suy giảm | Mở trực tiếp theo `orderId`. Sai chủ và vắng có cùng 404 công khai. Hết phiên yêu cầu xác thực lại. Suy giảm báo gián đoạn hoặc chỉ giữ dữ liệu cũ đúng ngữ cảnh với mốc xác nhận theo AC-09. Không cấp dữ liệu riêng mới khi quyền chưa xác minh. |
+
+### R22 · Đối chứng ngày nhận tiền trên Web và Mobile
+
+T004/T007 kiểm schema và hai ngữ nghĩa ngày ở biên. T019/T020 đối chiếu projection với R-04/Core. T017/T022/T023 và T024 kiểm dữ liệu/nhãn thực tế trên hai UI. T040 kiểm cùng transaction với revision đọc và giữ binding khi xuất trình không đổi.
+
+| Dữ liệu nguồn | Kết quả cần thấy |
+| --- | --- |
+| R-04 có ngày dự kiến hoặc ngày thực nhận có căn cứ | Chiếu đúng trường ngày và giữ nhãn dự kiến/thực nhận riêng, kể cả khi nguồn cung cấp cả hai. Ngày thực nhận chưa có giữ `null`. Kiểm schema ngày lịch hợp lệ và mốc hồ sơ UTC RFC 3339. |
+| Không có ngày có căn cứ | Hai trường ngày là `null`, UI hiện “Chưa xác định”. Thử khi khoản hoàn còn chờ và khi Core đã xác nhận hoàn nhưng không có ngày nhận. Kết quả hoàn chỉ đổi khi Core xác nhận. |
+| `updatedAt`, `evaluatedAt`, giờ tạo hồ sơ hoặc gửi yêu cầu khác ngày nhận | Không có trường ngày nào lấy các mốc này hoặc tính từ hạn xử lý 15 phút, phản hồi 4 giờ, cập nhật 24 giờ. Khi chỉ đổi mốc cập nhật, ngày đã xác nhận giữ nguyên. |
+| Số tiền đã xác nhận bằng 0đ hoặc chưa biết | `"0"` hiển thị 0đ, `null` hiển thị chưa xác định. Hai ca không làm thay đổi trạng thái hoàn hoặc ngày nhận nếu Core chưa xác nhận. |
+| R-04 cập nhật dữ liệu hoàn trong khi quyền xuất trình giữ nguyên | Đối chiếu transaction thay đổi ngày hoặc kết quả hoàn và `orderReadRevision`. `presentationBinding` giữ nguyên. Rollback không công bố ngày hoặc revision chưa commit. |
+
+Dùng DEP-REFUND và DEP-REV cho các đối chứng tích hợp tương ứng. Ca ngày có căn cứ chỉ nghiệm thu khi owner R-04 bàn giao nguồn và ngữ nghĩa thật. Nếu provider chưa có trường ngày, dùng `null` theo hợp đồng và ghi rõ phần đối chứng còn thiếu. Dữ liệu kiểm thành phần không khép OPEN-03.
+
 ## Benchmark Core cho SC-006
 
 - Giữ [NFR-COR-01](../nfr/recovery-and-correctness.md#915-nfr-cor-01---tính-đúng-đắn-giao-dịch-khi-tranh-chấp-và-xử-lý-lặp). Ba đợt độc lập, tăng tải 60 giây tới 20 phiên, duy trì 10 phút ổn định. 16 phiên duyệt thông tin và 4 phiên đặt vé với nhịp nghỉ nghiệp vụ 2 giây. Dữ liệu phân tán, không dùng tiền/cổng thật. Giữ bài tranh chấp riêng.

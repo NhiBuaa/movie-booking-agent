@@ -8,8 +8,14 @@
 | --- | --- | --- |
 | `GET /api/v1/booking/orders?limit&cursor` | `OrderHistoryPage` | Web BFF `GET /api/orders`, thêm phương thức GET song song với POST hiện có. Mobile Gateway dùng cùng hợp đồng đọc. |
 | `GET /api/v1/booking/orders/{orderId}` | `OrderView` mặc định của B-01 | Giữ đường phục hồi của B-01 và payload mặc định, kể cả consumer kiểm schema nghiêm ngặt. B-07 không thay `active-hold` hay `operations`. |
-| `GET /api/v1/booking/orders/{orderId}?view=customer-detail` | `CustomerOrderDetail` | Web BFF `GET /api/orders/{orderId}` và đường đọc Mobile tương ứng. Opt-in vào schema chi tiết, dùng chung resolver và `OrderView` cơ sở. |
-| `GET /api/v1/booking/orders/{orderId}/ticket` | `TicketPresentationView` | Web BFF `GET /api/orders/{orderId}/ticket` và đường đọc Mobile tương ứng. S16 chỉ lấy QR khi cần hiển thị. S20 điều hướng bằng tham chiếu đơn. Với link S16 cũ, chỉ giải alias từ dữ liệu Core nếu có ánh xạ đáng tin và sau kiểm quyền; alias không ánh xạ dùng cùng kết quả không tìm thấy. |
+| `GET /api/v1/booking/orders/{orderId}?view=customer-detail` | `CustomerOrderDetail` | Web BFF `GET /api/orders/{orderId}` và đường đọc Mobile tương ứng. S20 mở chi tiết theo `orderId`. Chế độ opt-in dùng chung resolver và `OrderView` cơ sở, độc lập với lượt `TicketPresentationView`. |
+| `GET /api/v1/booking/orders/{orderId}/ticket` | `TicketPresentationView` | Web BFF `GET /api/orders/{orderId}/ticket` và đường đọc Mobile tương ứng. S16 chỉ lấy QR khi cần hiển thị. S20 chuyển sang S16 để xuất trình khi Core cho biết có quyền xuất trình. S16 kiểm lại quyền và evidence trước khi hiện QR. Với link S16 cũ, chỉ giải alias từ dữ liệu Core nếu có ánh xạ đáng tin và sau kiểm quyền; alias không ánh xạ dùng cùng kết quả không tìm thấy. |
+
+### Chi tiết đơn trên Customer Web
+
+S20 giữ điểm vào `/my-tickets`. Hành động “Xem chi tiết đơn” từ lịch sử chọn `orderId` Core trả về và mở vùng chi tiết trong S20, có thể vào trực tiếp qua `/my-tickets?orderId={orderId}`. T017 sở hữu luồng này. Web BFF đọc `GET /api/orders/{orderId}` với resolver giới hạn theo chủ đã xác thực. Cùng kiểm quyền phiên, độ mới, `private, no-store` và 404 chung cho sai chủ/vắng ở lượt mở trực tiếp hoặc từ lịch sử.
+
+Dùng dữ liệu Core tương ứng cho đơn chờ, đang xử lý/chưa rõ, đã phát hành còn hoặc hết quyền xuất trình, và hủy–hoàn. Đọc chi tiết không cần ticket ID, QR, evidence hoặc gọi Ticket API. Nguồn dữ liệu thật được yêu cầu theo trường nghiệp vụ đang đọc. Nếu một nguồn bắt buộc cho projection chưa có căn cứ, áp hợp đồng suy giảm, không suy kết quả từ việc thiếu QR. S16 và API vé cũ giữ quy tắc kiểm quyền/evidence và cutover ở dưới. Đường thật không dùng Map, fixture hay QR giả.
 
 ### Quyền đọc từ Identity đến Core
 
@@ -32,8 +38,23 @@
 - `purchase` phân biệt chờ thanh toán, đang xử lý, chưa rõ và kết quả dứt khoát theo B-05/B-06. Đơn 0đ chỉ xác nhận Core nội bộ. Giữ `holdStatus` riêng và giữ tóm tắt khoản thu muộn/đang hoàn khi có căn cứ. `issuance` tách kết quả phát hành khỏi kết quả tiền.
 - `seatEntitlements` gắn từng ghế với trạng thái quyền hiện hành và lịch sử soát. Ghế chưa phát hành có thể xuất hiện trong dòng đơn/hold mà chưa có quyền vé. Giữ quan hệ ghế thay theo B-09, quyền ghế không đổi và các khoản tiền/ưu đãi/combo đã chốt. Thay ghế chưa rõ đứng riêng, không suy quy tắc luân chuyển QR của OPEN-05.
 - `comboEntitlement` phân biệt không có, còn quyền, đã giao, hết ca, bị vô hiệu và nguồn chưa xác nhận. `presentationPurposes` phản ánh quyền có thể xuất trình Core đã xác nhận trong cùng lát cắt, kể cả chỉ còn combo. Mốc hết ca là instant có thẩm quyền, gắn ca qua 0 giờ. Ứng dụng không suy thời điểm kết thúc suất hay ca từ đồng hồ thiết bị.
-- `refundSummary` phân biệt phần bị ảnh hưởng, hồ sơ hủy, kết quả hoàn và mốc cập nhật theo R-04. Số tiền VND và giờ theo [mô hình dữ liệu](../data-model.md). Giá trị chưa biết và số tiền 0đ có nghĩa khác nhau.
+- `refundSummary` phân biệt phần bị ảnh hưởng, hồ sơ hủy và kết quả hoàn do R-04/Core xác nhận. Số tiền VND là chuỗi số nguyên không dấu khi đã biết, gồm `"0"`, và `null` khi chưa có căn cứ. Chỉ hiển thị đã hoàn khi Core xác nhận trạng thái đó. Trạng thái đã hoàn không tự xác nhận ngày khách nhận tiền.
+
 - Hợp đồng B-06 cung cấp định dạng chứng cứ, nguồn tin cậy, khóa xác minh và quy tắc thay thế/thu hồi. Phía tin cậy của Web/Gateway kiểm evidence, ràng buộc đúng đơn/lượt vé và payload QR trước khi cấp cho renderer. Mobile validate envelope, liên kết với phiên/chủ hiện hành và bằng chứng phát hành theo hợp đồng B-06 trước hiển thị hoặc ghi bản lưu. Khóa ký chỉ ở Core; cách xác minh không gửi khóa bí mật xuống client. B-07 không chọn QR rotation, thuật toán mới hoặc tái ký QR. Thiếu provider/evidence hợp lệ chặn đường trình QR.
+
+### Ngày nhận tiền trong refundSummary
+
+Với khoản hoàn được chiếu, giữ ba trường riêng. Ngày là ngày lịch hợp lệ `YYYY-MM-DD` do Core chiếu từ nguồn đã xác minh. Hai trường ngày hiện diện với `null` khi thiếu căn cứ. Không tạo ngày bằng cách gán giờ hoặc múi giờ cho dữ liệu chưa có ngữ nghĩa tương ứng.
+
+| Trường | Kiểu | Nguồn và cách hiển thị |
+| --- | --- | --- |
+| `expectedReceiptDate` | Ngày lịch hoặc `null` | Ngày dự kiến nhận tiền nếu nguồn R-04 xác nhận đúng ngữ nghĩa dự kiến. Hiển thị có nhãn dự kiến. |
+| `receivedDate` | Ngày lịch hoặc `null` | Ngày thực nhận nếu nguồn R-04 xác nhận việc nhận tiền và ngày tương ứng. Hiển thị có nhãn thực nhận. |
+| `updatedAt` | UTC RFC 3339 hoặc `null` nếu nguồn chưa có mốc | Mốc cập nhật hồ sơ R-04, hiển thị riêng với ngày nhận tiền. |
+
+Khi hai trường ngày đều `null`, hiển thị “Chưa xác định” cho ngày nhận tiền. Khi chỉ có ngày dự kiến, giữ nhãn dự kiến và để ngày thực nhận là chưa xác định. Không lấy `updatedAt`, `evaluatedAt`, giờ tạo hồ sơ hoặc giờ gửi yêu cầu hoàn thay hai ngày. Các mốc 15 phút, 4 giờ và 24 giờ quy định xử lý/phản hồi/cập nhật, không định ngày tiền về theo [BR-27, Q114–Q119 và OPEN-03](../../../03-product/use-cases.md).
+
+DEP-REFUND cần owner R-04 bàn giao phiên bản hợp đồng, ngữ nghĩa nguồn theo đúng khoản/phần hoàn và đối chứng có/thiếu dữ liệu. Khi nguồn hiện chỉ xác nhận trạng thái hoặc số tiền, để trường ngày chưa được xác nhận là `null`. Ca ngày có căn cứ chờ bằng chứng provider, còn ca chưa biết có thể kiểm với dữ liệu Core/R-04 hợp lệ đã bàn giao. B-07 chỉ đọc và giữ OPEN-03. DEP-REV áp cho thay đổi các trường hoàn theo [mô hình dữ liệu](../data-model.md#lát-cắt-đọc-và-tính-nhất-quán).
 
 ## Phân trang lịch sử
 

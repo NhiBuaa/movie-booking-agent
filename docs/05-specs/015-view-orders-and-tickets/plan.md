@@ -1,6 +1,6 @@
 # Kế hoạch triển khai B-07 — Xem đơn và vé
 
-**Nhánh** `docs/view-orders-and-tickets` · **Plan** v0.3 · **Ngày** 2026-12-03
+**Nhánh** `docs/view-orders-and-tickets` · **Plan** v0.4 · **Ngày** 2026-12-03
 
 **Đặc tả đã duyệt** [Spec B-07 v0.2](spec.md) tại `f3a0fc98d1bd562d9eb42f71984543ba38c9035e`.
 
@@ -26,9 +26,9 @@ Cinema Core cung cấp lịch sử theo chủ đơn, chi tiết dùng lại hợ
 | --- | --- | --- |
 | I — Thẩm quyền Core | Mọi kết quả tiền, ghế, combo, vé và xuất trình online dựa trên Core. Mobile giữ bản vé dẫn xuất và kiểm hạn mở trên thiết bị. Bản v0.2 cần làm rõ thao tác hết hạn cục bộ không làm tiến dấu Core. | [Hợp đồng](contracts/customer-booking-reads.md) tách stamp khỏi phiên bản dữ liệu xuất trình và giữ hai quyền ghế/combo. [Mô hình](data-model.md) rào bản lưu khi có thay đổi, không ghép QR cũ với quyền mới. Dấu Core chỉ tiến từ kết quả có thẩm quyền. Hết hạn cục bộ ghi tombstone và hàng rào riêng, vẫn cho phép xuất trình online khi Core xác nhận đủ điều kiện. Quyết định soát/giao vẫn ở Core online. Đạt ở cấp thiết kế. |
 | II — Ranh giới Agent | Đợt này chỉ có hai kênh trực tiếp. | Hợp đồng chỉ phục vụ hai cổng khách. Buaa/LLM ở đợt riêng theo BR-34. Phần xác minh vé được thực hiện ở đường tin cậy của ứng dụng trước khi hiển thị. Đạt ở cấp thiết kế. |
-| III — Hợp đồng dùng chung | Dựa trên B-01, xác định quyền sở hữu Core, giữ cùng kiểu tiền/thời gian. | Chế độ B-01 mặc định giữ nguyên. Hợp đồng read action và phát hành do owner Identity/Core cùng xác nhận. Web façade cũ và mới dùng cùng quyền, DB và bằng chứng. Nguồn audit chỉ ghi trong service ra quyết định. Đạt ở cấp thiết kế, chờ xác minh tích hợp. |
-| IV — Thiết kế ứng dụng | Kế thừa S20/S16 và app boundaries. Mobile dùng tương tác native. | Có yêu cầu màu/tương phản, QR không bị biến dạng và kiểm cả Web/iOS/Android, với trạng thái chữ và thao tác trợ năng theo Spec. Đạt ở cấp thiết kế. |
-| V — Kiểm chứng | Mốc hiện tại là tài liệu. Kiểm runtime cần năng lực thực tế và môi trường thử riêng. C2 chỉ chứng minh lát cắt kỹ thuật, còn C6 nghiệm thu hành trình thật trên cả hai kênh. | [Quickstart](quickstart.md) có đối chứng quyền, checkpoint thu hồi, denial audit, đổi stamp giữa hai endpoint, restart/clock và chuyển API, cùng ma trận AC-01–AC-18 và SC-001–SC-008. Các ca mới đối chiếu hồi phục sau lỗi ghi và hết hạn, trạng thái logout từ xa và dữ liệu hiển thị trên cả hai kênh. Bằng chứng Plan là kết quả kiểm tài liệu. Đạt ở cấp thiết kế. |
+| III — Hợp đồng dùng chung | Dựa trên B-01, xác định quyền sở hữu Core, giữ cùng kiểu tiền/thời gian và xác nhận dữ liệu ngày nhận tiền từ R-04. | Chế độ B-01 mặc định giữ nguyên. Hợp đồng read action và phát hành do owner Identity/Core cùng xác nhận. Web façade cũ và mới dùng cùng quyền, DB và bằng chứng. Schema opt-in tách ngày dự kiến, ngày thực nhận và mốc cập nhật với `null` khi thiếu căn cứ. Nguồn audit chỉ ghi trong service ra quyết định. Đạt ở cấp thiết kế, chờ xác minh tích hợp. |
+| IV — Thiết kế ứng dụng | Kế thừa S20/S16 và app boundaries. Chi tiết đơn dùng S20 hiện có. Mobile dùng tương tác native. | S20 mở theo `orderId`, S16 kiểm quyền/evidence khi trình QR. Có yêu cầu màu/tương phản, QR không bị biến dạng và kiểm cả Web/iOS/Android, với trạng thái chữ và thao tác trợ năng theo Spec. Đạt ở cấp thiết kế. |
+| V — Kiểm chứng | Mốc hiện tại là tài liệu. Kiểm runtime cần năng lực thực tế và môi trường thử riêng. C2 chỉ chứng minh lát cắt kỹ thuật, còn C6 nghiệm thu hành trình thật trên cả hai kênh. | [Quickstart](quickstart.md) có đối chứng quyền, checkpoint thu hồi, denial audit, đổi stamp giữa hai endpoint, restart/clock và chuyển API, cùng ma trận AC-01–AC-18 và SC-001–SC-008. Các ca mới đối chiếu hồi phục sau lỗi ghi và hết hạn, trạng thái logout từ xa và dữ liệu hiển thị trên cả hai kênh. C6 có bài mở S20 → chi tiết đúng chủ khi chưa có Ticket. Quickstart đối chiếu ngữ nghĩa ngày nhận tiền riêng với mốc cập nhật. Bằng chứng Plan là kết quả kiểm tài liệu. Đạt ở cấp thiết kế. |
 | Kiến trúc bảy service và phạm vi | Core, Identity, Web BFF và Mobile Gateway giữ vai trò hiện hành theo [kiến trúc](../004-service-decomposition/spec.md) và [quyết định](../004-service-decomposition/decisions.md). | Các projection dùng Core DB. Không phát sinh service, kho giao dịch, phụ thuộc AI hay hợp đồng thanh toán/quét mới. Cổng Mobile dùng khi nền và biên xác thực được nghiệm thu. Thứ tự guard, audit và sự khác biệt verifier đã có điều kiện chặn bật, giữ ADR-0008. Đạt ở cấp thiết kế. |
 
 ## Project Structure
@@ -51,7 +51,7 @@ docs/05-specs/015-view-orders-and-tickets/
 | --- | --- |
 | `services/cinema-core/` | Dùng chung lớp đọc đơn của B-01, kiểm quyền hiện hành và chủ đơn, lấy projection lịch sử/chi tiết từ dữ liệu đã commit. Tích hợp nguồn thanh toán/phát hành B-05/B-06, đổi B-09, soát O-01/O-05, combo O-04 và hoàn R-04. |
 | `packages/contracts/src/orders/`, `packages/contracts/src/tickets/` | Cinema Core sở hữu schema đọc khách. Đối chiếu các file export/schema dùng chung với chủ B-01/B-06 trước khi sửa. Ranh giới owner cuối cùng cho file dùng chung được lập ở Tasks có duyệt. |
-| `apps/customer-web/` | Web BFF dùng ngữ cảnh đăng nhập hiện hành, nối S20 và S16 với Core. Gỡ fallback fixture trên đường thật sau khi đọc chính thức sẵn sàng. Bảo toàn đường checkout B-01/B-05 trong lần chuyển đổi. |
+| `apps/customer-web/` | Web BFF dùng ngữ cảnh đăng nhập hiện hành, mở chi tiết trong S20 theo `orderId` qua đường đọc owner-bound của T017. T022 nối S16 với đường Ticket riêng để trình QR đã xác minh. Gỡ fallback fixture trên đường thật sau khi đọc chính thức sẵn sàng. Bảo toàn đường checkout B-01/B-05 trong lần chuyển đổi. |
 | `apps/customer-mobile/` | Kết nối Gateway theo luồng phiên khách, dựng bề mặt native tương đương S20/S16, nối kho vé offline. Chỉ bàn giao sau khi nền native/Gateway và kiểm trên thiết bị phù hợp. |
 
 ## Trình tự tích hợp và điều kiện nghiệm thu
