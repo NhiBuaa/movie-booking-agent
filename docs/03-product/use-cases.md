@@ -740,7 +740,7 @@ không phải yêu cầu hỏi lại các chính sách đã chọn. Chi tiết l
 | OPEN-02 | Ưu đãi/phân bổ/đơn 0đ/khôi phục voucher và combo: B-04/B-06, R-02/R-07, BR-20…BR-24 | Quy tắc lập đơn trước mua về giá, combo, lượt mã, kết hợp ưu đãi và phân bổ Sweetbox đã được chủ sản phẩm xác nhận tại [B01-Q1–Q3 và B01-R1–R5](../05-specs/010-booking-order/spec.md#clarifications). Còn hợp đồng tích hợp và kiểm chứng bảo toàn tổng, cạnh tranh và vòng đời quyền/lượt; khoản nhỏ theo OPEN-03. |
 | OPEN-03 | Mốc bắt đầu hoàn/phản hồi/cập nhật, quyền ngoại lệ, thu đúng số và giữ nghĩa vụ hoàn nhỏ: R-03/R-04, BR-27 | Merchant/cổng hỗ trợ khoản nhỏ/nhiều lần hoàn/thu thêm/thu muộn/đối soát và thời gian tiền về, chưa được chứng minh. |
 | OPEN-04 | Chính sách hạng/điểm/đổi voucher/sửa sai: L-01/L-02/L-09/L-10/M-10, BR-28…BR-29 | Đặc tả/kiểm chứng lô điểm, điểm âm, hạng, sự kiện lặp/cạnh tranh và bảo toàn điều kiện đã cấp. |
-| OPEN-05 | Lịch, hạn bán, đổi ghế cùng suất: B-09/M-03/M-04, BR-18…BR-19 | Giữ ghế đích/chuyển quyền/QR/API; không tự chọn TTL mới, sửa suất đã có vé hoặc chuyển khách. |
+| OPEN-05 | Lịch, hạn bán, đổi ghế cùng suất: B-09/M-03/M-04, BR-18…BR-19. Với B-09, [đã chốt HOLD, QR và MAPPING](../05-specs/016-same-showtime-seat-change/spec.md#làm-rõ-yêu-cầu). B-09 không tạo hold hoặc TTL giữ ghế đích. Giữ QR chung và Core kiểm quyền hiện hành theo từng ghế. Chỉ nhận ghế đích thực sự khả dụng trước mọi chuyển quyền nguồn. Không cho chọn lại ghế nguồn, chọn ghế của vé khác trong cùng đơn hoặc hoán đổi nội bộ. | [OPEN-05/API](../05-specs/016-same-showtime-seat-change/spec.md#quyết-định-còn-mở) của B-09 còn mở để trình tại gate Plan. Còn kiểm chứng chuyển quyền nguyên tử và bảo toàn vé cũ. Các phần của M-03/M-04 về phòng, sơ đồ, lịch và hạn bán tiếp tục theo phạm vi hiện có. Không sửa suất đã có vé hoặc tự chuyển khách. |
 | OPEN-06 | Mở/đóng thực tế, đến muộn, quay lại, tuổi/giấy tờ, lỗi cửa: O-01…O-06/R-08, BR-30…BR-31 | Rà soát danh mục giấy tờ/hiệu lực pháp lý, đặc tả và kiểm chứng online/quyền. Hai mốc 15 phút giữ cách tính khác nhau. |
 | OPEN-07 | Danh mục/cung cấp/giao/sự cố combo: M-08/M-09/O-04/O-07, BR-23…BR-24 | Hợp đồng thu thêm/hoàn chênh, kết quả chưa rõ, kênh/màn hình nhân viên quầy và kiểm chứng thực tế; không thêm kho/tiền mặt/giao nhiều lần tự nguyện. |
 | OPEN-08 | Đánh giá/hậu kiểm/cốt truyện/xét lại/điểm tổng hợp: L-04/L-05/L-07/L-08, BR-16/BR-32 | Phân quyền ít nhất hai quản trị viên khác nhau, phiên bản và kiểm chứng thời hạn/cảnh báo; không đổi thành tiền kiểm. |
@@ -978,7 +978,7 @@ không đồng nghĩa mọi chính sách trong nhóm vẫn chưa chốt.
 | Phụ thuộc chưa hoàn tất | Phạm vi bắt buộc trước vận hành |
 |---|---|
 | Thanh toán/hoàn (OPEN-03) | Hợp đồng merchant MoMo/VNPAY, số tiền thu đúng, khoản hoàn nhỏ, nhiều lần hoàn một giao dịch, thu thêm combo, thu muộn/chưa rõ, thử lại/đối soát và thời gian tiền về. Q114 là hạn bắt đầu nội bộ, Q116 là phản hồi lỗi, không phải cam kết tiền về. |
-| Đổi ghế (OPEN-05) | Đặc tả giữ ghế đích, chuyển quyền nguyên tử, bảo toàn vé cũ, QR chung và hợp đồng API; chưa chọn TTL mới. Không sửa thông tin suất đã có vé hoặc tự chuyển khách. |
+| Đổi ghế (OPEN-05) | Còn đặc tả hợp đồng OPEN-05/API tại gate Plan và kiểm chứng chuyển quyền nguyên tử, bảo toàn vé cũ theo [Spec B-09](../05-specs/016-same-showtime-seat-change/spec.md). Không sửa thông tin suất đã có vé hoặc tự chuyển khách. |
 | Email/AI (OPEN-09, Q154) | Resend và Workers AI/Groq đã chọn theo ADR-0012/0018/0028; còn gói/ngân sách, cấu hình gửi lại có giới hạn, điều kiện xử lý/lưu trữ, kiểm chứng lọc dữ liệu; không gửi bí mật/QR/hồ sơ đầy đủ ra mô hình. |
 | Dữ liệu (OPEN-10, Q170) | Bảng theo từng nhóm: mục đích/căn cứ, giữ/xóa, hạn thực hiện/lưu/gia hạn, quyền, bản sao/log/nhà cung cấp và rà soát pháp lý. Không gán hạn 5/10 năm cho mọi dữ liệu, không coi Q164 là giữ mọi thứ vĩnh viễn. |
 | Nhận khách (OPEN-06) | Rà soát danh mục giấy tờ và hiệu lực quy định tuổi/giờ; đặc tả bằng chứng và quy trình online. Q134 tính T+15 phút; Q135 tính từ lúc rạp ghi nhận bị chặn hoặc phim kết thúc sớm hơn. |
@@ -1021,7 +1021,7 @@ chi tiết từng lựa chọn tại mục 6.1 ghi trạng thái ở thời đi�
 - Provider/model đã chọn theo ADR-0012/0018/0028; gói/ngân sách/cấu hình và điều kiện dữ liệu còn cần hoàn tất theo Q154. Quyết định tiếp nối về fallback tại OPEN-12.
 - Bảng lưu/xóa chi tiết, phân loại chứng từ/căn cứ/thời hạn, bản sao/log/nhà cung cấp và rà soát pháp lý theo Q170;
   danh mục giấy tờ/hiệu lực quy định tuổi cũng cần rà soát trước vận hành, không tự chọn chính sách trái quy định.
-- Hợp đồng Core, giữ ghế đích/QR khi đổi, giao dịch thu thêm combo, đối soát thu muộn/chưa rõ kết quả,
+- Hợp đồng Core, gồm OPEN-05/API khi đổi ghế, giao dịch thu thêm combo, đối soát thu muộn/chưa rõ kết quả,
   khả năng cổng/merchant với khoản nhỏ/nhiều lần hoàn và thời gian tiền về thực tế phải đặc tả/kiểm chứng trước vận hành.
 - Phân quyền/nhân sự vận hành phải đáp ứng các mốc đã chọn; lựa chọn chính sách chưa chứng minh code, dịch vụ hoặc nhân sự đã đáp ứng.
 

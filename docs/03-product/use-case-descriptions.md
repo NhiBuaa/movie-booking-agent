@@ -181,10 +181,10 @@ Timeout tra cứu mã thao tác cũ, không mặc định tạo lệnh mới. To
 
 - **Actor/kích hoạt:** Khách hàng. Mục tiêu: đổi ghế trong cùng suất.
 - **Điều kiện trước:** Khách sở hữu vé còn hiệu lực/chưa soát, còn lượt đổi, không chờ hủy; suất không chờ hủy, tại xác nhận còn ít nhất 30 phút trước giờ chiếu.
-- **Luồng chính:** Chọn vé cần đổi và ghế mới cùng suất/số lượng/loại, Sweetbox cả cặp → xem ghế cũ → mới, xác nhận trực tiếp hoặc chat → Core kiểm tra còn chỗ/quyền/hạn rồi chuyển toàn bộ tập chọn nguyên tử → ghi lượt thành công trên vé gốc xuyên các vé thay, trả quyền hiện hành và thông báo N-01.
-- **Kết quả:** Đổi một phần/toàn bộ ghế đã chọn, miễn phí; tiền, phân bổ giảm, combo, điểm giữ nguyên. Ghế khác trong đơn không đổi.
-- **Ngoại lệ:** Một ghế tranh chấp hoặc lỗi thì giữ toàn bộ vé cũ, không mất lượt; chưa rõ phải tra cứu lần cũ trước thử lại. Mỗi vé gốc tối đa một lần thành công; không đặt lại số lượt theo vé thay. Hủy bị từ chối có thể đổi nếu còn đủ điều kiện; chưa có rút yêu cầu hủy.
-- **Quy tắc:** BR-19; OPEN-05 còn đặc tả giữ ghế đích/QR/API, không tự thêm TTL mới hoặc đổi suất.
+- **Luồng chính:** Chọn vé cần đổi và ghế mới cùng suất/số lượng/loại, Sweetbox cả cặp → xem ghế cũ → mới, xác nhận trực tiếp hoặc chat. B-09 không giữ riêng ghế đích. Khi xác nhận, Core kiểm quyền, hạn và khả dụng thực sự của toàn bộ ghế đích trước khi chuyển quyền nguyên tử → ghi lượt thành công trên vé gốc xuyên các vé thay, trả quyền hiện hành và thông báo N-01.
+- **Kết quả:** Đổi một phần/toàn bộ ghế đã chọn, miễn phí. Tiền, phân bổ giảm, combo, điểm và quyền của các ghế ngoài tập đổi giữ nguyên. Giữ QR chung đã phát hành, kể cả bản lưu hoặc đã chia sẻ. Khi soát, Core kiểm quyền hiện hành theo từng ghế, gồm việc từ chối quyền nguồn đã bị thay.
+- **Ngoại lệ:** Chọn lại ghế nguồn, chọn ghế của vé khác trong cùng đơn hoặc hoán đổi nội bộ làm cả tập bị từ chối, kể cả khi ghế dự kiến được giải phóng trong chính lần đổi đó. Một đích không khả dụng, tranh chấp hoặc lỗi giao dịch làm cả tập thất bại. Lần đổi thất bại không chuyển quyền, tiêu lượt hay tạo vé thay thế hoặc căn cứ thông báo thành công. Sau từ chối dứt điểm, khách có thể chọn lại và xác nhận mới theo điều kiện hiện hành. Nếu chưa rõ kết quả, tra lần cũ trước khi thử lại. Mỗi vé gốc đổi thành công tối đa một lần xuyên vé thay. Hủy bị từ chối có thể đổi nếu còn đủ điều kiện. Chưa có rút yêu cầu hủy.
+- **Quy tắc:** BR-19 và [các quyết định OPEN-05/HOLD, QR, MAPPING trong Spec B-09](../05-specs/016-same-showtime-seat-change/spec.md#làm-rõ-yêu-cầu). B-09 chỉ đổi cùng suất và không tạo hold hoặc TTL giữ ghế đích. OPEN-05/API còn mở để trình tại gate Plan.
 - **Nguồn quyết định:** Q34–Q44, Q46.
 
 ## Hủy, hoàn tiền và hủy suất
