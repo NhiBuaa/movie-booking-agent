@@ -288,7 +288,8 @@ jobs:
         run: npm ci
 
       - name: Run Cinema Core B-01 & Discovery integration suites sequentially (Testcontainers)
-        run: npm test --workspace=@platform/cinema-core -- --no-file-parallelism
+        # booking-migrations.test.ts is verified in identity-integration with pinned Docker rollback/foundation images
+        run: npm test --workspace=@platform/cinema-core -- --no-file-parallelism --exclude "tests/integration/booking-migrations.test.ts"
 
       - name: Run Identity B-01 authorization integration test
         run: npm test --workspace=@platform/identity-service -- tests/integration/booking-authorization.test.ts
