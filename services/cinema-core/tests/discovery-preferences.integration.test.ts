@@ -3,7 +3,7 @@ import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testconta
 import { RedisContainer, type StartedRedisContainer } from '@testcontainers/redis';
 import { Redis } from 'ioredis';
 import { Pool } from 'pg';
-import { runCinemaCoreMigrations } from '../src/db/migrate.ts';
+import { runCinemaCoreMigrations } from '../src/infrastructure/migrate.ts';
 import { AccountPreferencesStore } from '../src/discovery/account-preferences.ts';
 import { GuestLeaseStore, InMemoryLeaseKv, RedisLeaseKv } from '../src/discovery/guest-lease.ts';
 import { DiscoverySignalsService } from '../src/discovery/discovery-signals.ts';

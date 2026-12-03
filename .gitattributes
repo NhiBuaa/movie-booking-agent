@@ -2,3 +2,8 @@
 services/identity-service/test-data/passwords/*.txt text eol=lf
 services/identity-service/data/blocklist/*.txt text eol=lf
 services/identity-service/assets/blocklists/*.txt text eol=lf
+
+# Preserve the exact SQL bytes used by the Cinema Core migration manifest.
+services/cinema-core/src/db/migrations/*.sql text eol=lf
+services/cinema-core/src/infrastructure/migrations/*.sql text eol=lf
+infra/d01/postgres/init-prod.sh text eol=lf

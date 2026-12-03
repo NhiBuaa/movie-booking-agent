@@ -10,10 +10,12 @@
   "scripts": {
     "dev": "tsx watch src/main.ts",
     "start": "tsx src/main.ts",
+    "db:migrate": "tsx src/db/migrate.ts",
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test:unit": "vitest run --exclude \"**/*.integration.test.ts\" --exclude \"tests/integration/**\"",
     "test:integration": "vitest run integration.test.ts --passWithNoTests=false",
+    "test:migrations": "vitest run tests/integration/booking-migrations.test.ts",
     "test": "vitest run"
   },
   "dependencies": {

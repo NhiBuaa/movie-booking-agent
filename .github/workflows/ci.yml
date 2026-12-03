@@ -123,6 +123,7 @@ jobs:
           D01_FENCE_ADMIN_PASSWORD: "ci_dummy_fence_admin_pw_32_chars"
           CATALOG_DB_PASSWORD: "ci_dummy_catalog_pw_32_chars"
           CINEMA_CORE_DB_PASSWORD: "ci_dummy_core_pw_32_chars"
+          CINEMA_CORE_APP_DB_PASSWORD: "ci_dummy_core_app_pw_32_chars"
           COMMUNITY_DB_PASSWORD: "ci_dummy_community_pw_32_chars"
           DEBEZIUM_PG_PASSWORD: "ci_dummy_debezium_pw_32_chars"
           FENCE_DB_PASSWORD: "ci_dummy_fence_pw_32_chars"
@@ -130,7 +131,8 @@ jobs:
           DIAGNOSTIC_EXPORT_TOKEN: "ci_dummy_diag_export_token_32_chars"
           TYPESENSE_API_KEY: "ci_dummy_typesense_api_key_32_chars"
           CATALOG_DATABASE_URL: "postgresql://catalog_owner:pass@d01-postgres:5432/catalog"
-          CINEMA_CORE_DATABASE_URL: "postgresql://cinema_core_owner:pass@d01-postgres:5432/cinema_core"
+          CINEMA_CORE_DATABASE_URL: "postgresql://cinema_core_app:pass@d01-postgres:5432/cinema_core"
+          CINEMA_CORE_MIGRATION_DATABASE_URL: "postgresql://cinema_core_owner:pass@d01-postgres:5432/cinema_core"
           RECOVERY_FENCE_DATABASE_URL: "postgresql://fence_owner:pass@d01-fence-postgres:5432/discovery_fence"
           COMMUNITY_DATABASE_URL: "postgresql://community_owner:pass@d01-postgres:5432/community"
           CATALOG_SERVICE_URL: "http://127.0.0.1:4021"
@@ -159,7 +161,7 @@ jobs:
               exit 1
             fi
           done
-          docker compose -f docker-compose.prod.yml build catalog-service cinema-core community-service
+          docker compose -p d01-ci-production -f docker-compose.prod.yml build catalog-service cinema-core community-service
 
       - name: Build dev Docker images
         run: docker compose -f docker-compose.dev.yml --profile d01 build
@@ -184,6 +186,35 @@ jobs:
 
       - name: Verify Identity CDC scope and mock email delivery
         run: node infra/debezium/identity-cdc-smoke.mjs
+
+      - name: Check out approved Cinema Core rollback baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: c45b6b588f6e1615383afa5d72cb3408b92df2ad
+          path: .core-migration-rollback
+          persist-credentials: false
+
+      - name: Build the pinned rollback binary
+        working-directory: .core-migration-rollback
+        run: |
+          revision=$(git rev-parse HEAD)
+          test "$revision" = c45b6b588f6e1615383afa5d72cb3408b92df2ad
+          docker build --target prd -f services/cinema-core/Dockerfile \
+            --label "org.opencontainers.image.revision=$revision" \
+            --iidfile "$RUNNER_TEMP/cinema-core-rollback.iid" .
+          image=$(cat "$RUNNER_TEMP/cinema-core-rollback.iid")
+          printf 'Rollback source SHA: %s\nRollback image ID: %s\n' "$revision" "$image"
+          printf 'CINEMA_CORE_MIGRATION_ROLLBACK_IMAGE=%s\n' "$image" >> "$GITHUB_ENV"
+
+      - name: Verify Cinema Core migration foundation, production startup and binary rollback
+        env:
+          CINEMA_CORE_MIGRATION_TEST_IMAGE: d01-ci-production-cinema-core
+        run: |
+          test -n "$CINEMA_CORE_MIGRATION_ROLLBACK_IMAGE"
+          npm run test:migrations --workspace=@platform/cinema-core -- --reporter=verbose
+
+      - name: Run Cinema Core Identity revocation integration tests
+        run: npm exec --workspace=@platform/cinema-core -- vitest run tests/integration/revocation-sync.test.ts tests/integration/booking-vs-revocation-races.test.ts
 
       - name: Run discovery integration tests (Testcontainers)
         run: npm run test:discovery:integration

@@ -8,6 +8,9 @@ WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'catalog_owner')\gexec
 SELECT 'CREATE ROLE cinema_core_owner WITH LOGIN PASSWORD ''cinema_core_dev_local_pass'''
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cinema_core_owner')\gexec
 
+SELECT 'CREATE ROLE cinema_core_app WITH LOGIN PASSWORD ''cinema_core_app_dev_local_pass'''
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cinema_core_app')\gexec
+
 SELECT 'CREATE ROLE community_owner WITH LOGIN PASSWORD ''community_dev_local_pass'''
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'community_owner')\gexec
 
@@ -35,6 +38,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE catalog_owner IN SCHEMA public GRANT SELECT ON
 REVOKE ALL ON DATABASE cinema_core_dev FROM PUBLIC;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT ALL ON SCHEMA public TO cinema_core_owner;
+GRANT CONNECT ON DATABASE cinema_core_dev TO cinema_core_app;
 
 \connect community_dev
 REVOKE ALL ON DATABASE community_dev FROM PUBLIC;

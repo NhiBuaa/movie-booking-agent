@@ -59,8 +59,7 @@ import {
   type SemanticProviderMode,
 } from './discovery/semantic-search.ts';
 import { HttpTypesenseIndexWriter } from './discovery/indexing/typesense-writer.ts';
-import { runCinemaCoreMigrations } from './db/migrate.ts';
-import { seedCinemaCoreDiscoveryFixtures } from './db/seed.ts';
+import { assertCinemaCoreSchema } from './infrastructure/migrate.ts';
 
 export const CORE_POOL = Symbol('CORE_POOL');
 export const SEARCH_POOL = Symbol('SEARCH_POOL');
@@ -954,9 +953,11 @@ if (isMainModule) {
     throw new Error('INTERNAL_SERVICE_KEY is required in production.');
   }
   const pool = new Pool({ connectionString: databaseUrl });
-  await runCinemaCoreMigrations(pool);
-  if (process.env.SEED_D01_FIXTURES === 'true') {
-    await seedCinemaCoreDiscoveryFixtures(pool);
+  try {
+    await assertCinemaCoreSchema(pool, process.env.CINEMA_CORE_RUNTIME_DB_ROLE || 'cinema_core_app');
+  } catch (error) {
+    await pool.end();
+    throw error;
   }
   const port = Number(process.env.PORT ?? 4022);
   const host = process.env.HOST ?? '0.0.0.0';

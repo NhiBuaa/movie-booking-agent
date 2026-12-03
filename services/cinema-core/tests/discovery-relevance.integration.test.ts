@@ -7,7 +7,7 @@ import { CatalogOwnerClient } from '../src/discovery/catalog-http-client.ts';
 import { PublicShowtimesRepository } from '../src/discovery/public-showtimes.ts';
 import { DiscoverySearchService } from '../src/discovery/search-results.ts';
 import { SemanticSearchAdapter } from '../src/discovery/semantic-search.ts';
-import { runCinemaCoreMigrations } from '../src/db/migrate.ts';
+import { runCinemaCoreMigrations } from '../src/infrastructure/migrate.ts';
 import { seedCinemaCoreDiscoveryFixtures } from '../src/db/seed.ts';
 
 /**
@@ -98,10 +98,7 @@ describe('T026 Gated Relevance Harness — Synthetic Lexical Contract Verificati
       connectionString = pgContainer.getConnectionUri();
     }
     pool = new Pool({ connectionString });
-    await runCinemaCoreMigrations(pool, [
-      '0001_public_showtimes.sql',
-      '0002_search_work.sql',
-    ]);
+    await runCinemaCoreMigrations(pool);
     await seedCinemaCoreDiscoveryFixtures(pool);
 
     mockCatalogServer = createServer((req, res) => {
