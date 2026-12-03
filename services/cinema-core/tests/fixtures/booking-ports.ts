@@ -308,6 +308,7 @@ export interface StartedCoreHttpRuntimePort {
   baseUrl: string;
   pool: pg.Pool;
   pollingRelay?: { start(): void; stop(): Promise<void> } | null;
+  kafkaConsumer?: { isRunning: boolean; start(): Promise<void>; stop(): Promise<void> } | null;
   close(): Promise<void>;
 }
 
@@ -320,6 +321,26 @@ export interface StartCoreHttpRuntimeOptions {
   consumer?: IdentityRevocationConsumer;
   outboxRelayMode?: 'DEBEZIUM_KAFKA' | 'ISOLATED_POLLING_RELAY';
   outboxPollIntervalMs?: number;
+  outboxKafkaConsumerFactory?: (opts: {
+    clientId: string;
+    groupId: string;
+    brokers: readonly string[];
+  }) => {
+    connect(): Promise<void>;
+    subscribe(params: { topic: string; fromBeginning?: boolean }): Promise<void>;
+    run(params: {
+      autoCommit?: boolean;
+      eachMessage: (payload: {
+        topic: string;
+        partition: number;
+        message: { offset: string; value: Buffer | string | null };
+      }) => Promise<void>;
+    }): Promise<void>;
+    commitOffsets(
+      offsets: Array<{ topic: string; partition: number; offset: string }>
+    ): Promise<void>;
+    disconnect(): Promise<void>;
+  };
   bindHost?: string;
   port?: number;
 }
@@ -361,6 +382,7 @@ export interface CoreBookingServicePort {
     ownerInstanceId: string;
     assertionJwt: string | null | undefined;
     command: CreateOrderCommand;
+    txFaultHooks?: import('../../src/booking/order-service.ts').BookingWriteFaultHooks;
   }): Promise<CoreBookingResult<OrderView | OperationView>>;
   releaseOrder(params: {
     pool: pg.Pool;
@@ -370,6 +392,7 @@ export interface CoreBookingServicePort {
     assertionJwt: string | null | undefined;
     orderId: string;
     command: ReleaseOrderCommand;
+    txFaultHooks?: import('../../src/booking/order-service.ts').BookingWriteFaultHooks;
   }): Promise<CoreBookingResult<ReleaseOrderResponse | OperationView>>;
   readOrder(params: {
     pool: pg.Pool;

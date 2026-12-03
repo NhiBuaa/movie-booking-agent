@@ -22,6 +22,10 @@ const CinemaCoreEnvSchema = z.object({
   CORE_ASSERTION_VERIFICATION_MODE: z.enum(['HS256_TEST_ONLY', 'JWKS']).default('HS256_TEST_ONLY'),
   BOOKING_OUTBOX_RELAY_MODE: z.enum(['DEBEZIUM_KAFKA', 'ISOLATED_POLLING_RELAY']).default('DEBEZIUM_KAFKA'),
   BOOKING_OUTBOX_POLL_INTERVAL_MS: z.coerce.number().int().min(20).max(5000).default(100),
+  KAFKA_BROKERS: z.string().optional(),
+  BOOKING_OUTBOX_KAFKA_TOPIC: z.string().min(1).default('cinema_core.outbox.SHOWTIME'),
+  BOOKING_OUTBOX_KAFKA_GROUP_ID: z.string().min(1).default('cinema-core-booking-outbox-sse'),
+  BOOKING_OUTBOX_KAFKA_CLIENT_ID: z.string().min(1).default('cinema-core-booking-outbox'),
 });
 
 export interface CinemaCoreConfig {
@@ -46,12 +50,21 @@ export interface CinemaCoreConfig {
   coreAssertionVerificationMode: 'HS256_TEST_ONLY' | 'JWKS';
   bookingOutboxRelayMode: 'DEBEZIUM_KAFKA' | 'ISOLATED_POLLING_RELAY';
   bookingOutboxPollIntervalMs: number;
+  kafkaBrokers: string[];
+  bookingOutboxKafkaTopic: string;
+  bookingOutboxKafkaGroupId: string;
+  bookingOutboxKafkaClientId: string;
 }
 
 export function loadCinemaCoreConfig(
   env: Record<string, string | undefined> = process.env
 ): CinemaCoreConfig {
   const parsed = CinemaCoreEnvSchema.parse(env);
+  const kafkaBrokers = parsed.KAFKA_BROKERS
+    ? parsed.KAFKA_BROKERS.split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : [];
   return {
     nodeEnv: parsed.NODE_ENV,
     databaseUrl: parsed.CINEMA_CORE_DATABASE_URL,
@@ -74,5 +87,9 @@ export function loadCinemaCoreConfig(
     coreAssertionVerificationMode: parsed.CORE_ASSERTION_VERIFICATION_MODE,
     bookingOutboxRelayMode: parsed.BOOKING_OUTBOX_RELAY_MODE,
     bookingOutboxPollIntervalMs: parsed.BOOKING_OUTBOX_POLL_INTERVAL_MS,
+    kafkaBrokers,
+    bookingOutboxKafkaTopic: parsed.BOOKING_OUTBOX_KAFKA_TOPIC,
+    bookingOutboxKafkaGroupId: parsed.BOOKING_OUTBOX_KAFKA_GROUP_ID,
+    bookingOutboxKafkaClientId: parsed.BOOKING_OUTBOX_KAFKA_CLIENT_ID,
   };
 }

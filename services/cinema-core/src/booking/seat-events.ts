@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
+import { Kafka } from 'kafkajs';
 import type pg from 'pg';
 import type { Redis } from 'ioredis';
 import { BookingSseEventSchema, type BookingSseEvent } from '@platform/contracts';
@@ -233,6 +234,106 @@ export class BookingKafkaOutboxBridge {
       throw new Error(`OUTBOX_BRIDGE_DELIVERY_FAILED: ${pubRes.error ?? 'unknown error'}`);
     }
     return { delivered: true, eventId: validated.eventId };
+  }
+}
+
+export interface BookingKafkaConsumerPort {
+  connect(): Promise<void>;
+  subscribe(params: { topic: string; fromBeginning?: boolean }): Promise<void>;
+  run(params: {
+    autoCommit?: boolean;
+    eachMessage: (payload: {
+      topic: string;
+      partition: number;
+      message: { offset: string; value: Buffer | string | null };
+    }) => Promise<void>;
+  }): Promise<void>;
+  commitOffsets(
+    offsets: Array<{ topic: string; partition: number; offset: string }>
+  ): Promise<void>;
+  disconnect(): Promise<void>;
+}
+
+export type BookingKafkaConsumerFactory = (opts: {
+  clientId: string;
+  groupId: string;
+  brokers: readonly string[];
+}) => BookingKafkaConsumerPort;
+
+/**
+ * Real Kafka consumer runtime wiring Kafka topic messages into `BookingKafkaOutboxBridge` ->
+ * Redis Pub/Sub -> SSE, using `autoCommit: false` so offsets are committed only after durable
+ * Redis publication succeeds (PR-38-R06).
+ */
+export class BookingOutboxKafkaConsumer {
+  private readonly bridge: BookingKafkaOutboxBridge;
+  private readonly brokers: readonly string[];
+  private readonly topic: string;
+  private readonly groupId: string;
+  private readonly clientId: string;
+  private readonly consumerFactory?: BookingKafkaConsumerFactory;
+  private consumer: BookingKafkaConsumerPort | null = null;
+
+  constructor(options: {
+    bridge: BookingKafkaOutboxBridge;
+    brokers: readonly string[];
+    topic?: string;
+    groupId?: string;
+    clientId?: string;
+    consumerFactory?: BookingKafkaConsumerFactory;
+  }) {
+    this.bridge = options.bridge;
+    this.brokers = options.brokers;
+    this.topic = options.topic ?? 'cinema_core.outbox.SHOWTIME';
+    this.groupId = options.groupId ?? 'cinema-core-booking-outbox-sse';
+    this.clientId = options.clientId ?? 'cinema-core-booking-outbox';
+    this.consumerFactory = options.consumerFactory;
+  }
+
+  get isRunning(): boolean {
+    return this.consumer !== null;
+  }
+
+  async start(): Promise<void> {
+    if (this.consumer) return;
+    if (this.brokers.length === 0 && !this.consumerFactory) {
+      throw new Error('BOOKING_KAFKA_BROKERS_REQUIRED: cannot start Kafka consumer without brokers.');
+    }
+
+    const consumer: BookingKafkaConsumerPort = this.consumerFactory
+      ? this.consumerFactory({
+          clientId: this.clientId,
+          groupId: this.groupId,
+          brokers: this.brokers,
+        })
+      : new Kafka({
+          clientId: this.clientId,
+          brokers: [...this.brokers],
+        }).consumer({ groupId: this.groupId });
+
+    await consumer.connect();
+    await consumer.subscribe({ topic: this.topic, fromBeginning: false });
+    await consumer.run({
+      autoCommit: false,
+      eachMessage: async ({ topic, partition, message }) => {
+        await this.bridge.handleKafkaMessage({ value: message.value });
+        await consumer.commitOffsets([
+          {
+            topic,
+            partition,
+            offset: String(BigInt(message.offset) + 1n),
+          },
+        ]);
+      },
+    });
+    this.consumer = consumer;
+  }
+
+  async stop(): Promise<void> {
+    if (!this.consumer) return;
+    const active = this.consumer;
+    this.consumer = null;
+    await active.disconnect().catch(() => undefined);
   }
 }
 

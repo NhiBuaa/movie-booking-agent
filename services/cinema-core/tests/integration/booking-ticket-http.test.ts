@@ -609,4 +609,246 @@ describe('T020 [US1] — Core HTTP Contracts, Snapshot, Sweetbox, SSE Invalidati
       coreHttp.pollingRelay?.start();
     }
   });
+
+  it('PR-38-R09 (Negative): fails closed in NODE_ENV=production with CORE_BOOKING_PUBLIC_ENABLED=true and JWKS when runtime only provides HS256 verifier', async () => {
+    const replica = topo.getReplica('core-replica-1');
+    const starter = await loadCoreHttpRuntimePort();
+    const { SessionFreshnessGuard, createHttpIdentityAuthorizeClient } = await import(
+      '../../src/auth/session-freshness.guard.ts'
+    );
+
+    const jwksProdConfig = {
+      ...replica.config,
+      nodeEnv: 'production' as const,
+      coreBookingPublicEnabled: true,
+      coreAssertionVerificationMode: 'JWKS' as const,
+      kafkaBrokers: ['127.0.0.1:9092'],
+    };
+
+    const guardConfiguredForJwks = new SessionFreshnessGuard({
+      pool: topo.stack.cinemaCorePg.pool,
+      config: jwksProdConfig,
+      authorizeClient: createHttpIdentityAuthorizeClient({
+        identityInternalBaseUrl: topo.identityRuntime.baseUrl,
+        internalServiceKey: topo.coreServiceKey,
+      }),
+      isStartupSynced: () => true,
+    });
+
+    expect(guardConfiguredForJwks.implementedVerifierMode).toBe('HS256_TEST_ONLY');
+    expect(guardConfiguredForJwks.supportsVerificationMode('JWKS')).toBe(false);
+
+    // Even a valid HS256-signed assertion MUST be rejected when configured for JWKS
+    const alice = await topo.seedVerifiedCustomerWithSessions(1);
+    const hs256Token = alice.signAssertion(alice.sessionIds[0]!, 1);
+    expect(guardConfiguredForJwks.verifyAssertionJwt(hs256Token)).toEqual({ valid: false });
+    const guardDecision = await guardConfiguredForJwks.authorizeCoreRequest({
+      assertionJwt: hs256Token,
+      action: 'CREATE_ORDER',
+      resourceOwnerUserId: alice.userId,
+    });
+    expect(guardDecision).toEqual({
+      allowed: false,
+      httpStatus: 401,
+      code: 'INVALID_AUTH_CLAIM',
+    });
+
+    // Starting production HTTP runtime with JWKS + public enabled MUST FAIL CLOSED because only HS256 verifier exists
+    await expect(
+      starter.startCinemaCoreHttpRuntime({
+        config: jwksProdConfig,
+        pool: topo.stack.cinemaCorePg.pool,
+        redis: topo.stack.redis,
+        guard: guardConfiguredForJwks,
+        bindHost: '127.0.0.1',
+        port: 0,
+      })
+    ).rejects.toThrow(/CLOSED_BY_ADR_0008_GATE/);
+  });
+
+  it('PR-38-R06 (Kafka Runtime): wires BookingOutboxKafkaConsumer to BookingKafkaOutboxBridge with manual offset commit & fail-closed Redis gate', async () => {
+    await coreHttp.pollingRelay?.stop();
+    try {
+      const replica = topo.getReplica('core-replica-1');
+      const starter = await loadCoreHttpRuntimePort();
+      const { BookingSeatEventBus, BookingKafkaOutboxBridge, buildShowtimeOutboxEvent } = await import(
+        '../../src/booking/seat-events.ts'
+      );
+
+      // Production DEBEZIUM_KAFKA without KAFKA_BROKERS cannot silently start unbacked
+      await expect(
+        starter.startCinemaCoreHttpRuntime({
+          config: {
+            ...replica.config,
+            nodeEnv: 'production',
+            coreBookingPublicEnabled: false,
+            bookingOutboxRelayMode: 'DEBEZIUM_KAFKA',
+            kafkaBrokers: [],
+          },
+          pool: topo.stack.cinemaCorePg.pool,
+          redis: topo.stack.redis,
+          guard: replica.guard,
+          bindHost: '127.0.0.1',
+          port: 0,
+        })
+      ).rejects.toThrow(/CLOSED_BY_ADR_0008_GATE|CLOSED_BY_ADR_0029_GATE/);
+
+      let eachMessageHandler:
+        | ((payload: {
+            topic: string;
+            partition: number;
+            message: { offset: string; value: Buffer | string | null };
+          }) => Promise<void>)
+        | null = null;
+      const committedOffsets: Array<{ topic: string; partition: number; offset: string }> = [];
+      let subscribedTopic: string | null = null;
+      let autoCommitFlag: boolean | undefined;
+      let disconnected = false;
+
+      const runtimeWithKafka = await starter.startCinemaCoreHttpRuntime({
+        config: {
+          ...replica.config,
+          nodeEnv: 'development',
+          bookingOutboxRelayMode: 'DEBEZIUM_KAFKA',
+          kafkaBrokers: ['127.0.0.1:9092'],
+          bookingOutboxKafkaTopic: 'cinema_core.outbox.SHOWTIME',
+        },
+        pool: topo.stack.cinemaCorePg.pool,
+        redis: topo.stack.redis,
+        guard: replica.guard,
+        bindHost: '127.0.0.1',
+        port: 0,
+        outboxKafkaConsumerFactory: () => ({
+          async connect() {},
+          async subscribe({ topic }) {
+            subscribedTopic = topic;
+          },
+          async run({ autoCommit, eachMessage }) {
+            autoCommitFlag = autoCommit;
+            eachMessageHandler = eachMessage;
+          },
+          async commitOffsets(offsets) {
+            committedOffsets.push(...offsets);
+          },
+          async disconnect() {
+            disconnected = true;
+          },
+        }),
+      });
+
+      try {
+        expect(runtimeWithKafka.kafkaConsumer?.isRunning).toBe(true);
+        expect(subscribedTopic).toBe('cinema_core.outbox.SHOWTIME');
+        expect(autoCommitFlag).toBe(false);
+        expect(eachMessageHandler).toBeTruthy();
+
+        const sseAbort = new AbortController();
+        const sseRes = await fetch(
+          `${runtimeWithKafka.baseUrl}/api/v1/booking/showtimes/${TEST_IDS.showtimeActive64}/events`,
+          { signal: sseAbort.signal, headers: { Accept: 'text/event-stream' } }
+        );
+        expect(sseRes.status).toBe(200);
+        const reader = sseRes.body!.getReader();
+        const received: unknown[] = [];
+        const pump = (async () => {
+          const dec = new TextDecoder();
+          let buf = '';
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              buf += dec.decode(value, { stream: true });
+              const frames = buf.split('\n\n');
+              buf = frames.pop() ?? '';
+              for (const frame of frames) {
+                for (const line of frame.split('\n')) {
+                  if (line.startsWith('data:')) {
+                    received.push(JSON.parse(line.slice(5).trim()));
+                  }
+                }
+              }
+            }
+          } catch {
+            // Expected on abort
+          }
+        })();
+
+        const event = buildShowtimeOutboxEvent({
+          showtimeId: TEST_IDS.showtimeActive64,
+          eventType: 'SHOWTIME_SNAPSHOT_INVALIDATED',
+          layoutVersionHint: 1,
+          pricingVersionHint: TEST_IDS.pricingVersionV1,
+          comboMenuVersionHint: TEST_IDS.comboMenuVersionV1,
+          reason: 'HOLD_CREATED',
+        });
+
+        await eachMessageHandler!({
+          topic: 'cinema_core.outbox.SHOWTIME',
+          partition: 0,
+          message: {
+            offset: '41',
+            value: Buffer.from(JSON.stringify({ payload: event }), 'utf8'),
+          },
+        });
+
+        // Offset MUST commit ONLY as offset + 1 after Redis Pub/Sub succeeded
+        expect(committedOffsets).toEqual([
+          { topic: 'cinema_core.outbox.SHOWTIME', partition: 0, offset: '42' },
+        ]);
+
+        await expect
+          .poll(() => received.some((e) => (e as { eventId?: string }).eventId === event.eventId), {
+            timeout: 2_500,
+          })
+          .toBe(true);
+
+        sseAbort.abort();
+        await pump;
+
+        // Verify failure case: failing Redis NEVER commits Kafka offset
+        const { BookingOutboxKafkaConsumer } = await import('../../src/booking/seat-events.ts');
+        const outageCommits: Array<{ topic: string; partition: number; offset: string }> = [];
+        let outageHandler!: (payload: {
+          topic: string;
+          partition: number;
+          message: { offset: string; value: Buffer | string | null };
+        }) => Promise<void>;
+        const outageBus = new BookingSeatEventBus({
+          async publish() {
+            throw new Error('ECONNREFUSED_REDIS');
+          },
+        } as unknown as import('ioredis').Redis);
+        const outageConsumer = new BookingOutboxKafkaConsumer({
+          bridge: new BookingKafkaOutboxBridge(outageBus),
+          brokers: ['127.0.0.1:9092'],
+          consumerFactory: () => ({
+            async connect() {},
+            async subscribe() {},
+            async run({ eachMessage }) {
+              outageHandler = eachMessage;
+            },
+            async commitOffsets(offsets) {
+              outageCommits.push(...offsets);
+            },
+            async disconnect() {},
+          }),
+        });
+        await outageConsumer.start();
+        await expect(
+          outageHandler({
+            topic: 'cinema_core.outbox.SHOWTIME',
+            partition: 0,
+            message: { offset: '99', value: JSON.stringify({ payload: event }) },
+          })
+        ).rejects.toThrow(/OUTBOX_BRIDGE_DELIVERY_FAILED/);
+        expect(outageCommits).toHaveLength(0);
+        await outageConsumer.stop();
+      } finally {
+        await runtimeWithKafka.close();
+        expect(disconnected).toBe(true);
+      }
+    } finally {
+      coreHttp.pollingRelay?.start();
+    }
+  });
 });

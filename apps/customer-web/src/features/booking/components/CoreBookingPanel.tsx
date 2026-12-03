@@ -112,25 +112,66 @@ export const CoreBookingPanel: React.FC<CoreBookingPanelProps> = ({
 }) => {
   const router = useRouter();
   const { status: authStatus, snapshot: authSnapshot, refresh: refreshAuth } = useSessionSnapshot();
-  const subjectUserId = authStatus === 'authenticated' ? authSnapshot?.user.id ?? null : null;
-  const sessionId = authStatus === 'authenticated' ? authSnapshot?.session.id ?? null : null;
+  const isAuthenticated = authStatus === 'authenticated' && Boolean(authSnapshot?.user.id) && Boolean(authSnapshot?.session.id);
+  const subjectUserId = isAuthenticated ? authSnapshot?.user.id ?? null : null;
+  const sessionId = isAuthenticated ? authSnapshot?.session.id ?? null : null;
+  const scopeKey = `${subjectUserId ?? 'anon'}:${sessionId ?? 'anon'}:${showtimeId}`;
 
-  const [coreSnapshot, setCoreSnapshot] = useState<BookingSnapshot | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [alertMessage, setAlertMessage] = useState<string | null>(null);
-  const [lastApiError, setLastApiError] = useState<BookingApiError | null>(null);
-  const [activeHoldOrder, setActiveHoldOrder] = useState<OrderView | null>(null);
+  const [coreSnapshotEntry, setCoreSnapshotEntry] = useState<{ showtimeId: string; data: BookingSnapshot } | null>(null);
+  const [loadErrorEntry, setLoadErrorEntry] = useState<{ showtimeId: string; message: string } | null>(null);
+  const [alertEntry, setAlertEntry] = useState<{ scopeKey: string; message: string } | null>(null);
+  const [apiErrorEntry, setApiErrorEntry] = useState<{ scopeKey: string; error: BookingApiError } | null>(null);
+  const [activeHoldEntry, setActiveHoldEntry] = useState<{ scopeKey: string; order: OrderView } | null>(null);
 
   const [sessionState, setSessionState] = useState<BookingCoreSessionState>(() =>
     createEmptyBookingSessionState({ subjectUserId: null, sessionId: null, showtimeId })
   );
-  const [quote, setQuote] = useState<QuoteView | null>(null);
-  const [admissionAckChecked, setAdmissionAckChecked] = useState<boolean>(false);
-  const [isQuoting, setIsQuoting] = useState<boolean>(false);
-  const [isCreating, setIsCreating] = useState<boolean>(false);
-  const [needsReconfirmOnActiveQuote, setNeedsReconfirmOnActiveQuote] = useState<boolean>(false);
+  const [quoteEntry, setQuoteEntry] = useState<{ scopeKey: string; quote: QuoteView } | null>(null);
+  const [admissionAckEntry, setAdmissionAckEntry] = useState<{ scopeKey: string; checked: boolean } | null>(null);
+  const [quotingScopeKey, setQuotingScopeKey] = useState<string | null>(null);
+  const [creatingScopeKey, setCreatingScopeKey] = useState<string | null>(null);
+  const [reconfirmEntry, setReconfirmEntry] = useState<{ scopeKey: string; required: boolean } | null>(null);
+
   const didRestoreRef = useRef<string>('');
   const snapshotReqSeqRef = useRef<number>(0);
+  const activeHoldSeqRef = useRef<number>(0);
+  const quoteReqSeqRef = useRef<number>(0);
+  const opPollSeqRef = useRef<number>(0);
+  const opSubmitSeqRef = useRef<number>(0);
+  const activeScopeKeyRef = useRef<string>(scopeKey);
+  const activeShowtimeIdRef = useRef<string>(showtimeId);
+  activeScopeKeyRef.current = scopeKey;
+  activeShowtimeIdRef.current = showtimeId;
+
+  // Bind ALL protected/session UI state to current (subjectUserId, sessionId, showtimeId) directly in render
+  const effectiveSessionState = useMemo(() => {
+    const matchesScope =
+      sessionState.subjectUserId === subjectUserId &&
+      sessionState.sessionId === sessionId &&
+      sessionState.showtimeId === showtimeId;
+    return matchesScope
+      ? sessionState
+      : createEmptyBookingSessionState({ subjectUserId, sessionId, showtimeId });
+  }, [sessionState, subjectUserId, sessionId, showtimeId]);
+
+  const coreSnapshot = coreSnapshotEntry?.showtimeId === showtimeId ? coreSnapshotEntry.data : null;
+  const loadError = loadErrorEntry?.showtimeId === showtimeId ? loadErrorEntry.message : null;
+  const alertMessage = alertEntry?.scopeKey === scopeKey ? alertEntry.message : null;
+  const lastApiError = apiErrorEntry?.scopeKey === scopeKey ? apiErrorEntry.error : null;
+  const activeHoldOrder = isAuthenticated && activeHoldEntry?.scopeKey === scopeKey ? activeHoldEntry.order : null;
+  const quote = isAuthenticated && quoteEntry?.scopeKey === scopeKey ? quoteEntry.quote : null;
+  const admissionAckChecked = isAuthenticated && admissionAckEntry?.scopeKey === scopeKey ? admissionAckEntry.checked : false;
+  const isQuoting = isAuthenticated && quotingScopeKey === scopeKey;
+  const isCreating = isAuthenticated && creatingScopeKey === scopeKey;
+  const needsReconfirmOnActiveQuote = isAuthenticated && reconfirmEntry?.scopeKey === scopeKey ? reconfirmEntry.required : false;
+
+  const setAlertMessageForScope = useCallback((targetScope: string, message: string | null) => {
+    setAlertEntry(message ? { scopeKey: targetScope, message } : null);
+  }, []);
+
+  const setLastApiErrorForScope = useCallback((targetScope: string, error: BookingApiError | null) => {
+    setApiErrorEntry(error ? { scopeKey: targetScope, error } : null);
+  }, []);
 
   const seatReturnUrl = useMemo(() => {
     const base = movieId
@@ -140,48 +181,76 @@ export const CoreBookingPanel: React.FC<CoreBookingPanelProps> = ({
   }, [movieId, showtimeId]);
 
   const fetchSnapshot = useCallback(async () => {
+    const reqShowtimeId = showtimeId;
     const seq = ++snapshotReqSeqRef.current;
     try {
-      const res = await fetch(`/api/booking/v1/showtimes/${encodeURIComponent(showtimeId)}/snapshot`, {
+      const res = await fetch(`/api/booking/v1/showtimes/${encodeURIComponent(reqShowtimeId)}/snapshot`, {
         cache: 'no-store',
       });
-      const data = await res.json();
-      if (seq !== snapshotReqSeqRef.current) return;
+      const data = await res.json().catch(() => null);
+      if (seq !== snapshotReqSeqRef.current || activeShowtimeIdRef.current !== reqShowtimeId) return;
       if (!res.ok) {
         const apiErr = BookingApiErrorSchema.safeParse(data);
-        setLoadError(apiErr.success ? apiErr.data.message : 'Không thể tải sơ đồ ghế từ Cinema Core.');
+        setLoadErrorEntry({
+          showtimeId: reqShowtimeId,
+          message: apiErr.success ? apiErr.data.message : 'Không thể tải sơ đồ ghế từ Cinema Core.',
+        });
         return;
       }
-      const parsed = BookingSnapshotSchema.parse(data);
-      setCoreSnapshot(parsed);
-      setLoadError(null);
+      const parsed = BookingSnapshotSchema.safeParse(data);
+      if (!parsed.success) {
+        setLoadErrorEntry({
+          showtimeId: reqShowtimeId,
+          message: 'Dữ liệu sơ đồ ghế từ Cinema Core không hợp lệ.',
+        });
+        return;
+      }
+      setCoreSnapshotEntry({ showtimeId: reqShowtimeId, data: parsed.data });
+      setLoadErrorEntry(null);
     } catch {
-      if (seq !== snapshotReqSeqRef.current) return;
-      setLoadError('Mất kết nối tới máy chủ Cinema Core.');
+      if (seq !== snapshotReqSeqRef.current || activeShowtimeIdRef.current !== reqShowtimeId) return;
+      setLoadErrorEntry({
+        showtimeId: reqShowtimeId,
+        message: 'Mất kết nối tới máy chủ Cinema Core.',
+      });
     }
   }, [showtimeId]);
 
   const fetchActiveHold = useCallback(async () => {
-    if (authStatus !== 'authenticated' || !subjectUserId || !sessionId) {
-      setActiveHoldOrder(null);
+    const reqScopeKey = activeScopeKeyRef.current;
+    const seq = ++activeHoldSeqRef.current;
+    if (!isAuthenticated || !subjectUserId || !sessionId) {
+      setActiveHoldEntry(null);
       return;
     }
     try {
       const res = await fetch('/api/booking/v1/me/active-hold', { cache: 'no-store' });
+      const rawJson = await res.json().catch(() => null);
+      if (activeScopeKeyRef.current !== reqScopeKey || seq !== activeHoldSeqRef.current) {
+        return;
+      }
       if (!res.ok) {
-        if (res.status === 401 || res.status === 403) {
-          setActiveHoldOrder(null);
+        const apiErr = BookingApiErrorSchema.safeParse(rawJson);
+        if (
+          res.status === 401 ||
+          res.status === 403 ||
+          res.status === 404 ||
+          (res.status === 503 && (!apiErr.success || apiErr.data.code === 'AUTH_VERIFICATION_DEGRADED'))
+        ) {
+          setActiveHoldEntry(null);
         }
         return;
       }
-      const parsed = ActiveHoldLookupResponseSchema.safeParse(await res.json());
+      const parsed = ActiveHoldLookupResponseSchema.safeParse(rawJson);
       if (parsed.success) {
-        setActiveHoldOrder(parsed.data.order);
+        setActiveHoldEntry(
+          parsed.data.order ? { scopeKey: reqScopeKey, order: parsed.data.order } : null
+        );
       }
     } catch {
       // Non-fatal check
     }
-  }, [authStatus, subjectUserId, sessionId]);
+  }, [isAuthenticated, subjectUserId, sessionId]);
 
   useEffect(() => {
     void fetchSnapshot();
@@ -220,17 +289,36 @@ export const CoreBookingPanel: React.FC<CoreBookingPanelProps> = ({
 
   const handlePollPendingOperation = useCallback(
     async (operationId: string) => {
+      const reqScopeKey = activeScopeKeyRef.current;
+      const reqSubjectUserId = subjectUserId;
+      const reqSessionId = sessionId;
+      const reqShowtimeId = showtimeId;
+      const pollSeq = ++opPollSeqRef.current;
+
+      const isCurrentPoll = () =>
+        activeScopeKeyRef.current === reqScopeKey && pollSeq === opPollSeqRef.current;
+
       try {
         const opRes = await fetch(
           `/api/booking/v1/operations/CREATE_ORDER/${encodeURIComponent(operationId)}`,
           { cache: 'no-store' }
         );
-        const opJson = await opRes.json();
+        const opJson = await opRes.json().catch(() => null);
+        if (!isCurrentPoll()) return;
+
         if (!opRes.ok) {
           const err = BookingApiErrorSchema.safeParse(opJson);
           if (opRes.status === 404) {
             // Prior CREATE response lost or rollback occurred before recording operation -> keep exact original IDs for safe same-ID retry
             setSessionState((prev) => {
+              if (
+                prev.subjectUserId !== reqSubjectUserId ||
+                prev.sessionId !== reqSessionId ||
+                prev.showtimeId !== reqShowtimeId ||
+                prev.unresolvedCreateCommand?.operationId !== operationId
+              ) {
+                return prev;
+              }
               const updated = markCreateCommandUnresolved(prev, 'RETRYABLE_SAME_OP', {
                 lookupNotFoundCount: (prev.unresolvedCreateCommand?.lookupNotFoundCount ?? 0) + 1,
                 lastErrorMessage:
@@ -239,17 +327,69 @@ export const CoreBookingPanel: React.FC<CoreBookingPanelProps> = ({
               saveBookingSessionState(updated);
               return updated;
             });
-            setAlertMessage(
+            setLastApiErrorForScope(reqScopeKey, err.success ? err.data : null);
+            setAlertMessageForScope(
+              reqScopeKey,
               'Chưa tìm thấy kết quả lệnh trước đó trên Cinema Core. Bạn có thể kiểm tra lại hoặc thử lại bằng đúng mã lệnh gốc.'
             );
             return;
           }
-          setAlertMessage(err.success ? err.data.message : 'Chưa tìm thấy kết quả lệnh trước đó.');
+
+          // Non-definitive auth/availability denial (401/403/503) or malformed error response:
+          // ALWAYS preserve the unresolved command record intact until a contract-terminal outcome is established.
+          const synthesizedErr: BookingApiError = err.success
+            ? err.data
+            : {
+                code:
+                  opRes.status === 401
+                    ? 'SESSION_REVOKED'
+                    : opRes.status === 403
+                      ? 'RESOURCE_FORBIDDEN'
+                      : 'AUTH_VERIFICATION_DEGRADED',
+                message:
+                  opRes.status === 401
+                    ? 'Phiên đăng nhập không còn hiệu lực. Đã giữ nguyên mã lệnh gốc để bạn đăng nhập lại và đối soát.'
+                    : opRes.status === 403
+                      ? 'Không đủ quyền đối soát lệnh lúc này. Mã lệnh gốc vẫn được giữ nguyên.'
+                      : 'Không thể đối soát trạng thái lệnh từ Cinema Core lúc này. Giữ nguyên mã lệnh gốc.',
+                httpStatus: (opRes.status === 401 || opRes.status === 403 || opRes.status === 503
+                  ? opRes.status
+                  : 503) as 401 | 403 | 503,
+                retryable: opRes.status === 503,
+                nextAction: opRes.status === 401 ? 'SIGN_IN' : opRes.status === 503 ? 'RETRY_LATER' : 'NONE',
+                operationRef: {
+                  operationType: 'CREATE_ORDER',
+                  operationId,
+                  href: `/api/v1/booking/operations/CREATE_ORDER/${operationId}`,
+                },
+                serverTime: new Date().toISOString(),
+              };
+          setLastApiErrorForScope(reqScopeKey, synthesizedErr);
+          setAlertMessageForScope(reqScopeKey, synthesizedErr.message);
           return;
         }
-        const op = OperationViewSchema.parse(opJson);
+
+        const parsedOp = OperationViewSchema.safeParse(opJson);
+        if (!parsedOp.success) {
+          setAlertMessageForScope(
+            reqScopeKey,
+            'Phản hồi trạng thái lệnh không đúng định dạng. Giữ nguyên mã lệnh gốc để kiểm tra lại.'
+          );
+          return;
+        }
+        const op = parsedOp.data;
+        if (!isCurrentPoll()) return;
+
         if (op.state === 'SUCCEEDED' && op.orderId) {
           setSessionState((prev) => {
+            if (
+              prev.subjectUserId !== reqSubjectUserId ||
+              prev.sessionId !== reqSessionId ||
+              prev.showtimeId !== reqShowtimeId ||
+              (prev.unresolvedCreateCommand && prev.unresolvedCreateCommand.operationId !== operationId)
+            ) {
+              return prev;
+            }
             const resolved = resolveCreateCommandDefinitive(prev, {
               kind: 'SUCCEEDED',
               orderId: op.orderId!,
@@ -258,50 +398,81 @@ export const CoreBookingPanel: React.FC<CoreBookingPanelProps> = ({
             return resolved;
           });
           recordPendingCreateOperationRef('CREATE_ORDER', operationId, op.orderId, {
-            subjectUserId,
-            sessionId,
-            showtimeId,
+            subjectUserId: reqSubjectUserId,
+            sessionId: reqSessionId,
+            showtimeId: reqShowtimeId,
             orderId: op.orderId,
           });
-          router.push(`/booking/orders/${encodeURIComponent(op.orderId)}`);
+          if (isCurrentPoll()) {
+            router.push(`/booking/orders/${encodeURIComponent(op.orderId)}`);
+          }
           return;
         }
         if (op.state === 'REJECTED') {
           setSessionState((prev) => {
+            if (
+              prev.subjectUserId !== reqSubjectUserId ||
+              prev.sessionId !== reqSessionId ||
+              prev.showtimeId !== reqShowtimeId ||
+              (prev.unresolvedCreateCommand && prev.unresolvedCreateCommand.operationId !== operationId)
+            ) {
+              return prev;
+            }
             const resolved = resolveCreateCommandDefinitive(prev, { kind: 'REJECTED' });
             saveBookingSessionState(resolved);
             return resolved;
           });
-          setAlertMessage(op.errorMessage ?? `Lệnh trước đó đã bị từ chối (${op.errorCode}).`);
-          setNeedsReconfirmOnActiveQuote(true);
+          setAlertMessageForScope(
+            reqScopeKey,
+            op.errorMessage ?? `Lệnh trước đó đã bị từ chối (${op.errorCode}).`
+          );
+          setReconfirmEntry({ scopeKey: reqScopeKey, required: true });
           await fetchSnapshot();
           return;
         }
         setSessionState((prev) => {
+          if (
+            prev.subjectUserId !== reqSubjectUserId ||
+            prev.sessionId !== reqSessionId ||
+            prev.showtimeId !== reqShowtimeId ||
+            prev.unresolvedCreateCommand?.operationId !== operationId
+          ) {
+            return prev;
+          }
           const updated = markCreateCommandUnresolved(prev, 'PROCESSING', {
             lastErrorMessage: 'Thao tác đang được Cinema Core hoàn tất.',
           });
           saveBookingSessionState(updated);
           return updated;
         });
-        setAlertMessage('Thao tác đang được Cinema Core hoàn tất, vui lòng kiểm tra lại sau giây lát.');
+        setAlertMessageForScope(
+          reqScopeKey,
+          'Thao tác đang được Cinema Core hoàn tất, vui lòng kiểm tra lại sau giây lát.'
+        );
       } catch {
-        setAlertMessage('Không thể tra cứu trạng thái thao tác lúc này. Giữ nguyên mã lệnh gốc.');
+        if (!isCurrentPoll()) return;
+        setAlertMessageForScope(
+          reqScopeKey,
+          'Không thể tra cứu trạng thái thao tác lúc này. Giữ nguyên mã lệnh gốc.'
+        );
       }
     },
-    [fetchSnapshot, router, sessionId, showtimeId, subjectUserId]
+    [fetchSnapshot, router, sessionId, showtimeId, subjectUserId, setAlertMessageForScope, setLastApiErrorForScope]
   );
 
-  // Sync subject/session draft scope, restore A-02 handoff, and auto-poll unresolved commands across reloads
+  // Sync subject/session draft scope, cancel/invalidate prior scope in-flight polls, restore A-02 handoff, and auto-poll unresolved commands
   useEffect(() => {
     if (authStatus === 'loading') return;
-    const scopeKey = `${subjectUserId ?? 'anon'}:${sessionId ?? 'anon'}:${showtimeId}`;
     if (didRestoreRef.current === scopeKey) return;
     didRestoreRef.current = scopeKey;
+    opPollSeqRef.current += 1;
+    opSubmitSeqRef.current += 1;
+    quoteReqSeqRef.current += 1;
+    activeHoldSeqRef.current += 1;
 
     const loaded = loadBookingSessionState({ subjectUserId, sessionId, showtimeId });
     let next = loaded;
-    if (subjectUserId) {
+    if (isAuthenticated && subjectUserId) {
       const handoffSeats = consumeAnonA02SeatDraft(showtimeId);
       if (handoffSeats && handoffSeats.length > 0) {
         next = applySeatDraftChange(next, handoffSeats);
@@ -309,21 +480,23 @@ export const CoreBookingPanel: React.FC<CoreBookingPanelProps> = ({
       }
     }
     setSessionState(next);
-    setQuote(null);
-    setAdmissionAckChecked(false);
-    setNeedsReconfirmOnActiveQuote(false);
-    setLastApiError(null);
-    setAlertMessage(null);
+    setQuoteEntry(null);
+    setAdmissionAckEntry(null);
+    setReconfirmEntry(null);
+    setApiErrorEntry(null);
+    setAlertEntry(null);
+    setQuotingScopeKey(null);
+    setCreatingScopeKey(null);
 
-    if (authStatus === 'authenticated' && isCreateCommandUnresolved(next.unresolvedCreateCommand)) {
+    if (isAuthenticated && isCreateCommandUnresolved(next.unresolvedCreateCommand)) {
       void handlePollPendingOperation(next.unresolvedCreateCommand!.operationId);
-    } else if (authStatus === 'authenticated' && subjectUserId && sessionId) {
+    } else if (isAuthenticated && subjectUserId && sessionId) {
       const lastOp = readLastBookingOperationRef({ subjectUserId, sessionId, showtimeId });
       if (lastOp?.operationType === 'CREATE_ORDER' && !lastOp.orderId) {
         void handlePollPendingOperation(lastOp.operationId);
       }
     }
-  }, [authStatus, subjectUserId, sessionId, showtimeId, handlePollPendingOperation]);
+  }, [authStatus, isAuthenticated, scopeKey, subjectUserId, sessionId, showtimeId, handlePollPendingOperation]);
 
   const { seats, unitsBySeatId } = useMemo(() => {
     if (!coreSnapshot) return { seats: [] as Seat[], unitsBySeatId: new Map<string, SeatPricingUnit>() };
@@ -337,21 +510,23 @@ export const CoreBookingPanel: React.FC<CoreBookingPanelProps> = ({
 
   // Filter draft seats whenever Core snapshot refreshes; alert if any drafted seat became unavailable
   useEffect(() => {
-    if (!coreSnapshot || sessionState.selectedSeatIds.length === 0) return;
-    const validAvailable = sessionState.selectedSeatIds.filter((id) => {
+    if (!coreSnapshot || effectiveSessionState.selectedSeatIds.length === 0) return;
+    const validAvailable = effectiveSessionState.selectedSeatIds.filter((id) => {
       const seat = seatsMap[id];
       return seat && seat.status === 'available';
     });
-    if (validAvailable.length !== sessionState.selectedSeatIds.length) {
-      const updated = applySeatDraftChange(sessionState, validAvailable);
+    if (validAvailable.length !== effectiveSessionState.selectedSeatIds.length) {
+      const targetScope = scopeKey;
+      const updated = applySeatDraftChange(effectiveSessionState, validAvailable);
       setSessionState(updated);
       saveBookingSessionState(updated);
-      setQuote(null);
-      setAlertMessage(
+      setQuoteEntry(null);
+      setAlertMessageForScope(
+        targetScope,
         'Một số ghế bạn đã chọn vừa có người giữ hoặc đã đổi trạng thái. Sơ đồ đã được làm mới từ Cinema Core.'
       );
     }
-  }, [coreSnapshot, seatsMap, sessionState]);
+  }, [coreSnapshot, seatsMap, effectiveSessionState, scopeKey, setAlertMessageForScope]);
 
   const showtimeStopped = useMemo(() => {
     if (!coreSnapshot) return false;
@@ -362,84 +537,100 @@ export const CoreBookingPanel: React.FC<CoreBookingPanelProps> = ({
   }, [coreSnapshot]);
 
   const selectedSummary = useMemo(
-    () => computeSelectedPricingSummary(sessionState.selectedSeatIds, unitsBySeatId),
-    [sessionState.selectedSeatIds, unitsBySeatId]
+    () => computeSelectedPricingSummary(effectiveSessionState.selectedSeatIds, unitsBySeatId),
+    [effectiveSessionState.selectedSeatIds, unitsBySeatId]
   );
 
   const handleToggleSeat = (seatId: string) => {
     if (showtimeStopped || !coreSnapshot) return;
-    const res = toggleSeat(seatId, sessionState.selectedSeatIds, seatsMap, MAX_SEATS_PER_BOOKING);
+    const res = toggleSeat(seatId, effectiveSessionState.selectedSeatIds, seatsMap, MAX_SEATS_PER_BOOKING);
     if (res.error) {
-      setAlertMessage(res.error);
+      setAlertMessageForScope(scopeKey, res.error);
       return;
     }
-    setAlertMessage(null);
-    setLastApiError(null);
-    const updated = applySeatDraftChange(sessionState, res.selectedIds);
+    setAlertMessageForScope(scopeKey, null);
+    setLastApiErrorForScope(scopeKey, null);
+    const updated = applySeatDraftChange(effectiveSessionState, res.selectedIds);
     setSessionState(updated);
     saveBookingSessionState(updated);
-    setQuote(null);
-    setAdmissionAckChecked(false);
-    setNeedsReconfirmOnActiveQuote(false);
+    setQuoteEntry(null);
+    setAdmissionAckEntry(null);
+    setReconfirmEntry(null);
   };
 
   const handleRequestQuote = async () => {
-    if (isCreateCommandUnresolved(sessionState.unresolvedCreateCommand)) {
-      const unresolved = sessionState.unresolvedCreateCommand!;
-      setAlertMessage(
+    if (isCreateCommandUnresolved(effectiveSessionState.unresolvedCreateCommand)) {
+      const unresolved = effectiveSessionState.unresolvedCreateCommand!;
+      setAlertMessageForScope(
+        scopeKey,
         `Đang có lệnh ${unresolved.operationId} chưa rõ kết quả. Vui lòng hoàn tất tra cứu lệnh trước khi lập báo giá mới.`
       );
       await handlePollPendingOperation(unresolved.operationId);
       return;
     }
-    if (sessionState.selectedSeatIds.length === 0) {
-      setAlertMessage('Vui lòng chọn ít nhất 1 ghế trước khi tính báo giá.');
+    if (effectiveSessionState.selectedSeatIds.length === 0) {
+      setAlertMessageForScope(scopeKey, 'Vui lòng chọn ít nhất 1 ghế trước khi tính báo giá.');
       return;
     }
-    if (authStatus !== 'authenticated') {
-      saveAnonA02SeatDraft(showtimeId, sessionState.selectedSeatIds);
+    if (!isAuthenticated) {
+      saveAnonA02SeatDraft(showtimeId, effectiveSessionState.selectedSeatIds);
       router.push(`/auth/login?next=${encodeURIComponent(seatReturnUrl)}`);
       return;
     }
     if (!authSnapshot?.user.emailVerified) {
-      setAlertMessage('Tài khoản cần xác minh email (BR-02) trước khi giữ vé.');
+      setAlertMessageForScope(scopeKey, 'Tài khoản cần xác minh email (BR-02) trước khi giữ vé.');
       return;
     }
 
-    setIsQuoting(true);
-    setAlertMessage(null);
-    setLastApiError(null);
+    const reqScopeKey = scopeKey;
+    const reqSeatIds = [...effectiveSessionState.selectedSeatIds];
+    const reqSeq = ++quoteReqSeqRef.current;
+    setQuotingScopeKey(reqScopeKey);
+    setAlertMessageForScope(reqScopeKey, null);
+    setLastApiErrorForScope(reqScopeKey, null);
     try {
       const res = await fetch(
         `/api/booking/v1/showtimes/${encodeURIComponent(showtimeId)}/quotes`,
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ seatIds: sessionState.selectedSeatIds, combos: [] }),
+          body: JSON.stringify({ seatIds: reqSeatIds, combos: [] }),
         }
       );
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
+      if (activeScopeKeyRef.current !== reqScopeKey || reqSeq !== quoteReqSeqRef.current) {
+        return;
+      }
       if (!res.ok) {
         const apiErr = BookingApiErrorSchema.safeParse(data);
         if (apiErr.success) {
-          setLastApiError(apiErr.data);
-          setAlertMessage(apiErr.data.message);
+          setLastApiErrorForScope(reqScopeKey, apiErr.data);
+          setAlertMessageForScope(reqScopeKey, apiErr.data.message);
           if (apiErr.data.nextAction === 'REFRESH_SNAPSHOT') {
             await fetchSnapshot();
           }
         } else {
-          setAlertMessage('Không thể tính báo giá từ Cinema Core.');
+          setAlertMessageForScope(reqScopeKey, 'Không thể tính báo giá từ Cinema Core.');
         }
         return;
       }
-      const parsedQuote = QuoteViewSchema.parse(data);
-      setQuote(parsedQuote);
-      setAdmissionAckChecked(false);
-      setNeedsReconfirmOnActiveQuote(false);
+      const parsedQuote = QuoteViewSchema.safeParse(data);
+      if (!parsedQuote.success) {
+        setAlertMessageForScope(reqScopeKey, 'Dữ liệu báo giá từ Cinema Core không hợp lệ.');
+        return;
+      }
+      setQuoteEntry({ scopeKey: reqScopeKey, quote: parsedQuote.data });
+      setAdmissionAckEntry(null);
+      setReconfirmEntry(null);
     } catch {
-      setAlertMessage('Mất kết nối khi lấy báo giá từ Cinema Core.');
+      if (activeScopeKeyRef.current !== reqScopeKey || reqSeq !== quoteReqSeqRef.current) {
+        return;
+      }
+      setAlertMessageForScope(reqScopeKey, 'Mất kết nối khi lấy báo giá từ Cinema Core.');
     } finally {
-      setIsQuoting(false);
+      if (activeScopeKeyRef.current === reqScopeKey && reqSeq === quoteReqSeqRef.current) {
+        setQuotingScopeKey(null);
+      }
     }
   };
 
@@ -453,15 +644,25 @@ export const CoreBookingPanel: React.FC<CoreBookingPanelProps> = ({
       admissionPolicyVersion: number;
     }
   ) => {
+    const reqScopeKey = activeScopeKeyRef.current;
+    const reqSubjectUserId = subjectUserId;
+    const reqSessionId = sessionId;
+    const reqShowtimeId = showtimeId;
+    const submitSeq = ++opSubmitSeqRef.current;
+    opPollSeqRef.current += 1;
+
+    const isCurrentSubmit = () =>
+      activeScopeKeyRef.current === reqScopeKey && submitSeq === opSubmitSeqRef.current;
+
     const submittedState = markCreateCommandUnresolved(nextState, 'UNRESOLVED', {
       lastErrorMessage: null,
     });
     setSessionState(submittedState);
     saveBookingSessionState(submittedState);
     recordPendingCreateOperationRef('CREATE_ORDER', payload.operationId, null, {
-      subjectUserId,
-      sessionId,
-      showtimeId,
+      subjectUserId: reqSubjectUserId,
+      sessionId: reqSessionId,
+      showtimeId: reqShowtimeId,
     });
 
     try {
@@ -480,9 +681,20 @@ export const CoreBookingPanel: React.FC<CoreBookingPanelProps> = ({
         }),
       });
 
-      const body = await res.json();
+      const body = await res.json().catch(() => null);
+      if (!isCurrentSubmit()) return;
+
       if (res.status === 201) {
-        const createdOrder = OrderViewSchema.parse(body);
+        const parsedOrder = OrderViewSchema.safeParse(body);
+        if (!parsedOrder.success) {
+          setAlertMessageForScope(
+            reqScopeKey,
+            'Phản hồi đơn không hợp lệ từ Cinema Core; đang đối soát mã lệnh gốc.'
+          );
+          await handlePollPendingOperation(payload.operationId);
+          return;
+        }
+        const createdOrder = parsedOrder.data;
         const completedState = resolveCreateCommandDefinitive(submittedState, {
           kind: 'SUCCEEDED',
           orderId: createdOrder.orderId,
@@ -490,12 +702,14 @@ export const CoreBookingPanel: React.FC<CoreBookingPanelProps> = ({
         setSessionState(completedState);
         saveBookingSessionState(completedState);
         recordPendingCreateOperationRef('CREATE_ORDER', payload.operationId, createdOrder.orderId, {
-          subjectUserId,
-          sessionId,
-          showtimeId,
+          subjectUserId: reqSubjectUserId,
+          sessionId: reqSessionId,
+          showtimeId: reqShowtimeId,
           orderId: createdOrder.orderId,
         });
-        router.push(`/booking/orders/${encodeURIComponent(createdOrder.orderId)}`);
+        if (isCurrentSubmit()) {
+          router.push(`/booking/orders/${encodeURIComponent(createdOrder.orderId)}`);
+        }
         return;
       }
 
@@ -505,71 +719,127 @@ export const CoreBookingPanel: React.FC<CoreBookingPanelProps> = ({
       }
 
       const apiErr = BookingApiErrorSchema.safeParse(body);
-      if (apiErr.success) {
-        setLastApiError(apiErr.data);
-        setAlertMessage(apiErr.data.message);
-        if (apiErr.data.retryable || apiErr.data.nextAction === 'POLL_OPERATION') {
-          // Ambiguous COMMIT / 503 / PROCESSING: preserve unresolved command & poll original operation
+      if (!apiErr.success) {
+        // Malformed or empty error body (including 401/403/503 proxy HTML): preserve unresolved command record & poll/recover cleanly
+        const fallbackErr: BookingApiError = {
+          code:
+            res.status === 401
+              ? 'SESSION_REVOKED'
+              : res.status === 403
+                ? 'RESOURCE_FORBIDDEN'
+                : 'BOOKING_TEMPORARILY_UNAVAILABLE',
+          message:
+            res.status === 401
+              ? 'Phiên làm việc bị từ chối hoặc hết hạn trong lúc gửi lệnh. Đã giữ nguyên mã lệnh gốc.'
+              : res.status === 403
+                ? 'Yêu cầu chưa đủ quyền thực thi. Giữ nguyên mã lệnh gốc.'
+                : 'Phản hồi không hợp lệ từ Cinema Core; đang kiểm tra lại mã lệnh gốc.',
+          httpStatus: (res.status === 400 ||
+          res.status === 401 ||
+          res.status === 403 ||
+          res.status === 404 ||
+          res.status === 409 ||
+          res.status === 410 ||
+          res.status === 503
+            ? res.status
+            : 503) as 400 | 401 | 403 | 404 | 409 | 410 | 503,
+          retryable: res.status === 503,
+          nextAction: res.status === 401 ? 'SIGN_IN' : res.status === 503 ? 'RETRY_LATER' : 'NONE',
+          operationRef: {
+            operationType: 'CREATE_ORDER',
+            operationId: payload.operationId,
+            href: `/api/v1/booking/operations/CREATE_ORDER/${payload.operationId}`,
+          },
+          serverTime: new Date().toISOString(),
+        };
+        setLastApiErrorForScope(reqScopeKey, fallbackErr);
+        setAlertMessageForScope(reqScopeKey, fallbackErr.message);
+        if (res.status !== 401 && res.status !== 403) {
           await handlePollPendingOperation(payload.operationId);
-          return;
         }
-        // Definitive terminal rejection -> clear unresolved lock and update draft/quote state
-        const rejectedState = resolveCreateCommandDefinitive(submittedState, { kind: 'REJECTED' });
-        setSessionState(rejectedState);
-        saveBookingSessionState(rejectedState);
+        return;
+      }
 
-        if (
-          apiErr.data.code === 'QUOTE_STALE' ||
-          apiErr.data.code === 'QUOTE_EXPIRED' ||
-          apiErr.data.code === 'QUOTE_CONSUMED'
-        ) {
-          setQuote(null);
-          setNeedsReconfirmOnActiveQuote(false);
-          await fetchSnapshot();
-        } else if (apiErr.data.code === 'SEATS_UNAVAILABLE') {
-          setQuote(null);
-          await fetchSnapshot();
-        } else if (apiErr.data.code === 'ACTIVE_HOLD_EXISTS') {
-          await fetchActiveHold();
-        } else {
-          setNeedsReconfirmOnActiveQuote(true);
+      setLastApiErrorForScope(reqScopeKey, apiErr.data);
+      setAlertMessageForScope(reqScopeKey, apiErr.data.message);
+
+      // Non-definitive authorization / availability denials (401/403/503) or POLL_OPERATION:
+      // NEVER clear unresolvedCreateCommand as REJECTED across auth or availability denials.
+      if (
+        res.status === 401 ||
+        res.status === 403 ||
+        res.status === 503 ||
+        apiErr.data.retryable ||
+        apiErr.data.nextAction === 'POLL_OPERATION'
+      ) {
+        if (apiErr.data.nextAction === 'POLL_OPERATION') {
+          await handlePollPendingOperation(payload.operationId);
         }
+        return;
+      }
+
+      // Contract-terminal domain rejection from Core (400/404/409/410) -> resolve cleanly & update draft/quote state
+      const rejectedState = resolveCreateCommandDefinitive(submittedState, { kind: 'REJECTED' });
+      setSessionState(rejectedState);
+      saveBookingSessionState(rejectedState);
+
+      if (
+        apiErr.data.code === 'QUOTE_STALE' ||
+        apiErr.data.code === 'QUOTE_EXPIRED' ||
+        apiErr.data.code === 'QUOTE_CONSUMED'
+      ) {
+        setQuoteEntry(null);
+        setReconfirmEntry(null);
+        await fetchSnapshot();
+      } else if (apiErr.data.code === 'SEATS_UNAVAILABLE') {
+        setQuoteEntry(null);
+        await fetchSnapshot();
+      } else if (apiErr.data.code === 'ACTIVE_HOLD_EXISTS') {
+        await fetchActiveHold();
       } else {
-        setAlertMessage('Phản hồi không hợp lệ từ Cinema Core; đang kiểm tra lại mã lệnh gốc.');
-        await handlePollPendingOperation(payload.operationId);
+        setReconfirmEntry({ scopeKey: reqScopeKey, required: true });
       }
     } catch {
-      setAlertMessage(
+      if (!isCurrentSubmit()) return;
+      setAlertMessageForScope(
+        reqScopeKey,
         'Mất phản hồi từ máy chủ sau khi gửi lệnh. Đang tra cứu lại kết quả thao tác gốc…'
       );
       await handlePollPendingOperation(payload.operationId);
     } finally {
-      setIsCreating(false);
+      if (activeScopeKeyRef.current === reqScopeKey && submitSeq === opSubmitSeqRef.current) {
+        setCreatingScopeKey(null);
+      }
     }
   };
 
   const handleRetryUnresolvedSameOperation = async () => {
-    const unresolved = sessionState.unresolvedCreateCommand;
+    const unresolved = effectiveSessionState.unresolvedCreateCommand;
     if (!unresolved) return;
-    setIsCreating(true);
-    setAlertMessage(null);
-    setLastApiError(null);
+    const reqScopeKey = scopeKey;
+    const reqOpId = unresolved.operationId;
+    setCreatingScopeKey(reqScopeKey);
+    setAlertMessageForScope(reqScopeKey, null);
+    setLastApiErrorForScope(reqScopeKey, null);
     // Contract rule: ALWAYS lookup original operation before retrying with exact same operationId/confirmationId
     const opRes = await fetch(
-      `/api/booking/v1/operations/CREATE_ORDER/${encodeURIComponent(unresolved.operationId)}`,
+      `/api/booking/v1/operations/CREATE_ORDER/${encodeURIComponent(reqOpId)}`,
       { cache: 'no-store' }
     ).catch(() => null);
+    if (activeScopeKeyRef.current !== reqScopeKey) {
+      return;
+    }
     if (!opRes) {
-      setIsCreating(false);
-      setAlertMessage('Không thể tra cứu trạng thái thao tác gốc trước khi thử lại.');
+      setCreatingScopeKey(null);
+      setAlertMessageForScope(reqScopeKey, 'Không thể tra cứu trạng thái thao tác gốc trước khi thử lại.');
       return;
     }
     if (opRes.status !== 404) {
-      setIsCreating(false);
-      await handlePollPendingOperation(unresolved.operationId);
+      setCreatingScopeKey(null);
+      await handlePollPendingOperation(reqOpId);
       return;
     }
-    await submitCreateOrderPayload(sessionState, {
+    await submitCreateOrderPayload(effectiveSessionState, {
       operationId: unresolved.operationId,
       confirmationId: unresolved.confirmationId,
       quoteId: unresolved.canonicalPayload.quoteId,
@@ -579,27 +849,28 @@ export const CoreBookingPanel: React.FC<CoreBookingPanelProps> = ({
   };
 
   const handleConfirmCreateOrder = async () => {
-    if (isCreateCommandUnresolved(sessionState.unresolvedCreateCommand)) {
-      await handlePollPendingOperation(sessionState.unresolvedCreateCommand!.operationId);
+    if (isCreateCommandUnresolved(effectiveSessionState.unresolvedCreateCommand)) {
+      await handlePollPendingOperation(effectiveSessionState.unresolvedCreateCommand!.operationId);
       return;
     }
     if (!quote || !admissionAckChecked) return;
-    setIsCreating(true);
-    setAlertMessage(null);
-    setLastApiError(null);
+    const reqScopeKey = scopeKey;
+    setCreatingScopeKey(reqScopeKey);
+    setAlertMessageForScope(reqScopeKey, null);
+    setLastApiErrorForScope(reqScopeKey, null);
 
     const attempt = needsReconfirmOnActiveQuote
-      ? rotateConfirmationForActiveQuote(sessionState, quote, {
+      ? rotateConfirmationForActiveQuote(effectiveSessionState, quote, {
           admissionPolicyVersion: quote.admissionPolicy.version,
           seatIds: quote.seatIds,
         })
-      : beginCreateOrderAttempt(sessionState, quote, {
+      : beginCreateOrderAttempt(effectiveSessionState, quote, {
           admissionPolicyVersion: quote.admissionPolicy.version,
           seatIds: quote.seatIds,
         });
 
     if (attempt.blockedByUnresolved) {
-      setIsCreating(false);
+      setCreatingScopeKey(null);
       await handlePollPendingOperation(attempt.operationId);
       return;
     }
@@ -725,10 +996,10 @@ export const CoreBookingPanel: React.FC<CoreBookingPanelProps> = ({
         </div>
       )}
 
-      {isCreateCommandUnresolved(sessionState.unresolvedCreateCommand) && (
+      {isCreateCommandUnresolved(effectiveSessionState.unresolvedCreateCommand) && (
         <div className={coreStyles.noticeBanner} role="status" data-testid="unresolved-create-banner">
           <span>
-            Lệnh giữ chỗ <code>{sessionState.unresolvedCreateCommand!.operationId}</code> đang chờ đối soát kết quả từ Cinema Core.
+            Lệnh giữ chỗ <code>{effectiveSessionState.unresolvedCreateCommand!.operationId}</code> đang chờ đối soát kết quả từ Cinema Core.
           </span>
           <div className={coreStyles.actionsRow}>
             <button
@@ -736,12 +1007,12 @@ export const CoreBookingPanel: React.FC<CoreBookingPanelProps> = ({
               className={coreStyles.secondaryBtn}
               disabled={isCreating}
               onClick={() =>
-                void handlePollPendingOperation(sessionState.unresolvedCreateCommand!.operationId)
+                void handlePollPendingOperation(effectiveSessionState.unresolvedCreateCommand!.operationId)
               }
             >
               Tra cứu kết quả lệnh gốc
             </button>
-            {sessionState.unresolvedCreateCommand!.lifecycle === 'RETRYABLE_SAME_OP' && (
+            {effectiveSessionState.unresolvedCreateCommand!.lifecycle === 'RETRYABLE_SAME_OP' && (
               <button
                 type="button"
                 className={coreStyles.primaryBtn}
@@ -759,11 +1030,11 @@ export const CoreBookingPanel: React.FC<CoreBookingPanelProps> = ({
         <div className={coreStyles.noticeBanner} role="alert" data-testid="core-booking-alert">
           <span>{alertMessage}</span>
           <div className={coreStyles.actionsRow}>
-            {sessionState.pendingOperationId && (
+            {effectiveSessionState.pendingOperationId && (
               <button
                 type="button"
                 className={coreStyles.secondaryBtn}
-                onClick={() => void handlePollPendingOperation(sessionState.pendingOperationId!)}
+                onClick={() => void handlePollPendingOperation(effectiveSessionState.pendingOperationId!)}
               >
                 Tra cứu kết quả lệnh
               </button>
@@ -781,7 +1052,7 @@ export const CoreBookingPanel: React.FC<CoreBookingPanelProps> = ({
       <section className={styles.seatMapSection} aria-label="Sơ đồ ghế Cinema Core">
         <SeatGrid
           seats={seats}
-          selectedSeatIds={sessionState.selectedSeatIds}
+          selectedSeatIds={effectiveSessionState.selectedSeatIds}
           onToggleSeat={handleToggleSeat}
         />
         <SeatLegend />
@@ -791,7 +1062,7 @@ export const CoreBookingPanel: React.FC<CoreBookingPanelProps> = ({
       <section className={coreStyles.card} aria-label="Tóm tắt và xác nhận đơn vé">
         <div className={coreStyles.cardHeader}>
           <div>
-            <div className={coreStyles.kicker}>GHẾ ĐÃ CHỌN ({sessionState.selectedSeatIds.length}/{MAX_SEATS_PER_BOOKING})</div>
+            <div className={coreStyles.kicker}>GHẾ ĐÃ CHỌN ({effectiveSessionState.selectedSeatIds.length}/{MAX_SEATS_PER_BOOKING})</div>
             <div className={coreStyles.metaValue}>
               {selectedSummary.units.length === 0
                 ? 'Chưa chọn ghế'
@@ -811,13 +1082,13 @@ export const CoreBookingPanel: React.FC<CoreBookingPanelProps> = ({
 
         {!quote ? (
           <div className={coreStyles.actionsRow}>
-            {authStatus !== 'authenticated' ? (
+            {!isAuthenticated ? (
               <button
                 type="button"
                 className={coreStyles.primaryBtn}
-                disabled={showtimeStopped || sessionState.selectedSeatIds.length === 0}
+                disabled={showtimeStopped || effectiveSessionState.selectedSeatIds.length === 0}
                 onClick={() => {
-                  saveAnonA02SeatDraft(showtimeId, sessionState.selectedSeatIds);
+                  saveAnonA02SeatDraft(showtimeId, effectiveSessionState.selectedSeatIds);
                   router.push(`/auth/login?next=${encodeURIComponent(seatReturnUrl)}`);
                 }}
               >
@@ -831,8 +1102,8 @@ export const CoreBookingPanel: React.FC<CoreBookingPanelProps> = ({
                   showtimeStopped ||
                   isQuoting ||
                   isCreating ||
-                  isCreateCommandUnresolved(sessionState.unresolvedCreateCommand) ||
-                  sessionState.selectedSeatIds.length === 0 ||
+                  isCreateCommandUnresolved(effectiveSessionState.unresolvedCreateCommand) ||
+                  effectiveSessionState.selectedSeatIds.length === 0 ||
                   !authSnapshot?.user.emailVerified
                 }
                 onClick={() => void handleRequestQuote()}
@@ -871,7 +1142,9 @@ export const CoreBookingPanel: React.FC<CoreBookingPanelProps> = ({
               <input
                 type="checkbox"
                 checked={admissionAckChecked}
-                onChange={(e) => setAdmissionAckChecked(e.target.checked)}
+                onChange={(e) =>
+                  setAdmissionAckEntry({ scopeKey, checked: e.target.checked })
+                }
               />
               <span>{quote.admissionPolicy.acknowledgmentRequiredText}</span>
             </label>
@@ -884,7 +1157,7 @@ export const CoreBookingPanel: React.FC<CoreBookingPanelProps> = ({
                   !admissionAckChecked ||
                   isCreating ||
                   showtimeStopped ||
-                  isCreateCommandUnresolved(sessionState.unresolvedCreateCommand)
+                  isCreateCommandUnresolved(effectiveSessionState.unresolvedCreateCommand)
                 }
                 onClick={() => void handleConfirmCreateOrder()}
               >
@@ -896,8 +1169,8 @@ export const CoreBookingPanel: React.FC<CoreBookingPanelProps> = ({
                 className={coreStyles.secondaryBtn}
                 disabled={isCreating}
                 onClick={() => {
-                  setQuote(null);
-                  setAdmissionAckChecked(false);
+                  setQuoteEntry(null);
+                  setAdmissionAckEntry(null);
                 }}
               >
                 <ShieldAlert size={14} style={{ marginRight: 6 }} aria-hidden="true" />

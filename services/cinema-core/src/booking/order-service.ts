@@ -79,6 +79,8 @@ async function persistPreClaimDenialSafe(
 }
 
 export interface BookingWriteFaultHooks extends BookingWriteTxFaultHooks {
+  /** Test-only hook invoked inside tx right before consuming the quote and inserting outbox. */
+  beforeQuoteConsumption?: (client: pg.PoolClient, quoteId: string) => Promise<void>;
   /** Test-only hook invoked inside tx immediately before commitOperationOutcome / failOperationOutcome. */
   beforeOutcomeWrite?: (client: pg.PoolClient) => Promise<void>;
 }
@@ -527,7 +529,7 @@ export async function createOrder(params: {
     ? await tryAcquireRedisSeatFastLocks(params.redis, preShowtimeId, preSeatIds)
     : [];
 
-  let createdOrderMeta: { showtimeId: string; holdId: string } | null = null;
+  let createdOrderMeta: { showtimeId: string; holdId: string; quoteId: string } | null = null;
 
   try {
     const txOutcome = await runBookingWriteTransaction<CoreBookingResult<OrderView | OperationView>>({
@@ -542,15 +544,19 @@ export async function createOrder(params: {
           sale_cutoff_at_utc: Date;
           hold_status: 'ACTIVE' | 'RELEASED' | 'CONVERTED' | 'EXPIRED';
           hold_expires_at: Date;
+          quote_status: 'ACTIVE' | 'CONSUMED' | 'EXPIRED';
+          quote_expires_at: Date;
           decision_now: Date;
         }>(
           `SELECT s.sale_status, s.sale_cutoff_at_utc,
                   h.status AS hold_status, h.expires_at AS hold_expires_at,
+                  q.status AS quote_status, q.expires_at AS quote_expires_at,
                   clock_timestamp() AS decision_now
            FROM booking_showtimes s
            JOIN booking_seat_holds h ON h.hold_id = $2
+           JOIN booking_quotes q ON q.quote_id = $3
            WHERE s.showtime_id = $1`,
-          [createdOrderMeta.showtimeId, createdOrderMeta.holdId]
+          [createdOrderMeta.showtimeId, createdOrderMeta.holdId, createdOrderMeta.quoteId]
         );
         const cRow = commitDeadlineCheck.rows[0];
         if (
@@ -562,6 +568,16 @@ export async function createOrder(params: {
             httpStatus: 409,
             code: 'SHOWTIME_NOT_BOOKABLE',
             message: 'Suất chiếu đã dừng bán hoặc vượt mốc T−5 trước thời điểm xác nhận giao dịch.',
+          });
+        }
+        if (
+          cRow.quote_status !== 'CONSUMED' ||
+          cRow.quote_expires_at.getTime() <= cRow.decision_now.getTime()
+        ) {
+          throw new BookingTransactionError({
+            httpStatus: 409,
+            code: 'QUOTE_EXPIRED',
+            message: 'Báo giá đã hết hiệu lực trước thời điểm xác nhận giao dịch.',
           });
         }
         if (
@@ -1043,6 +1059,10 @@ export async function createOrder(params: {
           }
         }
 
+        if (params.txFaultHooks?.beforeQuoteConsumption) {
+          await params.txFaultHooks.beforeQuoteConsumption(tx.client, quote.quote_id);
+        }
+
         const outboxPayload = buildShowtimeOutboxEvent({
           showtimeId: quote.showtime_id,
           eventType: 'SHOWTIME_SNAPSHOT_INVALIDATED',
@@ -1058,7 +1078,9 @@ export async function createOrder(params: {
                  consumed_by_operation_id = $2::uuid,
                  consumed_order_id = $3,
                  consumed_revision = 1
-             WHERE quote_id = $1 AND status = 'ACTIVE'
+             WHERE quote_id = $1
+               AND status = 'ACTIVE'
+               AND expires_at > clock_timestamp()
              RETURNING quote_id
            ),
            ins_outbox AS (
@@ -1081,6 +1103,26 @@ export async function createOrder(params: {
         if (!consumeOutboxRes.rows[0]?.consumed) {
           await tx.client.query('ROLLBACK TO SAVEPOINT booking_domain_step');
           await tx.client.query('RELEASE SAVEPOINT booking_domain_step');
+          const quoteStateRes = await tx.client.query<{
+            status: 'ACTIVE' | 'CONSUMED' | 'EXPIRED';
+            is_expired: boolean;
+          }>(
+            `SELECT status, expires_at <= clock_timestamp() AS is_expired
+             FROM booking_quotes
+             WHERE quote_id = $1`,
+            [quote.quote_id]
+          );
+          const qState = quoteStateRes.rows[0];
+          if (qState && (qState.status === 'EXPIRED' || qState.is_expired)) {
+            await tx.client.query(
+              `UPDATE booking_quotes SET status = 'EXPIRED' WHERE quote_id = $1 AND status = 'ACTIVE'`,
+              [quote.quote_id]
+            );
+            return await recordTerminalFailure(
+              'QUOTE_EXPIRED',
+              'Báo giá đã hết hiệu lực trước thời điểm tiêu thụ đơn.'
+            );
+          }
           return await recordTerminalFailure(
             'QUOTE_CONSUMED',
             'Báo giá đã bị tiêu thụ đồng thời bởi yêu cầu khác.'
@@ -1150,7 +1192,7 @@ export async function createOrder(params: {
         }
 
         await tx.client.query('RELEASE SAVEPOINT booking_domain_step');
-        createdOrderMeta = { showtimeId: quote.showtime_id, holdId };
+        createdOrderMeta = { showtimeId: quote.showtime_id, holdId, quoteId: quote.quote_id };
         return { ok: true, httpStatus: 201, data: orderView };
       },
     });

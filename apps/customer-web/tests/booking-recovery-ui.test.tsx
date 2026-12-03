@@ -591,4 +591,389 @@ describe('PR-38-R07 & PR-38-R08 — Web Unresolved Operation Recovery, Reload Sa
     });
     expect(aliceRel.operationId).not.toBe(bobRel.operationId);
   });
+
+  it('PR-38-R07 (CoreBookingPanel): ignores delayed POST/lookup across account switch, drops out-of-order op responses, survives auth loss, and preserves op across ambiguous COMMIT + 401/403/503', async () => {
+    const aliceSnap = makeAuthSnapshot(ALICE_ID, ALICE_SID, 'Alice');
+    const bobSnap = makeAuthSnapshot(BOB_ID, BOB_SID, 'Bob');
+    const aliceCtx = makeAuthCtx('authenticated', aliceSnap);
+    const bobCtx = makeAuthCtx('authenticated', bobSnap);
+
+    // 1. Delayed POST /orders resolves 201 AFTER switching from Alice to Bob -> MUST NOT call router.push or leak state to Bob
+    let resolveDelayedPost!: (res: Response) => void;
+    let resolveDelayedLookup!: (res: Response) => void;
+    let mode: 'DELAY_POST' | 'NORMAL_BOB' | 'AMBIGUOUS_THEN_DENY' | 'OUT_OF_ORDER' = 'DELAY_POST';
+    let opCallCount = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/snapshot')) return Response.json(makeSnapshot(), { status: 200 });
+      if (url.endsWith('/me/active-hold')) {
+        return Response.json({ hasActiveHold: false, order: null, serverTime: new Date().toISOString() }, { status: 200 });
+      }
+      if (url.endsWith('/quotes')) return Response.json(makeQuote(), { status: 200 });
+      if (url === '/api/booking/v1/orders' && init?.method === 'POST') {
+        if (mode === 'DELAY_POST') {
+          return await new Promise<Response>((r) => {
+            resolveDelayedPost = r;
+          });
+        }
+        const opId = JSON.parse(String(init.body)).operationId;
+        return Response.json(
+          {
+            code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
+            message: 'COMMIT chưa rõ kết quả.',
+            httpStatus: 503,
+            retryable: true,
+            nextAction: 'POLL_OPERATION',
+            operationRef: { operationType: 'CREATE_ORDER', operationId: opId, href: `/api/v1/booking/operations/CREATE_ORDER/${opId}` },
+            serverTime: new Date().toISOString(),
+          },
+          { status: 503 }
+        );
+      }
+      if (url.startsWith('/api/booking/v1/operations/CREATE_ORDER/')) {
+        const opId = url.split('/').pop()!;
+        const now = new Date().toISOString();
+        opCallCount += 1;
+        if (mode === 'NORMAL_BOB') {
+          return await new Promise<Response>((r) => {
+            resolveDelayedLookup = r;
+          });
+        }
+        if (mode === 'AMBIGUOUS_THEN_DENY') {
+          // Malformed / HTML 401 or JSON 401 on lookup after ambiguous 503 COMMIT
+          return new Response('<html>401 Unauthorized</html>', { status: 401 });
+        }
+        if (mode === 'OUT_OF_ORDER') {
+          if (opCallCount === 1) {
+            return await new Promise<Response>((r) => {
+              resolveDelayedLookup = r;
+            });
+          }
+          return Response.json(
+            {
+              operationType: 'CREATE_ORDER',
+              operationId: opId,
+              state: 'REJECTED',
+              httpStatus: 409,
+              errorCode: 'SEATS_UNAVAILABLE',
+              errorMessage: 'Ghế đã hết ở lần kiểm mới nhất.',
+              orderId: null,
+              holdId: null,
+              orderRevision: null,
+              currentOrderRef: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+            { status: 200 }
+          );
+        }
+        return Response.json({ code: 'OPERATION_NOT_FOUND', message: '404', httpStatus: 404, retryable: false, nextAction: 'RETRY_LATER', operationRef: null, serverTime: now }, { status: 404 });
+      }
+      throw new Error(`Unexpected fetch ${url}`);
+    });
+
+    const view = render(
+      <AuthSessionContext.Provider value={aliceCtx}>
+        <CoreBookingPanel movieId="dune-part-two" showtimeId={SHOWTIME_ID} />
+      </AuthSessionContext.Provider>
+    );
+
+    await waitFor(() => expect(screen.getByRole('button', { name: /A1/ })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: /A1/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Tính báo giá giữ vé/i }));
+    await waitFor(() => expect(screen.getByTestId('core-quote-card')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: /Xác nhận đặt đơn chờ mua/i }));
+
+    await waitFor(() => expect(screen.getByTestId('unresolved-create-banner')).toBeInTheDocument());
+    const aliceOpId = screen.getByTestId('unresolved-create-banner').textContent!;
+
+    // Switch account immediately to Bob BEFORE Alice's POST settles
+    mode = 'NORMAL_BOB';
+    view.rerender(
+      <AuthSessionContext.Provider value={bobCtx}>
+        <CoreBookingPanel movieId="dune-part-two" showtimeId={SHOWTIME_ID} />
+      </AuthSessionContext.Provider>
+    );
+    // Synchronous render isolation: Bob sees zero Alice unresolved banner!
+    expect(screen.queryByTestId('unresolved-create-banner')).toBeNull();
+    expect(screen.queryByTestId('core-quote-card')).toBeNull();
+
+    // Settle delayed Alice POST with 201 -> MUST NOT route Bob to Alice's order!
+    await act(async () => {
+      resolveDelayedPost(Response.json(makeOrder('ord_alice_delayed'), { status: 201 }));
+    });
+    expect(routerPushMock).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('unresolved-create-banner')).toBeNull();
+
+    // Verify Alice's unresolved record STILL exists in Alice's sessionStorage, trigger Alice lookup then switch away to Bob before lookup returns!
+    view.rerender(
+      <AuthSessionContext.Provider value={aliceCtx}>
+        <CoreBookingPanel movieId="dune-part-two" showtimeId={SHOWTIME_ID} />
+      </AuthSessionContext.Provider>
+    );
+    await waitFor(() => expect(screen.getByTestId('unresolved-create-banner')).toBeInTheDocument());
+    view.rerender(
+      <AuthSessionContext.Provider value={bobCtx}>
+        <CoreBookingPanel movieId="dune-part-two" showtimeId={SHOWTIME_ID} />
+      </AuthSessionContext.Provider>
+    );
+    await act(async () => {
+      const now = new Date().toISOString();
+      resolveDelayedLookup(
+        Response.json(
+          {
+            operationType: 'CREATE_ORDER',
+            operationId: '01955000-0000-7000-8000-000000000999',
+            state: 'SUCCEEDED',
+            httpStatus: 201,
+            errorCode: null,
+            errorMessage: null,
+            orderId: 'ord_alice_lookup_leak',
+            holdId: 'hold_x',
+            orderRevision: 1,
+            currentOrderRef: { orderId: 'ord_alice_lookup_leak', revision: 1, purchaseGeneration: 1 },
+            createdAt: now,
+            updatedAt: now,
+          },
+          { status: 200 }
+        )
+      );
+    });
+    expect(routerPushMock).not.toHaveBeenCalled();
+
+    // 2. Ambiguous 503 COMMIT followed by non-JSON 401 auth denial preserves exact original opId + sign-in recovery,
+    // AND temporarily dropping to unauthenticated then restoring Alice resumes SAME opId cleanly!
+    view.unmount();
+    window.sessionStorage.clear();
+    mode = 'AMBIGUOUS_THEN_DENY';
+
+    const v2 = render(
+      <AuthSessionContext.Provider value={aliceCtx}>
+        <CoreBookingPanel movieId="dune-part-two" showtimeId={SHOWTIME_ID} />
+      </AuthSessionContext.Provider>
+    );
+    await waitFor(() => expect(screen.getByRole('button', { name: /A1/ })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: /A1/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Tính báo giá giữ vé/i }));
+    await waitFor(() => expect(screen.getByTestId('core-quote-card')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: /Xác nhận đặt đơn chờ mua/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('core-booking-alert')).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: /Đăng nhập lại/i })).toBeInTheDocument();
+    });
+    // Exact unresolved command MUST NOT be cleared as REJECTED!
+    expect(screen.getByTestId('unresolved-create-banner')).toBeInTheDocument();
+    const preservedOpBanner = screen.getByTestId('unresolved-create-banner').textContent!;
+
+    // Simulate auth loss -> restore Alice -> SAME unresolved opId is restored automatically
+    v2.rerender(
+      <AuthSessionContext.Provider value={makeAuthCtx('unauthenticated', null)}>
+        <CoreBookingPanel movieId="dune-part-two" showtimeId={SHOWTIME_ID} />
+      </AuthSessionContext.Provider>
+    );
+    expect(screen.queryByTestId('unresolved-create-banner')).toBeNull();
+    v2.rerender(
+      <AuthSessionContext.Provider value={aliceCtx}>
+        <CoreBookingPanel movieId="dune-part-two" showtimeId={SHOWTIME_ID} />
+      </AuthSessionContext.Provider>
+    );
+    await waitFor(() => expect(screen.getByTestId('unresolved-create-banner')).toHaveTextContent(aliceOpId ? /Lệnh giữ chỗ/ : /Lệnh giữ chỗ/));
+    expect(screen.getByTestId('unresolved-create-banner').textContent).toBe(preservedOpBanner);
+
+    // 3. Out-of-order op lookup responses: Poll #1 (slow PROCESSING) MUST NOT overwrite Poll #2 (fast REJECTED)
+    opCallCount = 0;
+    mode = 'OUT_OF_ORDER';
+    fireEvent.click(screen.getByRole('button', { name: /Tra cứu kết quả lệnh gốc/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Tra cứu kết quả lệnh gốc/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('unresolved-create-banner')).toBeNull();
+      expect(screen.getByTestId('core-booking-alert')).toHaveTextContent(/SEATS_UNAVAILABLE|hết/i);
+    });
+    await act(async () => {
+      const now = new Date().toISOString();
+      resolveDelayedLookup(
+        Response.json(
+          {
+            operationType: 'CREATE_ORDER',
+            operationId: '01955000-0000-7000-8000-000000000998',
+            state: 'PROCESSING',
+            httpStatus: 202,
+            errorCode: null,
+            errorMessage: null,
+            orderId: null,
+            holdId: null,
+            orderRevision: null,
+            currentOrderRef: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+          { status: 200 }
+        )
+      );
+    });
+    // Late PROCESSING MUST NOT overwrite resolved alert or re-create unresolved banner
+    expect(screen.queryByTestId('unresolved-create-banner')).toBeNull();
+    expect(screen.getByTestId('core-booking-alert')).toHaveTextContent(/hết|SEATS_UNAVAILABLE/i);
+  });
+
+  it('PR-38-R08 (PendingOrderView): enforces render-time isolation, purges state on malformed 401/403/404 and 503 DEGRADED while keeping R07 release recovery', async () => {
+    const aliceSnap = makeAuthSnapshot(ALICE_ID, ALICE_SID, 'Alice');
+    const bobSnap = makeAuthSnapshot(BOB_ID, BOB_SID, 'Bob');
+    const aliceCtx = makeAuthCtx('authenticated', aliceSnap);
+    const bobCtx = makeAuthCtx('authenticated', bobSnap);
+
+    // Seed unresolved RELEASE_ORDER for Alice so we can prove it is preserved across 401/403/503 auth/degraded denials
+    const persistedAliceRelease = getOrCreatePersistentReleaseCommand({
+      subjectUserId: ALICE_ID,
+      sessionId: ALICE_SID,
+      orderId: 'ord_r08',
+      baseRevision: 1,
+      holdId: 'hold_r08',
+    });
+
+    let getBehavior: 'OPEN' | 'MALFORMED_401' | 'MALFORMED_403' | 'DEGRADED_503' | 'SLOW_RELEASE_ALICE' = 'OPEN';
+    let resolveSlowRelease!: (r: Response) => void;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/booking/v1/orders/ord_r08') {
+        if (getBehavior === 'MALFORMED_401') {
+          return new Response('<<<not-json-401>>>', { status: 401 });
+        }
+        if (getBehavior === 'MALFORMED_403') {
+          return new Response('', { status: 403 });
+        }
+        if (getBehavior === 'DEGRADED_503') {
+          return Response.json(
+            {
+              code: 'AUTH_VERIFICATION_DEGRADED',
+              message: 'Hệ thống xác thực phiên đang tạm gián đoạn.',
+              httpStatus: 503,
+              retryable: true,
+              nextAction: 'RETRY_LATER',
+              operationRef: null,
+              serverTime: new Date().toISOString(),
+            },
+            { status: 503 }
+          );
+        }
+        return Response.json(makeOrder('ord_r08', 'OPEN'), { status: 200 });
+      }
+      if (url === '/api/booking/v1/orders/ord_r08/release' && init?.method === 'POST') {
+        if (getBehavior === 'SLOW_RELEASE_ALICE') {
+          return await new Promise<Response>((r) => {
+            resolveSlowRelease = r;
+          });
+        }
+        return Response.json(
+          { code: 'ORDER_NOT_FOUND', message: '404', httpStatus: 404, retryable: false, nextAction: 'NONE', operationRef: null, serverTime: new Date().toISOString() },
+          { status: 404 }
+        );
+      }
+      if (url.startsWith('/api/booking/v1/operations/RELEASE_ORDER/')) {
+        return new Response('<html>503 Degraded</html>', { status: 503 });
+      }
+      throw new Error(`Unexpected fetch ${url}`);
+    });
+
+    const view = render(
+      <AuthSessionContext.Provider value={aliceCtx}>
+        <PendingOrderView orderId="ord_r08" />
+      </AuthSessionContext.Provider>
+    );
+    await waitFor(() => expect(screen.getByTestId('core-pending-order-view')).toBeInTheDocument());
+
+    // 1. Synchronous render-time isolation: switching to Bob immediately hides Alice's order on the VERY transition render!
+    view.rerender(
+      <AuthSessionContext.Provider value={bobCtx}>
+        <PendingOrderView orderId="ord_r08" />
+      </AuthSessionContext.Provider>
+    );
+    expect(screen.queryByTestId('core-pending-order-view')).toBeNull();
+
+    // Switch to Alice again and reload cleanly
+    view.rerender(
+      <AuthSessionContext.Provider value={aliceCtx}>
+        <PendingOrderView orderId="ord_r08" />
+      </AuthSessionContext.Provider>
+    );
+    await waitFor(() => expect(screen.getByTestId('core-pending-order-view')).toBeInTheDocument());
+
+    // 2. Malformed 401 while order is currently displayed MUST immediately purge protected order view AND show Sign In!
+    getBehavior = 'MALFORMED_401';
+    fireEvent.click(screen.getByRole('button', { name: /Đồng bộ trạng thái Core/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-order-error-banner')).toHaveTextContent(/SESSION_REVOKED/);
+    });
+    expect(screen.queryByTestId('core-pending-order-view')).toBeNull();
+    expect(screen.getByRole('link', { name: /Đăng nhập lại/i })).toBeInTheDocument();
+
+    // Reload Alice's order again, then hit malformed empty 403 -> purges protected state immediately!
+    getBehavior = 'OPEN';
+    view.unmount();
+    const view2 = render(
+      <AuthSessionContext.Provider value={aliceCtx}>
+        <PendingOrderView orderId="ord_r08" />
+      </AuthSessionContext.Provider>
+    );
+    await waitFor(() => expect(screen.getByTestId('core-pending-order-view')).toBeInTheDocument());
+    getBehavior = 'MALFORMED_403';
+    fireEvent.click(screen.getByRole('button', { name: /Đồng bộ trạng thái Core/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-order-error-banner')).toHaveTextContent(/RESOURCE_FORBIDDEN/);
+    });
+    expect(screen.queryByTestId('core-pending-order-view')).toBeNull();
+
+    // 3. 503 AUTH_VERIFICATION_DEGRADED purges previously displayed protected order view + renders retry, while R07 release opId survives!
+    getBehavior = 'OPEN';
+    view2.unmount();
+    const view3 = render(
+      <AuthSessionContext.Provider value={aliceCtx}>
+        <PendingOrderView orderId="ord_r08" />
+      </AuthSessionContext.Provider>
+    );
+    await waitFor(() => expect(screen.getByTestId('core-pending-order-view')).toBeInTheDocument());
+    getBehavior = 'DEGRADED_503';
+    fireEvent.click(screen.getByRole('button', { name: /Đồng bộ trạng thái Core/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-order-error-banner')).toHaveTextContent(/AUTH_VERIFICATION_DEGRADED/);
+    });
+    expect(screen.queryByTestId('core-pending-order-view')).toBeNull();
+    expect(screen.getByRole('button', { name: /Thử đồng bộ lại/i })).toBeInTheDocument();
+
+    // Verify Alice's release opId is STILL preserved across 401/403/503!
+    const stillPersisted = getOrCreatePersistentReleaseCommand({
+      subjectUserId: ALICE_ID,
+      sessionId: ALICE_SID,
+      orderId: 'ord_r08',
+      baseRevision: 1,
+      holdId: 'hold_r08',
+    });
+    expect(stillPersisted.operationId).toBe(persistedAliceRelease.operationId);
+
+    // 4. Slow POST /release initiated by Alice finishes AFTER switching to unauthenticated -> ignored cleanly!
+    getBehavior = 'OPEN';
+    view3.rerender(
+      <AuthSessionContext.Provider value={bobCtx}>
+        <PendingOrderView orderId="ord_r08" />
+      </AuthSessionContext.Provider>
+    );
+    await waitFor(() => expect(screen.getByTestId('core-pending-order-view')).toBeInTheDocument());
+    getBehavior = 'SLOW_RELEASE_ALICE';
+    fireEvent.click(screen.getByRole('button', { name: /Hủy giữ chỗ/i }));
+    view3.rerender(
+      <AuthSessionContext.Provider value={makeAuthCtx('unauthenticated', null)}>
+        <PendingOrderView orderId="ord_r08" />
+      </AuthSessionContext.Provider>
+    );
+    await act(async () => {
+      resolveSlowRelease?.(new Response('not-json', { status: 404 }));
+    });
+    expect(screen.queryByTestId('core-pending-order-view')).toBeNull();
+  });
 });

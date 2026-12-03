@@ -139,7 +139,15 @@ export type CoreFreshnessGuardDecision =
         | 'EMAIL_VERIFICATION_REQUIRED';
     };
 
+export type ImplementedCoreAssertionVerifierMode = 'HS256_TEST_ONLY';
+
 export class SessionFreshnessGuard {
+  /**
+   * Honest verifier capability of this runtime: currently only symmetric HS256 shared-secret
+   * assertion verification is implemented. Asymmetric ADR-0008 JWKS verification is not yet wired.
+   */
+  readonly implementedVerifierMode: ImplementedCoreAssertionVerifierMode = 'HS256_TEST_ONLY';
+
   private readonly pool: pg.Pool;
   private readonly config: CinemaCoreConfig;
   private readonly authorizeClient: IdentityAuthorizeActionClient;
@@ -149,10 +157,17 @@ export class SessionFreshnessGuard {
     return this.config;
   }
 
+  supportsVerificationMode(mode: CinemaCoreConfig['coreAssertionVerificationMode']): boolean {
+    return mode === this.implementedVerifierMode;
+  }
+
   verifyAssertionJwt(
     jwt: string | null | undefined,
     nowUtcSeconds?: number
   ): { valid: true; claims: InternalCoreSessionAssertionClaims } | { valid: false } {
+    if (!this.supportsVerificationMode(this.config.coreAssertionVerificationMode)) {
+      return { valid: false };
+    }
     return verifyCoreAssertionJwtLocal({
       jwt,
       signingSecret: this.config.coreAssertionSigningSecret,
@@ -184,6 +199,9 @@ export class SessionFreshnessGuard {
     resourceOwnerUserId: string;
     nowUtcSeconds?: number;
   }): Promise<CoreFreshnessGuardDecision> {
+    if (!this.supportsVerificationMode(this.config.coreAssertionVerificationMode)) {
+      return { allowed: false, httpStatus: 401, code: 'INVALID_AUTH_CLAIM' };
+    }
     const localSig = verifyCoreAssertionJwtLocal({
       jwt: params.assertionJwt,
       signingSecret: this.config.coreAssertionSigningSecret,

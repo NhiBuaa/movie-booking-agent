@@ -46,26 +46,58 @@ function isReleaseCommandUnresolved(cmd: PersistentReleaseCommandState | null): 
 
 export const PendingOrderView: React.FC<PendingOrderViewProps> = ({ orderId }) => {
   const { status: authStatus, snapshot: authSnapshot } = useSessionSnapshot();
-  const subjectUserId = authStatus === 'authenticated' ? authSnapshot?.user.id ?? null : null;
-  const sessionId = authStatus === 'authenticated' ? authSnapshot?.session.id ?? null : null;
+  const isAuthenticated =
+    authStatus === 'authenticated' && Boolean(authSnapshot?.user.id) && Boolean(authSnapshot?.session.id);
+  const subjectUserId = isAuthenticated ? authSnapshot?.user.id ?? null : null;
+  const sessionId = isAuthenticated ? authSnapshot?.session.id ?? null : null;
   const scopeKey = `${subjectUserId ?? 'anon'}:${sessionId ?? 'anon'}:${orderId}`;
 
-  const [order, setOrder] = useState<OrderView | null>(null);
-  const [serverOffsetMs, setServerOffsetMs] = useState<number>(0);
+  const [orderEntry, setOrderEntry] = useState<{
+    scopeKey: string;
+    order: OrderView;
+    serverOffsetMs: number;
+  } | null>(null);
   const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [errorCode, setErrorCode] = useState<string | null>(null);
-  const [recoveryInfo, setRecoveryInfo] = useState<string | null>(null);
-  const [releaseCmd, setReleaseCmd] = useState<PersistentReleaseCommandState | null>(null);
-  const [isReleasing, setIsReleasing] = useState<boolean>(false);
+  const [errorEntry, setErrorEntry] = useState<{
+    scopeKey: string;
+    code: string | null;
+    message: string;
+  } | null>(null);
+  const [recoveryEntry, setRecoveryEntry] = useState<{
+    scopeKey: string;
+    text: string;
+  } | null>(null);
+  const [releaseCmdEntry, setReleaseCmdEntry] = useState<{
+    scopeKey: string;
+    cmd: PersistentReleaseCommandState;
+  } | null>(null);
+  const [releasingScopeKey, setReleasingScopeKey] = useState<string | null>(null);
 
   const loadSeqRef = useRef<number>(0);
+  const releaseSeqRef = useRef<number>(0);
+  const releaseOpSeqRef = useRef<number>(0);
+  const recoveryCheckSeqRef = useRef<number>(0);
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeScopeKeyRef = useRef<string>(scopeKey);
   activeScopeKeyRef.current = scopeKey;
 
+  // Render-time scope binding (PR-38-R08): protected state MUST NOT render for a changed subject/session/orderId even before effects flush
+  const order = isAuthenticated && orderEntry?.scopeKey === scopeKey ? orderEntry.order : null;
+  const serverOffsetMs = isAuthenticated && orderEntry?.scopeKey === scopeKey ? orderEntry.serverOffsetMs : 0;
+  const releaseCmd = isAuthenticated && releaseCmdEntry?.scopeKey === scopeKey ? releaseCmdEntry.cmd : null;
+  const errorMsg = errorEntry?.scopeKey === scopeKey ? errorEntry.message : null;
+  const errorCode = errorEntry?.scopeKey === scopeKey ? errorEntry.code : null;
+  const recoveryInfo = isAuthenticated && recoveryEntry?.scopeKey === scopeKey ? recoveryEntry.text : null;
+  const isReleasing = isAuthenticated && releasingScopeKey === scopeKey;
+
+  const isAuthOrAccessDenialStatus = (status: number, code: string | null): boolean =>
+    status === 401 ||
+    status === 403 ||
+    status === 404 ||
+    code === 'AUTH_VERIFICATION_DEGRADED';
+
   const loadOrder = useCallback(async () => {
-    if (authStatus !== 'authenticated' || !subjectUserId || !sessionId) {
+    if (!isAuthenticated || !subjectUserId || !sessionId) {
       return;
     }
     abortControllerRef.current?.abort();
@@ -74,69 +106,151 @@ export const PendingOrderView: React.FC<PendingOrderViewProps> = ({ orderId }) =
     const seq = ++loadSeqRef.current;
     const reqScopeKey = `${subjectUserId}:${sessionId}:${orderId}`;
 
+    const isStillCurrent = () =>
+      !controller.signal.aborted &&
+      seq === loadSeqRef.current &&
+      activeScopeKeyRef.current === reqScopeKey;
+
     try {
       const res = await fetch(`/api/booking/v1/orders/${encodeURIComponent(orderId)}`, {
         cache: 'no-store',
         signal: controller.signal,
       });
-      const data = await res.json();
-      if (controller.signal.aborted || seq !== loadSeqRef.current || activeScopeKeyRef.current !== reqScopeKey) {
+      const rawData = await res.json().catch(() => null);
+      if (!isStillCurrent()) {
         return;
       }
       if (!res.ok) {
-        const apiErr = BookingApiErrorSchema.safeParse(data);
-        if (res.status === 401 || res.status === 403 || res.status === 404) {
-          // R08: immediately purge protected order state when denied by auth or ownership
-          setOrder(null);
-          setServerOffsetMs(0);
-          setReleaseCmd(null);
-          setRecoveryInfo(null);
+        const apiErr = BookingApiErrorSchema.safeParse(rawData);
+        const parsedCode = apiErr.success ? apiErr.data.code : null;
+        if (
+          isAuthOrAccessDenialStatus(res.status, parsedCode) ||
+          res.status === 503
+        ) {
+          // R08: immediately purge rendered protected order state regardless of JSON body parsing result
+          setOrderEntry(null);
+          setRecoveryEntry(null);
         }
-        setErrorCode(apiErr.success ? apiErr.data.code : null);
-        setErrorMsg(apiErr.success ? apiErr.data.message : 'Không thể tải thông tin đơn chờ mua.');
+        const fallbackCode =
+          parsedCode ??
+          (res.status === 401
+            ? 'SESSION_REVOKED'
+            : res.status === 403
+              ? 'RESOURCE_FORBIDDEN'
+              : res.status === 404
+                ? 'ORDER_NOT_FOUND'
+                : res.status === 503
+                  ? 'AUTH_VERIFICATION_DEGRADED'
+                  : null);
+        const fallbackMsg =
+          apiErr.success
+            ? apiErr.data.message
+            : res.status === 401
+              ? 'Phiên đăng nhập không còn hợp lệ hoặc đã bị thu hồi.'
+              : res.status === 403
+                ? 'Bạn không có quyền truy cập thông tin đơn đặt vé này.'
+                : res.status === 404
+                  ? 'Không tìm thấy đơn đặt vé thuộc tài khoản hiện tại.'
+                  : res.status === 503
+                    ? 'Hệ thống xác thực phiên đang tạm gián đoạn, vui lòng thử lại.'
+                    : 'Không thể tải thông tin đơn chờ mua.';
+        setErrorEntry({ scopeKey: reqScopeKey, code: fallbackCode, message: fallbackMsg });
         return;
       }
-      const parsed = OrderViewSchema.parse(data);
-      setOrder(parsed);
-      setServerOffsetMs(Date.parse(parsed.serverTime) - Date.now());
-      setErrorMsg(null);
-      setErrorCode(null);
+      const parsed = OrderViewSchema.safeParse(rawData);
+      if (!parsed.success) {
+        setOrderEntry(null);
+        setErrorEntry({
+          scopeKey: reqScopeKey,
+          code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
+          message: 'Dữ liệu đơn đặt vé trả về không đúng định dạng hợp đồng.',
+        });
+        return;
+      }
+      const view = parsed.data;
+      setOrderEntry({
+        scopeKey: reqScopeKey,
+        order: view,
+        serverOffsetMs: Date.parse(view.serverTime) - Date.now(),
+      });
+      setErrorEntry(null);
 
       const persistedRel = loadPersistentReleaseCommand({
         subjectUserId,
         sessionId,
-        orderId: parsed.orderId,
-        baseRevision: parsed.currentRevision,
-        holdId: parsed.holdId,
+        orderId: view.orderId,
+        baseRevision: view.currentRevision,
+        holdId: view.holdId,
       });
-      setReleaseCmd(persistedRel);
+      setReleaseCmdEntry(persistedRel ? { scopeKey: reqScopeKey, cmd: persistedRel } : null);
     } catch (err) {
-      if (controller.signal.aborted || seq !== loadSeqRef.current || activeScopeKeyRef.current !== reqScopeKey) {
+      if (!isStillCurrent()) {
         return;
       }
       if ((err as { name?: string })?.name === 'AbortError') return;
-      setErrorMsg('Mất kết nối tới Cinema Core khi tải đơn.');
+      setErrorEntry({
+        scopeKey: reqScopeKey,
+        code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
+        message: 'Mất kết nối tới Cinema Core khi tải đơn.',
+      });
     }
-  }, [authStatus, subjectUserId, sessionId, orderId]);
+  }, [isAuthenticated, subjectUserId, sessionId, orderId]);
 
   const pollReleaseOperation = useCallback(
-    async (cmd: PersistentReleaseCommandState): Promise<'SUCCEEDED' | 'PROCESSING' | 'REJECTED' | 'NOT_FOUND' | 'AUTH_ERROR' | 'NETWORK_ERROR'> => {
+    async (
+      cmd: PersistentReleaseCommandState
+    ): Promise<'SUCCEEDED' | 'PROCESSING' | 'REJECTED' | 'NOT_FOUND' | 'AUTH_ERROR' | 'NETWORK_ERROR'> => {
+      const reqScopeKey = `${cmd.subjectUserId}:${cmd.sessionId}:${cmd.orderId}`;
+      const pollSeq = ++releaseOpSeqRef.current;
+      const isCurrentPoll = () =>
+        activeScopeKeyRef.current === reqScopeKey && pollSeq === releaseOpSeqRef.current;
+
+      if (!isCurrentPoll()) {
+        return 'AUTH_ERROR';
+      }
+
       try {
         const opRes = await fetch(
           `/api/booking/v1/operations/RELEASE_ORDER/${encodeURIComponent(cmd.operationId)}`,
           { cache: 'no-store' }
         );
-        if (activeScopeKeyRef.current !== `${cmd.subjectUserId}:${cmd.sessionId}:${cmd.orderId}`) {
+        const rawJson = await opRes.json().catch(() => null);
+        if (!isCurrentPoll()) {
           return 'AUTH_ERROR';
         }
-        if (opRes.status === 401 || opRes.status === 403) {
-          const errJson = await opRes.json().catch(() => null);
-          const apiErr = BookingApiErrorSchema.safeParse(errJson);
-          setOrder(null);
-          setReleaseCmd(null);
-          setErrorCode(apiErr.success ? apiErr.data.code : 'SESSION_REVOKED');
-          setErrorMsg(apiErr.success ? apiErr.data.message : 'Phiên làm việc không còn quyền truy cập.');
-          return 'AUTH_ERROR';
+        if (opRes.status === 401 || opRes.status === 403 || opRes.status === 503) {
+          const apiErr = BookingApiErrorSchema.safeParse(rawJson);
+          const errCode =
+            apiErr.success
+              ? apiErr.data.code
+              : opRes.status === 401
+                ? 'SESSION_REVOKED'
+                : opRes.status === 403
+                  ? 'RESOURCE_FORBIDDEN'
+                  : 'AUTH_VERIFICATION_DEGRADED';
+          if (opRes.status === 401 || opRes.status === 403 || errCode === 'AUTH_VERIFICATION_DEGRADED') {
+            // R08: purge protected order UI state, while PRESERVING R07 persistent release command record intact!
+            setOrderEntry(null);
+            setRecoveryEntry(null);
+            setErrorEntry({
+              scopeKey: reqScopeKey,
+              code: errCode,
+              message: apiErr.success
+                ? apiErr.data.message
+                : opRes.status === 401
+                  ? 'Phiên làm việc không còn quyền truy cập.'
+                  : opRes.status === 403
+                    ? 'Không có quyền thực hiện hoặc tra cứu đơn này.'
+                    : 'Hệ thống xác thực phiên đang tạm gián đoạn; mã lệnh hủy gốc vẫn được giữ nguyên.',
+            });
+            return 'AUTH_ERROR';
+          }
+          setErrorEntry({
+            scopeKey: reqScopeKey,
+            code: errCode,
+            message: apiErr.success ? apiErr.data.message : 'Chưa thể tra cứu lệnh hủy lúc này.',
+          });
+          return 'NETWORK_ERROR';
         }
         if (opRes.status === 404) {
           const retryableCmd: PersistentReleaseCommandState = {
@@ -146,21 +260,28 @@ export const PendingOrderView: React.FC<PendingOrderViewProps> = ({ orderId }) =
             updatedAtMs: Date.now(),
           };
           savePersistentReleaseCommand(retryableCmd);
-          setReleaseCmd(retryableCmd);
+          setReleaseCmdEntry({ scopeKey: reqScopeKey, cmd: retryableCmd });
           return 'NOT_FOUND';
         }
         if (!opRes.ok) {
           return 'NETWORK_ERROR';
         }
-        const op = OperationViewSchema.parse(await opRes.json());
+        const parsedOp = OperationViewSchema.safeParse(rawJson);
+        if (!parsedOp.success || !isCurrentPoll()) {
+          return 'NETWORK_ERROR';
+        }
+        const op = parsedOp.data;
         if (op.state === 'SUCCEEDED') {
           clearPersistentReleaseCommand({
             subjectUserId: cmd.subjectUserId,
             sessionId: cmd.sessionId,
             orderId: cmd.orderId,
           });
-          setReleaseCmd(null);
-          setRecoveryInfo(`Thao tác hủy giữ chỗ ${cmd.operationId} đã hoàn tất trên Cinema Core.`);
+          setReleaseCmdEntry(null);
+          setRecoveryEntry({
+            scopeKey: reqScopeKey,
+            text: `Thao tác hủy giữ chỗ ${cmd.operationId} đã hoàn tất trên Cinema Core.`,
+          });
           await loadOrder();
           return 'SUCCEEDED';
         }
@@ -171,8 +292,11 @@ export const PendingOrderView: React.FC<PendingOrderViewProps> = ({ orderId }) =
             updatedAtMs: Date.now(),
           };
           savePersistentReleaseCommand(procCmd);
-          setReleaseCmd(procCmd);
-          setRecoveryInfo(`Lệnh hủy ${cmd.operationId} đang được Cinema Core xử lý.`);
+          setReleaseCmdEntry({ scopeKey: reqScopeKey, cmd: procCmd });
+          setRecoveryEntry({
+            scopeKey: reqScopeKey,
+            text: `Lệnh hủy ${cmd.operationId} đang được Cinema Core xử lý.`,
+          });
           return 'PROCESSING';
         }
         clearPersistentReleaseCommand({
@@ -180,8 +304,12 @@ export const PendingOrderView: React.FC<PendingOrderViewProps> = ({ orderId }) =
           sessionId: cmd.sessionId,
           orderId: cmd.orderId,
         });
-        setReleaseCmd(null);
-        setErrorMsg(op.errorMessage ?? `Lệnh hủy bị từ chối (${op.errorCode}).`);
+        setReleaseCmdEntry(null);
+        setErrorEntry({
+          scopeKey: reqScopeKey,
+          code: op.errorCode,
+          message: op.errorMessage ?? `Lệnh hủy bị từ chối (${op.errorCode}).`,
+        });
         await loadOrder();
         return 'REJECTED';
       } catch {
@@ -195,21 +323,23 @@ export const PendingOrderView: React.FC<PendingOrderViewProps> = ({ orderId }) =
   useEffect(() => {
     abortControllerRef.current?.abort();
     loadSeqRef.current += 1;
-    setOrder(null);
-    setServerOffsetMs(0);
-    setRecoveryInfo(null);
-    setErrorMsg(null);
-    setErrorCode(null);
-    setReleaseCmd(null);
+    releaseSeqRef.current += 1;
+    releaseOpSeqRef.current += 1;
+    recoveryCheckSeqRef.current += 1;
+    setOrderEntry(null);
+    setRecoveryEntry(null);
+    setErrorEntry(null);
+    setReleaseCmdEntry(null);
+    setReleasingScopeKey(null);
 
-    if (authStatus === 'authenticated' && subjectUserId && sessionId) {
+    if (isAuthenticated && subjectUserId && sessionId) {
       const persisted = loadPersistentReleaseCommand({
         subjectUserId,
         sessionId,
         orderId,
       });
       if (persisted && isReleaseCommandUnresolved(persisted)) {
-        setReleaseCmd(persisted);
+        setReleaseCmdEntry({ scopeKey, cmd: persisted });
         void pollReleaseOperation(persisted);
       }
       void loadOrder();
@@ -217,12 +347,12 @@ export const PendingOrderView: React.FC<PendingOrderViewProps> = ({ orderId }) =
     return () => {
       abortControllerRef.current?.abort();
     };
-  }, [authStatus, subjectUserId, sessionId, orderId, loadOrder, pollReleaseOperation]);
+  }, [isAuthenticated, scopeKey, subjectUserId, sessionId, orderId, loadOrder, pollReleaseOperation]);
 
   useEffect(() => {
     const tick = setInterval(() => setNowTickMs(Date.now()), 1000);
     const resync = setInterval(() => {
-      if (authStatus === 'authenticated' && subjectUserId && sessionId) {
+      if (isAuthenticated && subjectUserId && sessionId) {
         void loadOrder();
       }
     }, 15_000);
@@ -230,7 +360,7 @@ export const PendingOrderView: React.FC<PendingOrderViewProps> = ({ orderId }) =
       clearInterval(tick);
       clearInterval(resync);
     };
-  }, [authStatus, subjectUserId, sessionId, loadOrder]);
+  }, [isAuthenticated, subjectUserId, sessionId, loadOrder]);
 
   const remainingMs = useMemo(() => {
     if (!order) return 0;
@@ -239,27 +369,38 @@ export const PendingOrderView: React.FC<PendingOrderViewProps> = ({ orderId }) =
   }, [order, nowTickMs, serverOffsetMs]);
 
   const handleReleaseOrder = async () => {
-    if (!order || !subjectUserId || !sessionId) return;
-    setIsReleasing(true);
-    setErrorMsg(null);
-    setRecoveryInfo(null);
+    if (!order || !isAuthenticated || !subjectUserId || !sessionId) return;
+    const reqScopeKey = scopeKey;
+    const reqSubjectUserId = subjectUserId;
+    const reqSessionId = sessionId;
+    const reqOrderId = order.orderId;
+    const reqBaseRevision = order.currentRevision;
+    const reqHoldId = order.holdId;
+    const relSeq = ++releaseSeqRef.current;
+
+    const isCurrentRelease = () =>
+      activeScopeKeyRef.current === reqScopeKey && relSeq === releaseSeqRef.current;
+
+    setReleasingScopeKey(reqScopeKey);
+    setErrorEntry(null);
+    setRecoveryEntry(null);
 
     const activeCmd =
       releaseCmd &&
-      releaseCmd.subjectUserId === subjectUserId &&
-      releaseCmd.sessionId === sessionId &&
-      releaseCmd.orderId === order.orderId &&
-      releaseCmd.baseRevision === order.currentRevision &&
-      releaseCmd.holdId === order.holdId &&
+      releaseCmd.subjectUserId === reqSubjectUserId &&
+      releaseCmd.sessionId === reqSessionId &&
+      releaseCmd.orderId === reqOrderId &&
+      releaseCmd.baseRevision === reqBaseRevision &&
+      releaseCmd.holdId === reqHoldId &&
       releaseCmd.lifecycle !== 'SUCCEEDED' &&
       releaseCmd.lifecycle !== 'REJECTED'
         ? releaseCmd
         : getOrCreatePersistentReleaseCommand({
-            subjectUserId,
-            sessionId,
-            orderId: order.orderId,
-            baseRevision: order.currentRevision,
-            holdId: order.holdId,
+            subjectUserId: reqSubjectUserId,
+            sessionId: reqSessionId,
+            orderId: reqOrderId,
+            baseRevision: reqBaseRevision,
+            holdId: reqHoldId,
             reason: 'USER_CANCELLED',
           });
 
@@ -267,6 +408,7 @@ export const PendingOrderView: React.FC<PendingOrderViewProps> = ({ orderId }) =
       // Lookup original operation first when recovering from prior UNRESOLVED/PROCESSING state
       if (activeCmd.lifecycle === 'UNRESOLVED' || activeCmd.lifecycle === 'PROCESSING') {
         const lookupOutcome = await pollReleaseOperation(activeCmd);
+        if (!isCurrentRelease()) return;
         if (lookupOutcome !== 'NOT_FOUND') {
           return;
         }
@@ -278,82 +420,230 @@ export const PendingOrderView: React.FC<PendingOrderViewProps> = ({ orderId }) =
         updatedAtMs: Date.now(),
       };
       savePersistentReleaseCommand(inFlightCmd);
-      setReleaseCmd(inFlightCmd);
-      recordPendingCreateOperationRef('RELEASE_ORDER', inFlightCmd.operationId, order.orderId, {
-        subjectUserId,
-        sessionId,
-        orderId: order.orderId,
+      setReleaseCmdEntry({ scopeKey: reqScopeKey, cmd: inFlightCmd });
+      recordPendingCreateOperationRef('RELEASE_ORDER', inFlightCmd.operationId, reqOrderId, {
+        subjectUserId: reqSubjectUserId,
+        sessionId: reqSessionId,
+        orderId: reqOrderId,
       });
 
-      const res = await fetch(`/api/booking/v1/orders/${encodeURIComponent(order.orderId)}/release`, {
+      const res = await fetch(`/api/booking/v1/orders/${encodeURIComponent(reqOrderId)}/release`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           operationId: inFlightCmd.operationId,
-          baseRevision: order.currentRevision,
-          holdId: order.holdId,
+          baseRevision: reqBaseRevision,
+          holdId: reqHoldId,
           reason: inFlightCmd.reason,
         }),
       });
-      const body = await res.json();
+      const body = await res.json().catch(() => null);
+      if (!isCurrentRelease()) {
+        return;
+      }
+
       if (!res.ok) {
         const apiErr = BookingApiErrorSchema.safeParse(body);
+        const parsedCode = apiErr.success ? apiErr.data.code : null;
         if (res.status === 401 || res.status === 403 || res.status === 404) {
-          setOrder(null);
-          setReleaseCmd(null);
-          clearPersistentReleaseCommand({ subjectUserId, sessionId, orderId: order.orderId });
-          setErrorCode(apiErr.success ? apiErr.data.code : null);
-          setErrorMsg(apiErr.success ? apiErr.data.message : 'Không có quyền thực hiện thao tác trên đơn này.');
+          // Immediately purge protected order UI state regardless of JSON body parse status;
+          // only clear persistent release record on definitive 404 ORDER_NOT_FOUND, preserving R07 across 401/403!
+          setOrderEntry(null);
+          setRecoveryEntry(null);
+          if (res.status === 404) {
+            setReleaseCmdEntry(null);
+            clearPersistentReleaseCommand({
+              subjectUserId: reqSubjectUserId,
+              sessionId: reqSessionId,
+              orderId: reqOrderId,
+            });
+          }
+          setErrorEntry({
+            scopeKey: reqScopeKey,
+            code:
+              parsedCode ??
+              (res.status === 401
+                ? 'SESSION_REVOKED'
+                : res.status === 403
+                  ? 'RESOURCE_FORBIDDEN'
+                  : 'ORDER_NOT_FOUND'),
+            message: apiErr.success
+              ? apiErr.data.message
+              : res.status === 401
+                ? 'Phiên làm việc hết hiệu lực hoặc bị thu hồi. Đã giữ nguyên mã hủy gốc.'
+                : res.status === 403
+                  ? 'Không có quyền thực hiện thao tác trên đơn này.'
+                  : 'Không tìm thấy đơn đặt vé thuộc tài khoản hiện tại.',
+          });
+          return;
+        }
+        if (res.status === 503 && (!apiErr.success || apiErr.data.code === 'AUTH_VERIFICATION_DEGRADED')) {
+          setOrderEntry(null);
+          setRecoveryEntry(null);
+          setErrorEntry({
+            scopeKey: reqScopeKey,
+            code: apiErr.success ? apiErr.data.code : 'AUTH_VERIFICATION_DEGRADED',
+            message: apiErr.success
+              ? apiErr.data.message
+              : 'Xác thực phiên đang tạm gián đoạn; mã lệnh hủy gốc vẫn được giữ nguyên.',
+          });
           return;
         }
         if (apiErr.success && (apiErr.data.retryable || apiErr.data.nextAction === 'POLL_OPERATION')) {
-          setErrorMsg(apiErr.data.message);
+          setErrorEntry({ scopeKey: reqScopeKey, code: apiErr.data.code, message: apiErr.data.message });
           await pollReleaseOperation(inFlightCmd);
           return;
         }
-        clearPersistentReleaseCommand({ subjectUserId, sessionId, orderId: order.orderId });
-        setReleaseCmd(null);
-        setErrorMsg(apiErr.success ? apiErr.data.message : 'Không thể hủy giữ chỗ lúc này.');
-        await loadOrder();
+        if (apiErr.success) {
+          clearPersistentReleaseCommand({
+            subjectUserId: reqSubjectUserId,
+            sessionId: reqSessionId,
+            orderId: reqOrderId,
+          });
+          setReleaseCmdEntry(null);
+          setErrorEntry({ scopeKey: reqScopeKey, code: apiErr.data.code, message: apiErr.data.message });
+          await loadOrder();
+          return;
+        }
+        // Unparseable non-404 error: keep unresolved release op & poll
+        setErrorEntry({
+          scopeKey: reqScopeKey,
+          code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
+          message: 'Phản hồi hủy giữ chỗ không hợp lệ; đang kiểm tra lại mã lệnh gốc.',
+        });
+        await pollReleaseOperation(inFlightCmd);
         return;
       }
-      ReleaseOrderResponseSchema.parse(body);
-      clearPersistentReleaseCommand({ subjectUserId, sessionId, orderId: order.orderId });
-      setReleaseCmd(null);
+
+      const relParsed = ReleaseOrderResponseSchema.safeParse(body);
+      if (!relParsed.success) {
+        setErrorEntry({
+          scopeKey: reqScopeKey,
+          code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
+          message: 'Phản hồi hủy giữ chỗ không đúng định dạng; đang tra cứu mã lệnh gốc.',
+        });
+        await pollReleaseOperation(inFlightCmd);
+        return;
+      }
+      clearPersistentReleaseCommand({
+        subjectUserId: reqSubjectUserId,
+        sessionId: reqSessionId,
+        orderId: reqOrderId,
+      });
+      setReleaseCmdEntry(null);
       await loadOrder();
     } catch {
-      setErrorMsg('Mất kết nối khi hủy giữ chỗ. Đang kiểm tra trạng thái mã lệnh gốc…');
+      if (!isCurrentRelease()) return;
+      setErrorEntry({
+        scopeKey: reqScopeKey,
+        code: 'BOOKING_TEMPORARILY_UNAVAILABLE',
+        message: 'Mất kết nối khi hủy giữ chỗ. Đang kiểm tra trạng thái mã lệnh gốc…',
+      });
       await pollReleaseOperation(activeCmd);
     } finally {
-      setIsReleasing(false);
+      if (activeScopeKeyRef.current === reqScopeKey && relSeq === releaseSeqRef.current) {
+        setReleasingScopeKey(null);
+      }
     }
   };
 
   const handleCheckActiveHoldOrLastOp = async () => {
+    if (!isAuthenticated || !subjectUserId || !sessionId) return;
+    const reqScopeKey = scopeKey;
+    const reqSubjectUserId = subjectUserId;
+    const reqSessionId = sessionId;
+    const reqOrderId = orderId;
+    const checkSeq = ++recoveryCheckSeqRef.current;
+
+    const isStillCurrent = () =>
+      activeScopeKeyRef.current === reqScopeKey && checkSeq === recoveryCheckSeqRef.current;
+
     try {
       const holdRes = await fetch('/api/booking/v1/me/active-hold', { cache: 'no-store' });
-      if (holdRes.ok) {
-        const parsed = ActiveHoldLookupResponseSchema.safeParse(await holdRes.json());
+      const holdJson = await holdRes.json().catch(() => null);
+      if (!isStillCurrent()) return;
+
+      if (!holdRes.ok) {
+        const apiErr = BookingApiErrorSchema.safeParse(holdJson);
+        const parsedCode = apiErr.success ? apiErr.data.code : null;
+        if (isAuthOrAccessDenialStatus(holdRes.status, parsedCode) || holdRes.status === 503) {
+          setOrderEntry(null);
+          setRecoveryEntry(null);
+          setErrorEntry({
+            scopeKey: reqScopeKey,
+            code:
+              parsedCode ??
+              (holdRes.status === 401
+                ? 'SESSION_REVOKED'
+                : holdRes.status === 403
+                  ? 'RESOURCE_FORBIDDEN'
+                  : 'AUTH_VERIFICATION_DEGRADED'),
+            message: apiErr.success
+              ? apiErr.data.message
+              : 'Không thể xác minh quyền truy cập khi kiểm tra lượt giữ ghế.',
+          });
+          return;
+        }
+      } else {
+        const parsed = ActiveHoldLookupResponseSchema.safeParse(holdJson);
         if (parsed.success && parsed.data.order) {
-          setRecoveryInfo(`Tìm thấy đơn đang giữ ghế: ${parsed.data.order.orderId}`);
+          setRecoveryEntry({
+            scopeKey: reqScopeKey,
+            text: `Tìm thấy đơn đang giữ ghế: ${parsed.data.order.orderId}`,
+          });
           return;
         }
       }
-      const lastRef = readLastBookingOperationRef({ subjectUserId, sessionId, orderId });
+
+      const lastRef = readLastBookingOperationRef({
+        subjectUserId: reqSubjectUserId,
+        sessionId: reqSessionId,
+        orderId: reqOrderId,
+      });
       if (lastRef) {
         const opRes = await fetch(
           `/api/booking/v1/operations/${encodeURIComponent(lastRef.operationType)}/${encodeURIComponent(lastRef.operationId)}`,
           { cache: 'no-store' }
         );
-        if (opRes.ok) {
-          const op = OperationViewSchema.parse(await opRes.json());
-          setRecoveryInfo(`Kết quả thao tác gốc (${op.operationId}): ${op.state} · HTTP ${op.httpStatus}`);
-          return;
+        const opJson = await opRes.json().catch(() => null);
+        if (!isStillCurrent()) return;
+
+        if (!opRes.ok) {
+          const apiErr = BookingApiErrorSchema.safeParse(opJson);
+          const parsedCode = apiErr.success ? apiErr.data.code : null;
+          if (opRes.status === 401 || opRes.status === 403 || parsedCode === 'AUTH_VERIFICATION_DEGRADED') {
+            setOrderEntry(null);
+            setRecoveryEntry(null);
+            setErrorEntry({
+              scopeKey: reqScopeKey,
+              code: parsedCode ?? (opRes.status === 401 ? 'SESSION_REVOKED' : 'RESOURCE_FORBIDDEN'),
+              message: apiErr.success
+                ? apiErr.data.message
+                : 'Phiên làm việc bị từ chối khi tra cứu thao tác gốc.',
+            });
+            return;
+          }
+        } else {
+          const opParsed = OperationViewSchema.safeParse(opJson);
+          if (opParsed.success) {
+            setRecoveryEntry({
+              scopeKey: reqScopeKey,
+              text: `Kết quả thao tác gốc (${opParsed.data.operationId}): ${opParsed.data.state} · HTTP ${opParsed.data.httpStatus}`,
+            });
+            return;
+          }
         }
       }
-      setRecoveryInfo('Không tìm thấy lượt giữ ghế nào đang hiệu lực cho tài khoản này.');
+      setRecoveryEntry({
+        scopeKey: reqScopeKey,
+        text: 'Không tìm thấy lượt giữ ghế nào đang hiệu lực cho tài khoản này.',
+      });
     } catch {
-      setRecoveryInfo('Không thể tra cứu phục hồi lúc này.');
+      if (!isStillCurrent()) return;
+      setRecoveryEntry({
+        scopeKey: reqScopeKey,
+        text: 'Không thể tra cứu phục hồi lúc này.',
+      });
     }
   };
 
@@ -365,7 +655,7 @@ export const PendingOrderView: React.FC<PendingOrderViewProps> = ({ orderId }) =
     );
   }
 
-  if (authStatus !== 'authenticated') {
+  if (!isAuthenticated) {
     return (
       <div className={coreStyles.panelRoot}>
         <div className={coreStyles.noticeBanner} role="alert">
@@ -402,13 +692,23 @@ export const PendingOrderView: React.FC<PendingOrderViewProps> = ({ orderId }) =
                 Đăng nhập lại
               </Link>
             ) : (
-              <button
-                type="button"
-                className={coreStyles.secondaryBtn}
-                onClick={() => void handleCheckActiveHoldOrLastOp()}
-              >
-                Tra cứu lượt giữ & mã thao tác gốc
-              </button>
+              <>
+                <button
+                  type="button"
+                  className={coreStyles.secondaryBtn}
+                  onClick={() => void loadOrder()}
+                >
+                  <RefreshCw size={14} style={{ marginRight: 6 }} aria-hidden="true" />
+                  Thử đồng bộ lại
+                </button>
+                <button
+                  type="button"
+                  className={coreStyles.secondaryBtn}
+                  onClick={() => void handleCheckActiveHoldOrLastOp()}
+                >
+                  Tra cứu lượt giữ & mã thao tác gốc
+                </button>
+              </>
             )}
             <Link href="/movies" className={coreStyles.secondaryBtn}>
               Về danh sách phim

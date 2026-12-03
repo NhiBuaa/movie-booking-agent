@@ -828,4 +828,126 @@ describe('T021 [US1] — PostgreSQL Ticket Transactions, Concurrency, T-5/Expiry
       reason_code: 'SESSION_REVOKED',
     });
   });
+
+  it('PR-38-R02: expires quote AFTER post-lock check and BEFORE quote consumption/commit with 0 partial domain writes', async () => {
+    const orderMod = await loadCoreBookingServicePort();
+    const pool = topo.stack.cinemaCorePg.pool;
+    const replica = topo.getReplica('core-replica-1');
+    const guard = replica.guard;
+
+    const alice = await topo.seedVerifiedCustomerWithSessions(1);
+    const aliceJwt = alice.signAssertion(alice.sessionIds[0]!, 1);
+
+    // Case A: Quote expires AFTER postLockCheck & order/hold/allocation inserts, RIGHT BEFORE quote consumption CTE
+    // Set short 110ms window beforehand so postLockCheck passes cleanly, then advance DB clock with pg_sleep(0.14) before consumption
+    const expBeforeConsumeQuote = await quoteAndAssertOk(aliceJwt, TEST_IDS.showtimeActive64, ['C5']);
+    await pool.query(
+      `UPDATE booking_quotes
+       SET expires_at = clock_timestamp() + interval '110 milliseconds'
+       WHERE quote_id = $1`,
+      [expBeforeConsumeQuote.quoteId]
+    );
+    const expOpIdA = createTestUuidV7();
+    const resBeforeConsume = await orderMod.createOrder({
+      pool,
+      guard,
+      ownerInstanceId: 'core-replica-1',
+      assertionJwt: aliceJwt,
+      command: {
+        operationId: expOpIdA,
+        confirmationId: createTestUuidV7(),
+        quoteId: expBeforeConsumeQuote.quoteId,
+        quoteVersion: expBeforeConsumeQuote.quoteVersion,
+        admissionAck: {
+          policyVersion: expBeforeConsumeQuote.admissionPolicy.version,
+          acknowledgedGroupEligibility: true,
+        },
+      },
+      txFaultHooks: {
+        beforeQuoteConsumption: async (client) => {
+          await client.query(`SELECT pg_sleep(0.14)`);
+        },
+      },
+    });
+    expect(resBeforeConsume.ok).toBe(false);
+    if (!resBeforeConsume.ok) {
+      expect(resBeforeConsume.httpStatus).toBe(409);
+      expect(resBeforeConsume.error.code).toBe('QUOTE_EXPIRED');
+    }
+
+    // Verify 0 partial holds, 0 seat allocations, 0 orders, 0 outbox rows, and quote transitioned to EXPIRED
+    const checkA = await Promise.all([
+      pool.query<{ cnt: string }>(`SELECT count(*)::text AS cnt FROM booking_seat_holds WHERE subject_user_id = $1::uuid`, [alice.userId]),
+      pool.query<{ cnt: string }>(`SELECT count(*)::text AS cnt FROM booking_orders WHERE subject_user_id = $1::uuid`, [alice.userId]),
+      pool.query<{ cnt: string }>(`SELECT count(*)::text AS cnt FROM booking_showtime_seat_allocations WHERE showtime_id = $1 AND seat_id = 'C5'`, [TEST_IDS.showtimeActive64]),
+      pool.query<{ cnt: string }>(`SELECT count(*)::text AS cnt FROM booking_outbox_events WHERE aggregate_id = $1`, [TEST_IDS.showtimeActive64]),
+      pool.query<{ status: string }>(`SELECT status FROM booking_quotes WHERE quote_id = $1`, [expBeforeConsumeQuote.quoteId]),
+    ]);
+    expect(Number(checkA[0].rows[0]!.cnt)).toBe(0);
+    expect(Number(checkA[1].rows[0]!.cnt)).toBe(0);
+    expect(Number(checkA[2].rows[0]!.cnt)).toBe(0);
+    expect(Number(checkA[3].rows[0]!.cnt)).toBe(0);
+    expect(checkA[4].rows[0]?.status).toBe('EXPIRED');
+
+    // Replaying same operationId replays terminal QUOTE_EXPIRED rejection
+    const replayA = await orderMod.lookupOperationForSubject({
+      pool,
+      guard,
+      assertionJwt: aliceJwt,
+      operationType: 'CREATE_ORDER',
+      operationId: expOpIdA,
+    });
+    expect(replayA.ok).toBe(true);
+    if (replayA.ok) {
+      expect(replayA.data.state).toBe('REJECTED');
+      expect(replayA.data.errorCode).toBe('QUOTE_EXPIRED');
+    }
+
+    // Case B: Quote expires AFTER consumption CTE and RIGHT BEFORE pre-COMMIT verifyBeforeCommit gate
+    const expBeforeCommitQuote = await quoteAndAssertOk(aliceJwt, TEST_IDS.showtimeActive64, ['C6']);
+    const expOpIdB = createTestUuidV7();
+    const resBeforeCommit = await orderMod.createOrder({
+      pool,
+      guard,
+      ownerInstanceId: 'core-replica-1',
+      assertionJwt: aliceJwt,
+      command: {
+        operationId: expOpIdB,
+        confirmationId: createTestUuidV7(),
+        quoteId: expBeforeCommitQuote.quoteId,
+        quoteVersion: expBeforeCommitQuote.quoteVersion,
+        admissionAck: {
+          policyVersion: expBeforeCommitQuote.admissionPolicy.version,
+          acknowledgedGroupEligibility: true,
+        },
+      },
+      txFaultHooks: {
+        afterExecuteBeforeVerify: async (tx) => {
+          await tx.client.query(
+            `UPDATE booking_quotes
+             SET expires_at = clock_timestamp() - interval '1 millisecond'
+             WHERE quote_id = $1`,
+            [expBeforeCommitQuote.quoteId]
+          );
+        },
+      },
+    });
+    expect(resBeforeCommit.ok).toBe(false);
+    if (!resBeforeCommit.ok) {
+      expect(resBeforeCommit.httpStatus).toBe(409);
+      expect(resBeforeCommit.error.code).toBe('QUOTE_EXPIRED');
+    }
+    const checkB = await Promise.all([
+      pool.query<{ cnt: string }>(`SELECT count(*)::text AS cnt FROM booking_seat_holds WHERE subject_user_id = $1::uuid`, [alice.userId]),
+      pool.query<{ cnt: string }>(`SELECT count(*)::text AS cnt FROM booking_orders WHERE subject_user_id = $1::uuid`, [alice.userId]),
+      pool.query<{ cnt: string }>(`SELECT count(*)::text AS cnt FROM booking_showtime_seat_allocations WHERE showtime_id = $1 AND seat_id = 'C6'`, [TEST_IDS.showtimeActive64]),
+      pool.query<{ cnt: string }>(`SELECT count(*)::text AS cnt FROM booking_outbox_events WHERE aggregate_id = $1`, [TEST_IDS.showtimeActive64]),
+      pool.query<{ status: string }>(`SELECT status FROM booking_quotes WHERE quote_id = $1`, [expBeforeCommitQuote.quoteId]),
+    ]);
+    expect(Number(checkB[0].rows[0]!.cnt)).toBe(0);
+    expect(Number(checkB[1].rows[0]!.cnt)).toBe(0);
+    expect(Number(checkB[2].rows[0]!.cnt)).toBe(0);
+    expect(Number(checkB[3].rows[0]!.cnt)).toBe(0);
+    expect(checkB[4].rows[0]?.status).toBe('ACTIVE');
+  });
 });
