@@ -432,7 +432,7 @@ services:
       - ./infra/d01/postgres/init:/docker-entrypoint-initdb.d:ro
       - d01_postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DEV_D01_PG_ADMIN_USER:-d01_admin} -d catalog_dev"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${DEV_D01_PG_ADMIN_USER:-d01_admin} -d catalog_dev"]
       interval: 5s
       timeout: 3s
       retries: 12
@@ -450,7 +450,7 @@ services:
       - ./infra/d01/fence-postgres/init:/docker-entrypoint-initdb.d:ro
       - d01_fence_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DEV_D01_FENCE_ADMIN_USER:-d01_fence_admin} -d discovery_fence_dev"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${DEV_D01_FENCE_ADMIN_USER:-d01_fence_admin} -d discovery_fence_dev"]
       interval: 5s
       timeout: 3s
       retries: 12
@@ -631,10 +631,10 @@ services:
     profiles: ["d01"]
     environment:
       NODE_ENV: development
-      CINEMA_CORE_DATABASE_URL: ${DEV_CINEMA_CORE_DATABASE_URL:-postgresql://cinema_core_owner:cinema_core_dev_local_pass@d01-postgres:5432/cinema_core_dev}
-      RECOVERY_FENCE_DATABASE_URL: ${DEV_RECOVERY_FENCE_DATABASE_URL:-postgresql://fence_owner:fence_dev_local_pass@d01-fence-postgres:5432/discovery_fence_dev}
+      CINEMA_CORE_MIGRATION_DATABASE_URL: ${DEV_CINEMA_CORE_MIGRATION_DATABASE_URL:-postgresql://cinema_core_owner:cinema_core_dev_local_pass@d01-postgres:5432/cinema_core_dev}
+      CINEMA_CORE_RUNTIME_DB_ROLE: cinema_core_app
       SEED_D01_FIXTURES: ${D01_AUTO_SEED:-true}
-    command: ["npx", "tsx", "src/db/migrate.ts"]
+    command: ["npm", "run", "db:migrate"]
     depends_on:
       d01-postgres:
         condition: service_healthy
@@ -652,7 +652,8 @@ services:
       NODE_ENV: development
       PORT: "4022"
       HOST: "0.0.0.0"
-      CINEMA_CORE_DATABASE_URL: ${DEV_CINEMA_CORE_DATABASE_URL:-postgresql://cinema_core_owner:cinema_core_dev_local_pass@d01-postgres:5432/cinema_core_dev}
+      CINEMA_CORE_DATABASE_URL: ${DEV_CINEMA_CORE_DATABASE_URL:-postgresql://cinema_core_app:cinema_core_app_dev_local_pass@d01-postgres:5432/cinema_core_dev}
+      CINEMA_CORE_RUNTIME_DB_ROLE: cinema_core_app
       RECOVERY_FENCE_DATABASE_URL: ${DEV_RECOVERY_FENCE_DATABASE_URL:-postgresql://fence_owner:fence_dev_local_pass@d01-fence-postgres:5432/discovery_fence_dev}
       DISCOVERY_REDIS_URL: ${DEV_DISCOVERY_REDIS_URL:-redis://d01-redis:6379/0}
       DISCOVERY_REDIS_GUEST_PREFIX: ${D01_REDIS_GUEST_PREFIX:-d01:guest:}

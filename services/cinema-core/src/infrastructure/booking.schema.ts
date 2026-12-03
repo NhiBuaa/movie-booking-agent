@@ -18,20 +18,6 @@ import {
 } from 'drizzle-orm/pg-core';
 
 // ============================================================================
-// Migration Ledger
-// ============================================================================
-
-export const coreSchemaMigrations = pgTable('core_schema_migrations', {
-  version: varchar('version', { length: 32 }).primaryKey(),
-  filename: text('filename').notNull().unique(),
-  checksumSha256: varchar('checksum_sha256', { length: 64 }).notNull(),
-  adoptedPreexisting: boolean('adopted_preexisting').notNull().default(false),
-  appliedAt: timestamp('applied_at', { withTimezone: true, mode: 'date' })
-    .notNull()
-    .default(sql`clock_timestamp()`),
-});
-
-// ============================================================================
 // Showtimes, Layouts, Seats & Sweetbox Pairs (M-03 / M-04 Core Snapshots)
 // ============================================================================
 
