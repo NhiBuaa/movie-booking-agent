@@ -12,6 +12,8 @@ export const paymentIds = {
   otherSession: 'fixture-other-session',
   orderId: 'fixture-order',
   holdId: 'fixture-hold',
+  sweetboxLeft: 'fixture-sweetbox-left',
+  sweetboxRight: 'fixture-sweetbox-right',
   voucherId: 'fixture-voucher',
   purchaseRef: 'fixture-purchase',
   attemptRef: 'fixture-attempt',
@@ -63,8 +65,8 @@ export function createOrderPaymentFixture(branch: Branch) {
     holdId: paymentIds.holdId,
     holdExpiresAt: paymentTimes.holdExpiresAt,
     showtime: paymentTimes.showtime,
-    seatIds: ['fixture-sweetbox-left', 'fixture-sweetbox-right'],
-    availableSeatIds: ['fixture-sweetbox-left', 'fixture-sweetbox-right'],
+    seatIds: [paymentIds.sweetboxLeft, paymentIds.sweetboxRight] as string[],
+    availableSeatIds: [paymentIds.sweetboxLeft, paymentIds.sweetboxRight] as string[],
     comboEligible: true,
     discount: {
       kind: 'VOUCHER' as 'VOUCHER' | 'AUTOMATIC',
@@ -91,6 +93,7 @@ export function createOrderPaymentFixture(branch: Branch) {
     grantEgress: vi.fn<(purchaseRef: string) => void>(),
     createMoMo: vi.fn<(input: MerchantInput) => void>(),
     publishVnpayUrl: vi.fn<(input: MerchantInput) => void>(),
+    lookupMerchant: vi.fn<() => 'NOT_FOUND' | 'UNKNOWN' | 'CONFIRMED'>().mockReturnValue('NOT_FOUND'),
     reconcileCollection: vi.fn<(merchantRef: string) => void>(),
     handoffZero: vi.fn<(input: ZeroHandoff) => void>(),
     recordAudit: vi.fn<(event: AuditObservation) => void>(),
@@ -112,7 +115,7 @@ export function createOrderPaymentFixture(branch: Branch) {
         { channelOptionRef: 'fixture-momo-option', provider: 'MOMO', supportedAmountVnd: '85000' },
         { channelOptionRef: 'fixture-vnpay-option', provider: 'VNPAY', supportedAmountVnd: '85000' },
       ],
-      lookup: vi.fn<() => 'NOT_FOUND' | 'UNKNOWN' | 'CONFIRMED'>().mockReturnValue('NOT_FOUND'),
+      lookup: counters.lookupMerchant,
       createMoMo: counters.createMoMo,
       publishVnpayUrl: counters.publishVnpayUrl,
       reconcileCollection: counters.reconcileCollection,
@@ -129,6 +132,7 @@ export function createOrderPaymentFixture(branch: Branch) {
       egressGrants: counters.grantEgress.mock.calls.length,
       momoCreates: counters.createMoMo.mock.calls.length,
       vnpayPublications: counters.publishVnpayUrl.mock.calls.length,
+      merchantLookups: counters.lookupMerchant.mock.calls.length,
       collectionReconciliations: counters.reconcileCollection.mock.calls.length,
       zeroHandoffs: counters.handoffZero.mock.calls.length,
       auditEvents: counters.recordAudit.mock.calls.length,
@@ -141,6 +145,7 @@ export const noPaymentEffects = {
   egressGrants: 0,
   momoCreates: 0,
   vnpayPublications: 0,
+  merchantLookups: 0,
   collectionReconciliations: 0,
   zeroHandoffs: 0,
   auditEvents: 0,
@@ -155,8 +160,84 @@ export const noCollectionEffects = {
   collectionReconciliations: 0,
 } satisfies Partial<Effects>;
 
+export const noZeroCollectionEffects = { ...noCollectionEffects, merchantLookups: 0 };
+
+// Test observations normalize rights and outcomes independently of storage or wire format.
+export interface OrderStateObservation {
+  revision: number;
+  generation: number;
+  snapshot: { digest: string; totalVnd: string; allocationVnd: readonly string[] };
+  hold: { id: string; expiresAt: string; status: 'ACTIVE' | 'EXPIRED' | 'RELEASED' };
+  seatRights: readonly { seatId: string; effectiveHoldId: string | null }[];
+  voucher: {
+    id: string;
+    expiresAt: string;
+    state: 'RESERVED' | 'RELEASED' | 'EXPIRED' | 'INELIGIBLE';
+    reservedOrderId: string | null;
+    reservedPurchaseRef: string | null;
+  } | null;
+}
+
+export interface TerminalAuditObservation {
+  orderId: string;
+  purchaseRef: string;
+  revision: number;
+  generation: number;
+  outcome: 'CLOSED_UNSENT';
+  reason: 'HOLD_EXPIRED' | 'SHOWTIME_REACHED' | 'SHOWTIME_STOPPED' | 'SOURCE_INELIGIBLE' | 'PROFILE_DISABLED';
+  durableAtSource: boolean;
+}
+
+type OriginalOperationOutcome = 'STARTED' | 'COALESCED';
+
+interface OperationMappingObservation {
+  subject: string;
+  operationType: 'PURCHASE_START';
+  operationId: string;
+  canonicalVersion: number;
+  canonicalDigest: string;
+  confirmationId: string;
+  originalOutcome: OriginalOperationOutcome;
+  orderId: string;
+  revision: number;
+  generation: number;
+  purchaseRef: string;
+}
+
+type HistoryReadResult = {
+  purchaseRef: string;
+  originalOutcome: OriginalOperationOutcome;
+  purchaseState: 'AWAITING_PROVIDER' | 'UNKNOWN' | 'CLOSED_UNPAID';
+} | { code: 'OPERATION_NOT_FOUND' | 'OPERATION_WINDOW_ELAPSED' };
+
+export interface OperationHistoryObservation {
+  operationId: string;
+  commandRecordBeforeCleanup: boolean;
+  commandRecordAfterCleanup: boolean;
+  mappingBeforeCleanup: OperationMappingObservation;
+  mappingAfterCleanup: OperationMappingObservation | null;
+  bindingAfterCleanup: { subject: string; confirmationId: string; operationId: string } | null;
+  lookup: HistoryReadResult;
+  exactReplay: HistoryReadResult;
+  changedPayload: {
+    field: 'branch' | 'channelOptionRef' | 'snapshotDigest';
+    result: { code: 'OPERATION_MISMATCH' | 'OPERATION_WINDOW_ELAPSED' };
+  };
+  reuseConfirmation?: { newOperationId: string; result: { code: 'CONFIRMATION_ALREADY_BOUND' } };
+  foreignOwnerLookup: { code: 'OPERATION_NOT_FOUND' };
+}
+
+interface GenerationCheckObservation {
+  operationId: string;
+  confirmationId: string;
+  generation: number;
+  result: { disposition: 'REPLAY'; purchaseRef: string; state: 'CLOSED_UNSENT' }
+    | { disposition: 'REJECTED'; reason: 'STALE_GENERATION' | 'OPERATION_WINDOW_ELAPSED' }
+    | { disposition: 'STARTED'; purchaseRef: string; state: 'AWAITING_PROVIDER' };
+}
+
 interface CoreObservation {
-  outcomes: readonly string[];
+  outcomes?: readonly string[];
   effects: Partial<Effects>;
   purchaseCount?: number;
   effectiveZeroHandoffs?: number;
@@ -168,6 +249,11 @@ interface CoreObservation {
   revision?: number;
   generation?: number;
   purchaseLocked?: boolean;
+  eligibleToConfirmNewPurchase?: boolean;
+  eligibilityAfterClosure?: { purchaseLocked: boolean; eligibleToConfirmNewPurchase: boolean };
+  orderState?: OrderStateObservation;
+  orderStateAfterWinner?: OrderStateObservation;
+  terminalAudits?: readonly TerminalAuditObservation[];
   attemptStillOpen?: boolean;
   voucherId?: string | null;
   voucherUses?: number;
@@ -175,8 +261,8 @@ interface CoreObservation {
   availableProviders?: readonly string[];
   egressGrantsAfterSteps?: readonly number[];
   attemptsAfterSteps?: readonly number[];
-  winningOperationId?: string;
-  operationRefs?: Readonly<Record<string, string>>;
+  operationHistory?: readonly OperationHistoryObservation[];
+  generationChecks?: readonly GenerationCheckObservation[];
 }
 
 export interface PreparedPaymentCase {
@@ -189,7 +275,7 @@ export interface PreparedPaymentCase {
 export type ObservePaymentCase = (testCase: PreparedPaymentCase) => Promise<CoreObservation>;
 
 // Future integration tests supply observations from the real system under test.
-function assertPaymentCase(testCase: PreparedPaymentCase, actual: CoreObservation): void {
+export function assertPaymentCase(testCase: PreparedPaymentCase, actual: CoreObservation): void {
   for (const key of Object.keys(testCase.expected) as Array<keyof CoreObservation>) {
     if (key === 'effects') {
       for (const effect of Object.keys(testCase.expected.effects) as Array<keyof Effects>) {

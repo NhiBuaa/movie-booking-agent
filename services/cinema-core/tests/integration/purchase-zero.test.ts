@@ -1,18 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { PurchaseStartRequestSchema, PurchaseViewSchema } from '../../../../packages/contracts/src/booking/order-payment.ts';
 import {
-  createOrderPaymentFixture, noCollectionEffects, noPaymentEffects, paymentIds, paymentTimes, registerPaymentCases,
+  assertPaymentCase, createOrderPaymentFixture, noZeroCollectionEffects, noPaymentEffects,
+  paymentIds, paymentTimes, registerPaymentCases,
 } from '../fixtures/order-payment.ts';
 import type { ObservePaymentCase, PreparedPaymentCase } from '../fixtures/order-payment.ts';
 
 const zeroSnapshot = {
-  effects: noCollectionEffects, totalVnd: '0', holdExpiresAt: paymentTimes.holdExpiresAt,
+  effects: noZeroCollectionEffects, totalVnd: '0', holdExpiresAt: paymentTimes.holdExpiresAt,
 };
 const recordedZero = {
   ...zeroSnapshot, purchaseCount: 1, effectiveZeroHandoffs: 1, purchaseRef: paymentIds.purchaseRef,
 };
 const noZeroStart = {
-  ...zeroSnapshot, effects: { ...noCollectionEffects, zeroHandoffs: 0 },
+  ...zeroSnapshot, effects: { ...noZeroCollectionEffects, zeroHandoffs: 0 },
   purchaseCount: 0, effectiveZeroHandoffs: 0, voucherUses: 0, ticketsIssued: 0,
 };
 
@@ -82,6 +83,20 @@ export function registerZeroPurchaseTests(observe: ObservePaymentCase): void {
 }
 
 describe('B-05 ZERO isolated contract and fixture (T027)', () => {
+  it('R21 rejects a merchant lookup during a read-only ZERO flow', () => {
+    const fixture = createOrderPaymentFixture('ZERO');
+    const viewOnly = cases[0];
+    const observed = {
+      outcomes: ['ORDER_VIEW', 'ORDER_VIEW'], effects: fixture.observeEffects(),
+      totalVnd: fixture.b01.readOrder().totalVnd, holdExpiresAt: fixture.b01.readOrder().holdExpiresAt,
+      purchaseCount: 0, effectiveZeroHandoffs: 0, voucherUses: 0, ticketsIssued: 0,
+    };
+    expect(() => assertPaymentCase(viewOnly, observed)).not.toThrow();
+    expect(fixture.merchant.lookup()).toBe('NOT_FOUND');
+    expect(() => assertPaymentCase(viewOnly, { ...observed, effects: fixture.observeEffects() }))
+      .toThrow(/merchantLookups/);
+  });
+
   it('requires confirmZero and rejects merchant data in the command and ZERO view', () => {
     const { request, b01 } = createOrderPaymentFixture('ZERO');
     const order = b01.readOrder();
