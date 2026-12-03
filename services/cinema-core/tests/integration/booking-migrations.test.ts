@@ -11,10 +11,10 @@ import * as migrations from '../../src/infrastructure/migrate.ts';
 // Fixtures reproduce the old deploy paths using the exact historical SQL and independently
 // pinned checksums. They do not share the candidate engine's ledger or inference.
 const history = [
-  ['0001_public_showtimes.sql', 'db', '910c7355cdba9f86d787444db1b784c185089565f523af317558dcfe34550310'],
-  ['0002_search_work.sql', 'db', '679d51274e2e7c080f63898668a1b8905d38cf1933288f5b8f624897ae188b85'],
-  ['0003_discovery_preferences.sql', 'db', 'aa4d16f7d9533cea96a44166e0345bb4f0bbe75a230509d3a2459edbfba29a3f'],
-  ['0004_identity_revocations.sql', 'infrastructure', 'deaf595b36e2a98098cb11192c1ce50e18795c8066a6a49377d436a62058cab6'],
+  ['0001_public_showtimes.sql', '910c7355cdba9f86d787444db1b784c185089565f523af317558dcfe34550310'],
+  ['0002_search_work.sql', '679d51274e2e7c080f63898668a1b8905d38cf1933288f5b8f624897ae188b85'],
+  ['0003_discovery_preferences.sql', 'aa4d16f7d9533cea96a44166e0345bb4f0bbe75a230509d3a2459edbfba29a3f'],
+  ['0004_identity_revocations.sql', 'deaf595b36e2a98098cb11192c1ce50e18795c8066a6a49377d436a62058cab6'],
 ] as const;
 
 const runDocker = promisify(execFile);
@@ -67,7 +67,7 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
       database,
       migrations: versions.map((version) => ({
         id: history[version - 1][0],
-        checksum: history[version - 1][2],
+        checksum: history[version - 1][1],
         source: 'isolated-test: fixture applied from the pinned historic release SQL',
       })),
     };
@@ -75,8 +75,8 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
 
   async function legacy(versions: number[]) {
     for (const version of versions) {
-      const [name, folder] = history[version - 1];
-      const sql = await readFile(new URL(`../../src/${folder}/migrations/${name}`, import.meta.url), 'utf8');
+      const [name] = history[version - 1];
+      const sql = await readFile(new URL(`../../src/db/migrations/${name}`, import.meta.url), 'utf8');
       if (version === 4) {
         for (const statement of sql.split('--> statement-breakpoint')) await pool.query(statement);
       } else {
@@ -114,15 +114,17 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
   }
 
   async function ledger() {
-    return (await pool.query('SELECT id, version, checksum, applied_at, legacy_source FROM schema_migrations ORDER BY version')).rows;
+    return (await pool.query('SELECT id, version, checksum, applied_at, adopted_at, legacy_source FROM schema_migrations ORDER BY version')).rows;
   }
 
   it('MIG-01/14 applies all four pinned migrations in order and replays as a no-op', async () => {
     await migrations.runCinemaCoreMigrations(connectionString);
     const rows = await ledger();
     await migrations.assertCinemaCoreSchema(pool);
+    expect(rows.every((row) => row.applied_at instanceof Date && row.adopted_at === null && row.legacy_source === null))
+      .toBe(true);
     expect(rows.map(({ id, version, checksum }) => [id, version, checksum]))
-      .toEqual(history.map(([id, , checksum], index) => [id, index + 1, checksum]));
+      .toEqual(history.map(([id, checksum], index) => [id, index + 1, checksum]));
     expect(await migrations.runCinemaCoreMigrations(pool)).toEqual([]);
     expect(await ledger()).toEqual(rows);
   });
@@ -150,11 +152,85 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
       if (version < 4) expect(rows[version - 1].applied_at.toISOString()).toBe('2025-01-01T00:00:00.000Z');
     }
     if (versions.includes(4)) {
+      expect(rows[3]).toMatchObject({ applied_at: null, adopted_at: expect.any(Date) });
       expect(await readIdentityHistory()).toEqual(identityBefore);
       expect((await pool.query('SELECT last_applied_source_seq, last_acked_to_identity_seq, target_source_watermark FROM core_revocation_sync_state')).rows)
         .toEqual([{ last_applied_source_seq: '12', last_acked_to_identity_seq: '11', target_source_watermark: '13' }]);
     }
     if (versions.includes(1)) expect((await pool.query("SELECT name FROM cinemas WHERE cinema_id='kept'")).rows).toEqual([{ name: 'Kept' }]);
+  });
+
+
+  it('M03/M13 records a proved original 0004 timestamp, separate from adoption', async () => {
+    await legacy([4]);
+    const proof = evidence([4]);
+    proof.migrations[0].appliedAt = '2025-04-01T00:00:00Z';
+    await migrations.runCinemaCoreMigrations(pool, proof);
+    const row = (await ledger())[3];
+    expect(row.applied_at.toISOString()).toBe('2025-04-01T00:00:00.000Z');
+    expect(row.adopted_at.getTime()).toBeGreaterThan(row.applied_at.getTime());
+    expect(row.legacy_source).toBe(proof.migrations[0].source);
+  });
+
+  it.each([
+    "UPDATE schema_migrations SET applied_at = NULL WHERE version = 1",
+    "UPDATE schema_migrations SET adopted_at = applied_at WHERE version = 4",
+    "UPDATE schema_migrations SET applied_at = NULL, adopted_at = clock_timestamp(), legacy_source = ' ' WHERE version = 4",
+  ])('M05/M13 rejects an inconsistent ledger timestamp or provenance (%s)', async (change) => {
+    await migrations.runCinemaCoreMigrations(pool);
+    const before = await ledger();
+    await expect(pool.query(change)).rejects.toMatchObject({ code: '23514' });
+    expect(await ledger()).toEqual(before);
+  });
+
+  it('M05 rejects a claimed original 0004 time after adoption without persisting a ledger', async () => {
+    await legacy([4]);
+    const proof = evidence([4]);
+    proof.migrations[0].appliedAt = '9999-01-01T00:00:00Z';
+    const before = await readIdentityHistory();
+    await expect(migrations.runCinemaCoreMigrations(pool, proof)).rejects.toMatchObject({ code: '23514' });
+    expect((await pool.query("SELECT to_regclass('public.schema_migrations') AS ledger")).rows).toEqual([{ ledger: null }]);
+    expect(await readIdentityHistory()).toEqual(before);
+  });
+
+  it.each([false, true])('M13 upgrades the exact #39 ledger without reapplying SQL (adopted 0004: %s)', async (adopted) => {
+    await migrations.runCinemaCoreMigrations(pool);
+    await pool.query(`
+      ALTER TABLE schema_migrations DROP CONSTRAINT schema_migrations_adoption_chk, DROP COLUMN adopted_at,
+        ALTER COLUMN applied_at SET NOT NULL;
+      UPDATE schema_migrations SET applied_at = '2025-04-01Z';
+    `);
+    const proof = evidence([4]);
+    if (adopted) {
+      await pool.query('UPDATE schema_migrations SET legacy_source = $1 WHERE version = 4', [proof.migrations[0].source]);
+      await expect(migrations.runCinemaCoreMigrations(pool)).rejects.toThrow(/legacy evidence/i);
+    }
+    const before = await readIdentityHistory();
+    await expect(migrations.assertCinemaCoreSchema(pool)).rejects.toThrow(/incompatible/i);
+    expect(await migrations.runCinemaCoreMigrations(pool, adopted ? proof : undefined)).toEqual([]);
+    const rows = await ledger();
+    expect(rows.slice(0, 3).map((row) => row.applied_at.toISOString())).toEqual(Array(3).fill('2025-04-01T00:00:00.000Z'));
+    const identity = rows[3];
+    if (adopted) {
+      expect(identity.applied_at).toBeNull();
+      expect(identity.adopted_at.toISOString()).toBe('2025-04-01T00:00:00.000Z');
+      expect(identity.legacy_source).toBe(proof.migrations[0].source);
+    } else {
+      expect(identity.applied_at.toISOString()).toBe('2025-04-01T00:00:00.000Z');
+      expect(identity.adopted_at).toBeNull();
+    }
+    await migrations.assertCinemaCoreSchema(pool);
+    expect(await readIdentityHistory()).toEqual(before);
+  });
+
+  it.each(['core_schema_migrations', 'booking_orders'])('M05 blocks an out-of-manifest %s on both entry points', async (name) => {
+    await migrations.runCinemaCoreMigrations(pool);
+    const before = await ledger();
+    await pool.query(`CREATE TABLE public.${name} (marker text); INSERT INTO public.${name} VALUES ('preserve');`);
+    await expect(migrations.runCinemaCoreMigrations(pool)).rejects.toThrow(/outside the active manifest/i);
+    await expect(migrations.assertCinemaCoreSchema(pool)).rejects.toThrow(/outside the active manifest/i);
+    expect(await ledger()).toEqual(before);
+    expect((await pool.query(`SELECT marker FROM public.${name}`)).rows).toEqual([{ marker: 'preserve' }]);
   });
 
   it('MIG-05 rejects partial schema before creating a ledger or filling missing tables', async () => {
@@ -423,6 +499,20 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
       CINEMA_CORE_DATABASE_URL: ownerUrl.toString(), SEED_D01_FIXTURES: 'true',
     })).rejects.toThrow(/NODE_ENV=development/);
     expect((await pool.query("SELECT to_regclass('public.schema_migrations') AS ledger")).rows).toEqual([{ ledger: null }]);
+
+    const artifact = await runImage(['node', '-e', `
+      const { existsSync, readFileSync, readdirSync } = require('node:fs');
+      const { createHash } = require('node:crypto');
+      const path = 'dist/db/migrations';
+      const files = readdirSync(path).sort();
+      const hashes = files.map(file => createHash('sha256').update(readFileSync(path + '/' + file)).digest('hex'));
+      console.log(JSON.stringify({ files, hashes, oldPath: existsSync('dist/infrastructure/migrations') }));
+    `], {});
+    expect(JSON.parse(artifact.stdout)).toEqual({
+      files: history.map(([id]) => id),
+      hashes: history.map(([, hash]) => hash),
+      oldPath: false,
+    });
 
     const migrationArgs = ['node', 'dist/db/migrate.js'];
     const migrationVariables = {
