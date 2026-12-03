@@ -307,6 +307,13 @@ export function createClaimCheckInternalHandlers(deps: ClaimCheckInternalDeps): 
     leaseToken: string,
     leaseExpiresAt: Date
   ) {
+    const encryptionKeySecret =
+      claim.purpose === 'EMAIL_VERIFICATION'
+        ? config.claimCheckEncryptionKey
+        : config.emailChangeClaimCheckEncryptionKey;
+    if (!encryptionKeySecret) {
+      return null;
+    }
     const unsealed = unsealClaimCheckPayload<{
       toEmail?: string;
       otp?: string;
@@ -315,7 +322,7 @@ export function createClaimCheckInternalHandlers(deps: ClaimCheckInternalDeps): 
       requestId?: string;
       expiresAt?: string;
     }>({
-      encryptionKeySecret: config.claimCheckEncryptionKey,
+      encryptionKeySecret,
       claimId: claim.claim_id,
       purpose: claim.purpose,
       ciphertext: claim.encrypted_payload!,

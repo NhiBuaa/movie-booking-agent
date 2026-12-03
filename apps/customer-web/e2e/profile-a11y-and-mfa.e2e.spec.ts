@@ -150,7 +150,7 @@ test.describe('T034 Profile S27, /help Q163, Dual-OTP Paste, Password Modal Esca
     }
   });
 
-  test('verifies /help Q163, /profile WCAG 2.2 A/AA on desktop, 320 CSS px & 200% zoom, 44x44 targets, Escape focus return, 6-digit OTP paste -> commit & password change', async ({
+  test('verifies /help Q163, /profile WCAG 2.2 A/AA on desktop, 320 CSS px & 200% zoom, fail-closed email-change unavailable state + API 503 guards, Escape focus return & password change', async ({
     page,
   }, testInfo) => {
     // 1. /help Q163 FAQ guidance + WCAG 2.2 AA scan
@@ -174,19 +174,59 @@ test.describe('T034 Profile S27, /help Q163, Dual-OTP Paste, Password Modal Esca
     await page.waitForURL(`${stack.webBaseUrl}/profile`);
     await expect(page.getByTestId('profile-email-display')).toContainText('verified.customer@test.cinora.local');
 
+    // PR-30-R02: Default runtime renders truthful unavailable state with zero interactive OTP promises
+    await expect(page.getByTestId('email-change-unavailable-notice')).toBeVisible();
+    await expect(page.getByTestId('email-change-unavailable-notice')).toContainText(/Tạm thời chưa khả dụng/i);
+    await expect(page.getByTestId('toggle-email-change-btn')).toHaveCount(0);
+    await expect(page.getByTestId('email-change-initiate-form')).toHaveCount(0);
+
+    // Direct API bypass attempts via BFF AND direct Identity fail closed with 503 SERVICE_UNAVAILABLE
+    const bffBypassStatus = await page.evaluate(async () => {
+      const res = await fetch('/api/profile/email-change/initiate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          currentPassword: 'correct horse battery staple',
+          newEmail: 'bypass-should-fail@test.cinora.local',
+        }),
+      });
+      return { status: res.status, body: await res.json() };
+    });
+    expect(bffBypassStatus.status).toBe(503);
+    expect((bffBypassStatus.body as { error: { code: string } }).error.code).toBe('SERVICE_UNAVAILABLE');
+
+    const cookies = await page.context().cookies();
+    const sessionCookie = cookies.find((c) => c.name.includes('session_token'));
+    expect(sessionCookie).toBeDefined();
+    const directIdentityBypassRes = await stack.requestIdentity('/api/v1/identity/profile/email-change/initiate', {
+      method: 'POST',
+      headers: {
+        Origin: stack.webBaseUrl,
+        Cookie: `${sessionCookie!.name}=${sessionCookie!.value}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        currentPassword: 'correct horse battery staple',
+        newEmail: 'direct-bypass-should-fail@test.cinora.local',
+      }),
+    });
+    expect(directIdentityBypassRes.status).toBe(503);
+    expect(((await directIdentityBypassRes.json()) as { code: string }).code).toBe('SERVICE_UNAVAILABLE');
+
+    const checkNoOpenReq = await fetch(`${stack.controlUrl}/test/email-change/otps`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'verified.customer@test.cinora.local' }),
+    });
+    expect(checkNoOpenReq.status).toBe(404);
+
     // Desktop 1440px axe scan + screenshot + 44x44 CSS px target verification
     const desktopAxe = await new AxeBuilder({ page })
       .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
       .analyze();
     expect(desktopAxe.violations).toEqual([]);
 
-    for (const tid of [
-      'toggle-email-change-btn',
-      'refresh-email-change-btn',
-      'open-change-password-btn',
-      'logout-current-btn',
-      'save-personal-btn',
-    ]) {
+    for (const tid of ['open-change-password-btn', 'logout-current-btn', 'save-personal-btn']) {
       const box = await page.getByTestId(tid).boundingBox();
       expect(box, `Missing boundingBox for ${tid}`).not.toBeNull();
       expect(box!.width).toBeGreaterThanOrEqual(44);
@@ -210,8 +250,6 @@ test.describe('T034 Profile S27, /help Q163, Dual-OTP Paste, Password Modal Esca
 
     // 4. Separate viewport check A: 320 CSS px narrow width -> 0 horizontal overflow & 0 axe violations
     await page.setViewportSize({ width: 320, height: 640 });
-    await page.getByTestId('toggle-email-change-btn').click();
-    await expect(page.getByTestId('email-change-initiate-form')).toBeVisible();
     const overflow320 = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
     expect(overflow320).toBe(false);
     const axe320 = await new AxeBuilder({ page })
@@ -242,56 +280,8 @@ test.describe('T034 Profile S27, /help Q163, Dual-OTP Paste, Password Modal Esca
       document.documentElement.style.fontSize = '';
     });
 
-    // 6. Dual-OTP Email Change E2E with 6-digit clipboard paste + commit keeping session A
+    // 6. Password Change -> revokes sessions & redirects to /auth/login
     await page.setViewportSize({ width: 1280, height: 900 });
-    await page.evaluate(() => {
-      document.documentElement.style.fontSize = '';
-    });
-    await page.getByLabel('Địa chỉ email mới').fill('verified.customer.renamed@test.cinora.local');
-    await page.getByLabel('Mật khẩu hiện tại').fill('correct horse battery staple');
-    await page.getByTestId('submit-email-initiate-btn').click();
-    await expect(page.getByTestId('email-change-pending-card')).toBeVisible();
-    await page.screenshot({
-      path: path.join(ARTIFACT_SCRATCH_DIR, `profile-s27-email-change-${testInfo.project.name}.png`),
-      fullPage: true,
-    });
-
-    const otpRes = await fetch(`${stack.controlUrl}/test/email-change/otps`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ email: 'verified.customer@test.cinora.local' }),
-    });
-    expect(otpRes.status).toBe(200);
-    const otps = (await otpRes.json()) as { oldOtp: string; newOtp: string };
-    expect(otps.oldOtp).toMatch(/^\d{6}$/);
-    expect(otps.newOtp).toMatch(/^\d{6}$/);
-
-    await page.evaluate(
-      ({ codeNew, codeOld }) => {
-        const triggerPaste = (selector: string, val: string) => {
-          const el = document.querySelector(selector) as HTMLInputElement;
-          const dt = new DataTransfer();
-          dt.setData('text/plain', val);
-          el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
-        };
-        triggerPaste('[data-testid="new-otp-input"]', ` ${codeNew.slice(0, 3)}-${codeNew.slice(3)} `);
-        triggerPaste('[data-testid="old-otp-input"]', codeOld);
-      },
-      { codeNew: otps.newOtp, codeOld: otps.oldOtp }
-    );
-    await expect(page.getByTestId('new-otp-input')).toHaveValue(otps.newOtp);
-    await expect(page.getByTestId('old-otp-input')).toHaveValue(otps.oldOtp);
-
-    await page.getByTestId('submit-new-otp-btn').click();
-    await expect(page.getByTestId('new-otp-status-badge')).toContainText(/Đã xác minh/i);
-    await page.getByTestId('submit-old-otp-btn').click();
-    await expect(page.getByTestId('commit-email-change-btn')).toBeVisible();
-
-    await page.getByTestId('commit-email-change-btn').click();
-    await expect(page.getByTestId('profile-email-display')).toContainText('verified.customer.renamed@test.cinora.local');
-    expect(await stack.countActiveSessions('verified.customer.renamed@test.cinora.local')).toBeGreaterThanOrEqual(1);
-
-    // 7. Password Change -> revokes sessions & redirects to /auth/login
     await page.getByTestId('open-change-password-btn').click();
     const openModal = page.getByTestId('change-password-modal');
     await expect(openModal).toBeVisible();
@@ -302,6 +292,87 @@ test.describe('T034 Profile S27, /help Q163, Dual-OTP Paste, Password Modal Esca
     await openModal.getByTestId('change-password-submit-btn').click();
 
     await page.waitForURL(/\/auth\/login/);
-    expect(await stack.countActiveSessions('verified.customer.renamed@test.cinora.local')).toBe(0);
+    expect(await stack.countActiveSessions('verified.customer@test.cinora.local')).toBe(0);
+  });
+
+  test('verifies opt-in T031-harness dual-OTP clipboard paste -> commit email change UI & 44x44 targets', async ({
+    browser,
+  }, testInfo) => {
+    const gatedStack = await startRealAuthE2EStack({ enableEmailChangeV2Harness: true });
+    let ctx: Awaited<ReturnType<typeof browser.newContext>> | undefined;
+    try {
+      const clockRes = await fetch(`${gatedStack.controlUrl}/clock/set`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ nowIso: new Date().toISOString() }),
+      });
+      expect(clockRes.status).toBe(200);
+
+      ctx = await browser.newContext();
+      const page = await ctx.newPage();
+
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.goto(`${gatedStack.webBaseUrl}/auth/login?next=%2Fprofile`);
+      await page.getByLabel(/Email hoặc Số điện thoại/i).fill('verified.customer@test.cinora.local');
+      await page.getByLabel(/^Mật khẩu$/i).fill('correct horse battery staple');
+      await page.getByRole('button', { name: /Đăng Nhập Vào Cinoragent/i }).click();
+      await page.waitForURL(`${gatedStack.webBaseUrl}/profile`);
+
+      for (const tid of ['toggle-email-change-btn', 'refresh-email-change-btn']) {
+        const box = await page.getByTestId(tid).boundingBox();
+        expect(box, `Missing boundingBox for ${tid}`).not.toBeNull();
+        expect(box!.width).toBeGreaterThanOrEqual(44);
+        expect(box!.height).toBeGreaterThanOrEqual(44);
+      }
+
+      await page.getByTestId('toggle-email-change-btn').click();
+      await expect(page.getByTestId('email-change-initiate-form')).toBeVisible();
+      await page.getByLabel('Địa chỉ email mới').fill('verified.customer.renamed@test.cinora.local');
+      await page.getByLabel('Mật khẩu hiện tại').fill('correct horse battery staple');
+      await page.getByTestId('submit-email-initiate-btn').click();
+      await expect(page.getByTestId('email-change-pending-card')).toBeVisible();
+      await page.screenshot({
+        path: path.join(ARTIFACT_SCRATCH_DIR, `profile-s27-email-change-${testInfo.project.name}.png`),
+        fullPage: true,
+      });
+
+      const otpRes = await fetch(`${gatedStack.controlUrl}/test/email-change/otps`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: 'verified.customer@test.cinora.local' }),
+      });
+      expect(otpRes.status).toBe(200);
+      const otps = (await otpRes.json()) as { oldOtp: string; newOtp: string };
+      expect(otps.oldOtp).toMatch(/^\d{6}$/);
+      expect(otps.newOtp).toMatch(/^\d{6}$/);
+
+      await page.evaluate(
+        ({ codeNew, codeOld }) => {
+          const triggerPaste = (selector: string, val: string) => {
+            const el = document.querySelector(selector) as HTMLInputElement;
+            const dt = new DataTransfer();
+            dt.setData('text/plain', val);
+            el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+          };
+          triggerPaste('[data-testid="new-otp-input"]', ` ${codeNew.slice(0, 3)}-${codeNew.slice(3)} `);
+          triggerPaste('[data-testid="old-otp-input"]', codeOld);
+        },
+        { codeNew: otps.newOtp, codeOld: otps.oldOtp }
+      );
+      await expect(page.getByTestId('new-otp-input')).toHaveValue(otps.newOtp);
+      await expect(page.getByTestId('old-otp-input')).toHaveValue(otps.oldOtp);
+
+      await page.getByTestId('submit-new-otp-btn').click();
+      await expect(page.getByTestId('new-otp-status-badge')).toContainText(/Đã xác minh/i);
+      await page.getByTestId('submit-old-otp-btn').click();
+      await expect(page.getByTestId('commit-email-change-btn')).toBeVisible();
+
+      await page.getByTestId('commit-email-change-btn').click();
+      await expect(page.getByTestId('profile-email-display')).toContainText('verified.customer.renamed@test.cinora.local');
+      expect(await gatedStack.countActiveSessions('verified.customer.renamed@test.cinora.local')).toBeGreaterThanOrEqual(1);
+    } finally {
+      await ctx?.close();
+      await gatedStack.close();
+    }
   });
 });

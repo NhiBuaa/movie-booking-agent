@@ -24,6 +24,78 @@ describe('T001 A-04 config loading and key separation', () => {
     expect(cfg.claimCheckRetentionAfterExpiryMinutes).toBe(60);
     expect(cfg.claimCheckInternalKey).not.toBe(cfg.betterAuthSecret);
     expect(cfg.claimCheckInternalKey).not.toBe(cfg.internalServiceKey);
+    expect(cfg.emailChangeWriterV2Enabled).toBe(false);
+    expect(cfg.emailChangeClaimCheckEncryptionKey).not.toBe(cfg.claimCheckEncryptionKey);
+  });
+
+  it('keeps A-02 CLAIM_CHECK_ENCRYPTION_KEY ownership strictly separate from A-04 IDENTITY_CLAIM_CHECK_ENCRYPTION_KEY and defaults writer v2 off', () => {
+    const a02Key = 'a02_claim_check_encryption_key_32_chars_min_ok';
+    const a04Key = 'a04_email_change_encryption_key_32_chars_min_ok';
+    const cfg = loadIdentityConfig({
+      ...baseEnv,
+      NODE_ENV: 'development',
+      IDENTITY_TEST_MODE: 'false',
+      OTP_HMAC_SECRET: 'dev_otp_hmac_secret_min_32_characters_ok',
+      CLAIM_CHECK_ENCRYPTION_KEY: a02Key,
+      IDENTITY_EMAIL_QUOTA_HMAC_KEY: 'dev_email_quota_hmac_key_32_chars_ok',
+      IDENTITY_MFA_RECOVERY_HMAC_KEY: 'dev_mfa_recovery_hmac_key_32_chars_ok',
+      IDENTITY_CLAIM_CHECK_ENCRYPTION_KEY: a04Key,
+      IDENTITY_CLAIM_CHECK_INTERNAL_KEY: 'dev_claim_check_internal_key_32_chars_ok',
+      IDENTITY_INTERNAL_SERVICE_KEY: 'dev_internal_service_key_32_chars_minimum',
+    });
+    expect(cfg.claimCheckEncryptionKey).toBe(a02Key);
+    expect(cfg.emailChangeClaimCheckEncryptionKey).toBe(a04Key);
+    expect(cfg.emailChangeWriterV2Enabled).toBe(false);
+
+    const enabledCfg = loadIdentityConfig({
+      ...baseEnv,
+      IDENTITY_EMAIL_CHANGE_V2_WRITER_ENABLED: 'true',
+    });
+    expect(enabledCfg.emailChangeWriterV2Enabled).toBe(true);
+
+    const legacyUpgradeDefaultCfg = loadIdentityConfig({
+      ...baseEnv,
+      NODE_ENV: 'development',
+      IDENTITY_TEST_MODE: 'false',
+      OTP_HMAC_SECRET: 'dev_otp_hmac_secret_min_32_characters_ok',
+      CLAIM_CHECK_ENCRYPTION_KEY: a02Key,
+      IDENTITY_EMAIL_QUOTA_HMAC_KEY: 'dev_email_quota_hmac_key_32_chars_ok',
+      IDENTITY_MFA_RECOVERY_HMAC_KEY: 'dev_mfa_recovery_hmac_key_32_chars_ok',
+      IDENTITY_CLAIM_CHECK_INTERNAL_KEY: 'dev_claim_check_internal_key_32_chars_ok',
+      IDENTITY_INTERNAL_SERVICE_KEY: 'dev_internal_service_key_32_chars_minimum',
+    });
+    expect(legacyUpgradeDefaultCfg.claimCheckEncryptionKey).toBe(a02Key);
+    expect(legacyUpgradeDefaultCfg.emailChangeClaimCheckEncryptionKey).toBeUndefined();
+    expect(legacyUpgradeDefaultCfg.emailChangeWriterV2Enabled).toBe(false);
+
+    expect(() =>
+      loadIdentityConfig({
+        ...baseEnv,
+        NODE_ENV: 'development',
+        IDENTITY_TEST_MODE: 'false',
+        OTP_HMAC_SECRET: 'dev_otp_hmac_secret_min_32_characters_ok',
+        CLAIM_CHECK_ENCRYPTION_KEY: a02Key,
+        IDENTITY_EMAIL_QUOTA_HMAC_KEY: 'dev_email_quota_hmac_key_32_chars_ok',
+        IDENTITY_MFA_RECOVERY_HMAC_KEY: 'dev_mfa_recovery_hmac_key_32_chars_ok',
+        IDENTITY_CLAIM_CHECK_INTERNAL_KEY: 'dev_claim_check_internal_key_32_chars_ok',
+        IDENTITY_INTERNAL_SERVICE_KEY: 'dev_internal_service_key_32_chars_minimum',
+        IDENTITY_EMAIL_CHANGE_V2_WRITER_ENABLED: 'true',
+      })
+    ).toThrow(/IDENTITY_CLAIM_CHECK_ENCRYPTION_KEY/);
+
+    expect(() =>
+      loadIdentityConfig({
+        ...baseEnv,
+        NODE_ENV: 'development',
+        IDENTITY_TEST_MODE: 'false',
+        OTP_HMAC_SECRET: 'dev_otp_hmac_secret_min_32_characters_ok',
+        IDENTITY_EMAIL_QUOTA_HMAC_KEY: 'dev_email_quota_hmac_key_32_chars_ok',
+        IDENTITY_MFA_RECOVERY_HMAC_KEY: 'dev_mfa_recovery_hmac_key_32_chars_ok',
+        IDENTITY_CLAIM_CHECK_ENCRYPTION_KEY: a04Key,
+        IDENTITY_CLAIM_CHECK_INTERNAL_KEY: 'dev_claim_check_internal_key_32_chars_ok',
+        IDENTITY_INTERNAL_SERVICE_KEY: 'dev_internal_service_key_32_chars_minimum',
+      })
+    ).toThrow(/CLAIM_CHECK_ENCRYPTION_KEY/);
   });
 
   it('rejects reusing BETTER_AUTH_SECRET or INTERNAL_SERVICE_KEY as CLAIM_CHECK_INTERNAL_KEY', () => {

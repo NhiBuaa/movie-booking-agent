@@ -78,7 +78,11 @@ export function isPhoneInputChanged(phoneInput: string, storedPhone: string | nu
   }
 }
 
-export const ProfileView: React.FC = () => {
+export interface ProfileViewProps {
+  emailChangeEnabled?: boolean;
+}
+
+export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = false }) => {
   const router = useRouter();
   const { status, snapshot, error, pendingLogout, lastErrorMessage, refresh, changePassword, logoutCurrent, retryLogout } =
     useSessionSnapshot();
@@ -725,6 +729,7 @@ export const ProfileView: React.FC = () => {
                 <EmailChangePanel
                   profile={profile}
                   isReadOnly={isReadOnlyAccount}
+                  emailChangeEnabled={emailChangeEnabled}
                   onEmailCommitted={handleEmailCommitted}
                 />
               </div>

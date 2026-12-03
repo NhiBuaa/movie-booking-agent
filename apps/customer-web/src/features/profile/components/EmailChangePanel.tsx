@@ -20,6 +20,7 @@ import styles from '../styles/profile.module.css';
 export interface EmailChangePanelProps {
   profile: CustomerProfileView;
   isReadOnly: boolean;
+  emailChangeEnabled?: boolean;
   onEmailCommitted: (newEmail: string) => Promise<void> | void;
   getNowMs?: () => number;
 }
@@ -119,6 +120,7 @@ const DEFAULT_GET_NOW_MS = () => Date.now();
 export const EmailChangePanel: React.FC<EmailChangePanelProps> = ({
   profile,
   isReadOnly,
+  emailChangeEnabled = false,
   onEmailCommitted,
   getNowMs = DEFAULT_GET_NOW_MS,
 }) => {
@@ -494,6 +496,22 @@ export const EmailChangePanel: React.FC<EmailChangePanelProps> = ({
         setter(pasted);
       }
     };
+
+  if (!emailChangeEnabled) {
+    return (
+      <div className={styles.emailPanelCard} data-testid="email-change-unavailable-notice">
+        <div className={styles.emailPanelHeader}>
+          <span className={styles.fieldLabel}>Đổi địa chỉ email đăng nhập</span>
+          <span className={styles.statusPillNeutral}>Tạm thời chưa khả dụng</span>
+        </div>
+        <p className={styles.helperNoteText}>
+          Tính năng đổi email qua mã OTP hai hộp thư hiện tạm ngưng trong lúc hệ thống hoàn tất nâng cấp dịch vụ
+          gửi thông báo xác thực. Hệ thống không phát hành mã OTP đổi email trong thời gian này; cập nhật hồ sơ cá
+          nhân, đổi mật khẩu và quản lý phiên đăng nhập vẫn hoạt động bình thường.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className={styles.emailPanelCard} data-testid="email-change-panel">

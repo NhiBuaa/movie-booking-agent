@@ -78,6 +78,62 @@ describe('T028 & T032: EmailChangePanel R4a/R4b, OTP Paste, Q163, Cancel & Commi
     vi.restoreAllMocks();
   });
 
+  it('PR-30-R02: renders truthful unavailable notice by default without OTP promises or email-change inputs', () => {
+    const mockGetCurrent = vi.spyOn(profileClient, 'getCurrentEmailChange');
+    render(
+      <EmailChangePanel
+        profile={makeProfile({
+          emailChangeRevision: 1,
+          observedAt: new Date().toISOString(),
+          pendingEmailChange: null,
+        })}
+        isReadOnly={false}
+        onEmailCommitted={vi.fn()}
+      />
+    );
+    const unavailable = screen.getByTestId('email-change-unavailable-notice');
+    expect(unavailable).toHaveTextContent(/Tạm thời chưa khả dụng/i);
+    expect(unavailable).toHaveTextContent(/không phát hành mã OTP đổi email/i);
+    expect(screen.queryByTestId('toggle-email-change-btn')).toBeNull();
+    expect(screen.queryByTestId('refresh-email-change-btn')).toBeNull();
+    expect(screen.queryByTestId('email-change-initiate-form')).toBeNull();
+    expect(screen.queryByTestId('email-change-pending-card')).toBeNull();
+    expect(mockGetCurrent).not.toHaveBeenCalled();
+  });
+
+  it('PR-30-R02: hides stale pending email-change prompts when ProfileView defaults to emailChangeEnabled=false', async () => {
+    const snapshot: AuthSnapshot = {
+      user: {
+        id: USER_A,
+        email: 'alice@example.com',
+        name: 'Alice Nguyen',
+        emailVerified: true,
+        accountStatus: AccountStatus.ACTIVE,
+      },
+      session: {
+        id: SESS_A,
+        mode: SessionMode.STANDARD,
+        expiresAt: '2026-12-02T12:00:00.000Z',
+        absoluteAt: undefined as never,
+        absoluteExpiresAt: '2026-12-02T18:00:00.000Z',
+      } as AuthSnapshot['session'],
+    };
+    vi.spyOn(authClient, 'getSession').mockResolvedValue(snapshot);
+    vi.spyOn(profileClient, 'getProfile').mockResolvedValueOnce(
+      makeProfile({
+        emailChangeRevision: 2,
+        pendingEmailChange: makePending(),
+      })
+    );
+    render(<ProfileView />);
+    await waitFor(() => {
+      expect(screen.getByTestId('profile-email-display')).toHaveTextContent('alice@example.com');
+    });
+    expect(screen.getByTestId('email-change-unavailable-notice')).toBeInTheDocument();
+    expect(screen.queryByTestId('toggle-email-change-btn')).toBeNull();
+    expect(screen.queryByTestId('email-change-pending-card')).toBeNull();
+  });
+
   it('R4a probe (a) & (b): enforces expiresAt -1/0/+1ms, blocks expired higher-rev Y and stale backward local clock re-open', async () => {
     const expiresMs = Date.parse('2026-12-01T12:15:00.000Z');
     let nowMs = expiresMs - 1; // expiresAt - 1ms
@@ -91,6 +147,7 @@ describe('T028 & T032: EmailChangePanel R4a/R4b, OTP Paste, Q163, Cancel & Commi
           pendingEmailChange: makePending(),
         })}
         isReadOnly={false}
+        emailChangeEnabled
         onEmailCommitted={vi.fn()}
         getNowMs={() => nowMs}
       />
@@ -108,6 +165,7 @@ describe('T028 & T032: EmailChangePanel R4a/R4b, OTP Paste, Q163, Cancel & Commi
           pendingEmailChange: makePending(),
         })}
         isReadOnly={false}
+        emailChangeEnabled
         onEmailCommitted={vi.fn()}
         getNowMs={() => nowMs}
       />
@@ -142,6 +200,7 @@ describe('T028 & T032: EmailChangePanel R4a/R4b, OTP Paste, Q163, Cancel & Commi
           pendingEmailChange: null,
         })}
         isReadOnly={false}
+        emailChangeEnabled
         onEmailCommitted={vi.fn()}
         getNowMs={() => nowMs}
       />
@@ -170,6 +229,7 @@ describe('T028 & T032: EmailChangePanel R4a/R4b, OTP Paste, Q163, Cancel & Commi
           pendingEmailChange: makePending(),
         })}
         isReadOnly={false}
+        emailChangeEnabled
         onEmailCommitted={vi.fn()}
         getNowMs={() => nowMs}
       />
@@ -183,6 +243,7 @@ describe('T028 & T032: EmailChangePanel R4a/R4b, OTP Paste, Q163, Cancel & Commi
       <EmailChangePanel
         profile={profileA}
         isReadOnly={false}
+        emailChangeEnabled
         onEmailCommitted={vi.fn()}
         getNowMs={() => Date.parse('2026-12-01T12:05:00.000Z')}
       />
@@ -200,6 +261,7 @@ describe('T028 & T032: EmailChangePanel R4a/R4b, OTP Paste, Q163, Cancel & Commi
           emailChangeRevision: 2,
         })}
         isReadOnly={false}
+        emailChangeEnabled
         onEmailCommitted={vi.fn()}
         getNowMs={() => Date.parse('2026-12-01T12:05:00.000Z')}
       />
@@ -217,6 +279,7 @@ describe('T028 & T032: EmailChangePanel R4a/R4b, OTP Paste, Q163, Cancel & Commi
           emailChangeRevision: 1,
         })}
         isReadOnly={false}
+        emailChangeEnabled
         onEmailCommitted={vi.fn()}
         getNowMs={() => Date.parse('2026-12-01T12:05:00.000Z')}
       />
@@ -330,7 +393,7 @@ describe('T028 & T032: EmailChangePanel R4a/R4b, OTP Paste, Q163, Cancel & Commi
       observedAt: new Date(nowMs + 8000).toISOString(),
     });
 
-    render(<ProfileView />);
+    render(<ProfileView emailChangeEnabled />);
     await waitFor(() => {
       expect(screen.getByTestId('profile-email-display')).toHaveTextContent('alice@example.com');
     });

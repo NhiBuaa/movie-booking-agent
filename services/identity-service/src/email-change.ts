@@ -122,6 +122,14 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
   const { config, pool, rateLimiter, now } = deps;
   const otpGenerator = deps.otpGenerator ?? generateSixDigitOtp;
   const useSecureCookies = config.baseUrl.startsWith('https://');
+  const buildWriterDisabledResponse = () =>
+    jsonResponse(
+      {
+        code: ProfileErrorCode.SERVICE_UNAVAILABLE,
+        message: 'Tính năng đổi địa chỉ email hiện tạm khóa do dịch vụ gửi thông báo xác thực chưa hoàn tất nâng cấp.',
+      },
+      503
+    );
 
   const SINGLE_SQL_CURRENT = `
     SELECT s."id" AS "session_id",
@@ -225,6 +233,10 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
     if (!token) {
       return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Chưa đăng nhập.' }, 401);
     }
+    if (!config.emailChangeWriterV2Enabled) {
+      ctx.logStep('email_change_current', performance.now() - started, ProfileErrorCode.SERVICE_UNAVAILABLE, 'rejected');
+      return buildWriterDisabledResponse();
+    }
     try {
       const projection = await readCurrentProjectionInSingleSql(pool, token, now ? now() : undefined);
       if (!projection) {
@@ -257,6 +269,10 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
     );
     if (!token) {
       return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Chưa đăng nhập.' }, 401);
+    }
+    if (!config.emailChangeWriterV2Enabled) {
+      ctx.logStep('email_change_initiate', performance.now() - started, ProfileErrorCode.SERVICE_UNAVAILABLE, 'rejected');
+      return buildWriterDisabledResponse();
     }
 
     const resolvedNow = now ? now() : undefined;
@@ -672,8 +688,13 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
       );
 
       // Layer 6: Seal Claim Check payloads (OTP ciphertext NEVER touches outbox/audit/logs)
+      const emailChangeEncryptionKey = config.emailChangeClaimCheckEncryptionKey;
+      if (!emailChangeEncryptionKey) {
+        await client.query('ROLLBACK');
+        return buildWriterDisabledResponse();
+      }
       const oldCiphertext = sealClaimCheckPayload({
-        encryptionKeySecret: config.claimCheckEncryptionKey,
+        encryptionKeySecret: emailChangeEncryptionKey,
         claimId: oldClaimId,
         purpose: 'EMAIL_CHANGE_OLD',
         payload: {
@@ -684,7 +705,7 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
         },
       });
       const newCiphertext = sealClaimCheckPayload({
-        encryptionKeySecret: config.claimCheckEncryptionKey,
+        encryptionKeySecret: emailChangeEncryptionKey,
         claimId: newClaimId,
         purpose: 'EMAIL_CHANGE_NEW',
         payload: {
@@ -805,8 +826,8 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
       await client.query(
         `INSERT INTO "outbox_events" ("id", "aggregate_type", "aggregate_id", "event_type", "payload", "status", "created_at")
          VALUES
-           ($1, 'NOTIFICATION', $5, 'EMAIL_CHANGE_OTP_DISPATCH', $3::jsonb, 'PENDING', $6::timestamptz),
-           ($2, 'NOTIFICATION', $5, 'EMAIL_CHANGE_OTP_DISPATCH', $4::jsonb, 'PENDING', $6::timestamptz)`,
+           ($1, 'notification', $5, 'EMAIL_CHANGE_OTP_DISPATCH', $3::jsonb, 'PENDING', $6::timestamptz),
+           ($2, 'notification', $5, 'EMAIL_CHANGE_OTP_DISPATCH', $4::jsonb, 'PENDING', $6::timestamptz)`,
         [
           oldOutboxEv.eventId,
           newOutboxEv.eventId,
@@ -886,6 +907,10 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
     );
     if (!token) {
       return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Chưa đăng nhập.' }, 401);
+    }
+    if (!config.emailChangeWriterV2Enabled) {
+      ctx.logStep('email_change_verify_otp', performance.now() - started, ProfileErrorCode.SERVICE_UNAVAILABLE, 'rejected');
+      return buildWriterDisabledResponse();
     }
 
     const resolvedNow = now ? now() : undefined;
@@ -1317,6 +1342,10 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
     if (!token) {
       return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Chưa đăng nhập.' }, 401);
     }
+    if (!config.emailChangeWriterV2Enabled) {
+      ctx.logStep('email_change_cancel', performance.now() - started, ProfileErrorCode.SERVICE_UNAVAILABLE, 'rejected');
+      return buildWriterDisabledResponse();
+    }
 
     const resolvedNow = now ? now() : undefined;
     const client = await pool.connect();
@@ -1497,6 +1526,10 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
     );
     if (!token) {
       return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Chưa đăng nhập.' }, 401);
+    }
+    if (!config.emailChangeWriterV2Enabled) {
+      ctx.logStep('email_change_commit', performance.now() - started, ProfileErrorCode.SERVICE_UNAVAILABLE, 'rejected');
+      return buildWriterDisabledResponse();
     }
 
     const resolvedNow = now ? now() : undefined;
@@ -1767,8 +1800,13 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
       // BR-33: Confirmation notice Claim Check payload + outbox event (distinct from OTP quota ledger!)
       const noticeClaimId = generateUUIDv7(txNow.getTime());
       const noticeExpiresAt = new Date(txNow.getTime() + 24 * 60 * 60 * 1000);
+      const emailChangeNoticeKey = config.emailChangeClaimCheckEncryptionKey;
+      if (!emailChangeNoticeKey) {
+        await client.query('ROLLBACK');
+        return buildWriterDisabledResponse();
+      }
       const noticeCiphertext = sealClaimCheckPayload({
-        encryptionKeySecret: config.claimCheckEncryptionKey,
+        encryptionKeySecret: emailChangeNoticeKey,
         claimId: noticeClaimId,
         purpose: 'EMAIL_CHANGE_CONFIRMED_NOTICE',
         payload: {
@@ -1799,7 +1837,7 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
       });
       await client.query(
         `INSERT INTO "outbox_events" ("id", "aggregate_type", "aggregate_id", "event_type", "payload", "status", "created_at")
-         VALUES ($1, 'NOTIFICATION', $2, 'EMAIL_CHANGE_NOTICE_DISPATCH', $3::jsonb, 'PENDING', $4::timestamptz)`,
+         VALUES ($1, 'notification', $2, 'EMAIL_CHANGE_NOTICE_DISPATCH', $3::jsonb, 'PENDING', $4::timestamptz)`,
         [noticeOutbox.eventId, userRow.id, JSON.stringify(noticeOutbox), txNow]
       );
 

@@ -15,6 +15,7 @@ export interface IdentityConfig {
   emailQuotaHmacKey: string;
   mfaRecoveryHmacKey: string;
   claimCheckEncryptionKey: string;
+  emailChangeClaimCheckEncryptionKey?: string;
   claimCheckInternalKey: string;
   internalServiceKey: string;
   internalNetworkCidrs: string[];
@@ -32,6 +33,7 @@ export interface IdentityConfig {
   a04MaxMutationBodyBytes: number;
   claimCheckRetentionAfterExpiryMinutes: number;
   argon2MaxConcurrency: number;
+  emailChangeWriterV2Enabled: boolean;
   enableDiagnosticExport: boolean;
 }
 
@@ -123,16 +125,20 @@ function requireSecret(raw: string | undefined, envName: string): string {
 function resolveOptionalTestSecret(
   env: NodeJS.ProcessEnv,
   primaryKey: string,
-  aliasKey: string,
+  aliasKey: string | undefined,
   isTestMode: boolean,
   testFallback: string
 ): string {
-  const raw = env[primaryKey] ?? env[aliasKey];
+  const raw = env[primaryKey] ?? (aliasKey ? env[aliasKey] : undefined);
   if (raw === undefined || raw.trim().length === 0) {
     if (isTestMode) {
       return testFallback;
     }
-    throw new Error(`${primaryKey} (or ${aliasKey}) is required and must be at least ${MIN_SECRET_LENGTH} characters.`);
+    throw new Error(
+      aliasKey
+        ? `${primaryKey} (or ${aliasKey}) is required and must be at least ${MIN_SECRET_LENGTH} characters.`
+        : `${primaryKey} is required and must be at least ${MIN_SECRET_LENGTH} characters.`
+    );
   }
   if (raw.trim().length < MIN_SECRET_LENGTH) {
     throw new Error(`${primaryKey} must be at least ${MIN_SECRET_LENGTH} characters.`);
@@ -224,13 +230,28 @@ export function loadIdentityConfig(env: NodeJS.ProcessEnv = process.env): Identi
     isTestMode,
     'test-only-mfa-recovery-hmac-key-min-32-ch'
   );
+  const emailChangeWriterV2Enabled = env.IDENTITY_EMAIL_CHANGE_V2_WRITER_ENABLED === 'true';
   const claimCheckEncryptionKey = resolveOptionalTestSecret(
     env,
-    'IDENTITY_CLAIM_CHECK_ENCRYPTION_KEY',
     'CLAIM_CHECK_ENCRYPTION_KEY',
+    undefined,
     isTestMode,
     'test-only-claim-check-encrypt-key-32-chars'
   );
+  let emailChangeClaimCheckEncryptionKey: string | undefined;
+  const rawEmailChangeEncryptionKey = env.IDENTITY_CLAIM_CHECK_ENCRYPTION_KEY;
+  if (rawEmailChangeEncryptionKey !== undefined && rawEmailChangeEncryptionKey.trim().length > 0) {
+    emailChangeClaimCheckEncryptionKey = requireSecret(
+      rawEmailChangeEncryptionKey,
+      'IDENTITY_CLAIM_CHECK_ENCRYPTION_KEY'
+    );
+  } else if (isTestMode) {
+    emailChangeClaimCheckEncryptionKey = 'test-only-email-change-encrypt-key-32ch';
+  } else if (emailChangeWriterV2Enabled) {
+    throw new Error(
+      `IDENTITY_CLAIM_CHECK_ENCRYPTION_KEY is required when IDENTITY_EMAIL_CHANGE_V2_WRITER_ENABLED=true and must be at least ${MIN_SECRET_LENGTH} characters.`
+    );
+  }
   const internalServiceKey = resolveOptionalTestSecret(
     env,
     'IDENTITY_INTERNAL_SERVICE_KEY',
@@ -345,6 +366,7 @@ export function loadIdentityConfig(env: NodeJS.ProcessEnv = process.env): Identi
     emailQuotaHmacKey,
     mfaRecoveryHmacKey,
     claimCheckEncryptionKey,
+    ...(emailChangeClaimCheckEncryptionKey ? { emailChangeClaimCheckEncryptionKey } : {}),
     claimCheckInternalKey,
     internalServiceKey,
     internalNetworkCidrs,
@@ -362,6 +384,7 @@ export function loadIdentityConfig(env: NodeJS.ProcessEnv = process.env): Identi
     a04MaxMutationBodyBytes,
     claimCheckRetentionAfterExpiryMinutes,
     argon2MaxConcurrency: FIXED_ARGON2_MAX_CONCURRENCY,
+    emailChangeWriterV2Enabled,
     enableDiagnosticExport: false,
   };
 }

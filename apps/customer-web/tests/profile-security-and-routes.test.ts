@@ -7,6 +7,7 @@ import type { AddressInfo } from 'node:net';
 import {
   A04_MAX_MUTATION_BODY_BYTES,
   AccountStatus,
+  ProfileErrorCode,
   ProfileErrorResponseSchema,
   SessionMode,
   type CustomerProfileView,
@@ -144,64 +145,145 @@ describe('T033 Customer Web Security, RFC 9110 §9.2.1/§9.2.2, Cache-Control, N
     await identityClose?.();
   });
 
-  it('enforces RFC 9110 §9.2.1 GET read safety, Cache-Control: no-store, private on all profile routes, and rejects query parameters', async () => {
-    upstreamMethods = [];
-    mockUpstreamMode = 'ok';
+  it('PR-30-R02: fails closed at BFF with 503 SERVICE_UNAVAILABLE and zero upstream calls when WEB_ENABLE_EMAIL_CHANGE_V2 is unset', async () => {
+    const prevFlag = process.env.WEB_ENABLE_EMAIL_CHANGE_V2;
+    delete process.env.WEB_ENABLE_EMAIL_CHANGE_V2;
+    try {
+      upstreamMethods = [];
+      mockUpstreamMode = 'ok';
 
-    const rProf = await getProfileRoute(
-      new Request(`${TRUSTED_ORIGIN}/api/profile`, { method: 'GET', headers: { Cookie: SESSION_COOKIE } })
-    );
-    assert.equal(rProf.status, 200);
-    assert.equal(rProf.headers.get('cache-control'), 'no-store, private');
+      const curRes = await getEmailCurrentRoute(
+        new Request(`${TRUSTED_ORIGIN}/api/profile/email-change/current`, {
+          method: 'GET',
+          headers: { Cookie: SESSION_COOKIE },
+        })
+      );
+      assert.equal(curRes.status, 503);
+      assert.equal(curRes.headers.get('cache-control'), 'no-store, private');
+      assert.equal(ProfileErrorResponseSchema.parse(await curRes.json()).error.code, ProfileErrorCode.SERVICE_UNAVAILABLE);
 
-    const rCur = await getEmailCurrentRoute(
-      new Request(`${TRUSTED_ORIGIN}/api/profile/email-change/current`, {
-        method: 'GET',
-        headers: { Cookie: SESSION_COOKIE },
-      })
-    );
-    assert.equal(rCur.status, 200);
-    assert.equal(rCur.headers.get('cache-control'), 'no-store, private');
-
-    assert.equal(
-      upstreamMethods.every((entry) => entry.startsWith('GET ')),
-      true
-    );
-
-    // Reject query parameters on GET & POST routes (no PII/secrets in URLs!)
-    const rQuery = await getProfileRoute(
-      new Request(`${TRUSTED_ORIGIN}/api/profile?email=leak@example.com`, {
-        method: 'GET',
-        headers: { Cookie: SESSION_COOKIE },
-      })
-    );
-    assert.equal(rQuery.status, 400);
-    assert.equal(rQuery.headers.get('cache-control'), 'no-store, private');
-
-    // Error responses preserve Cache-Control: no-store, private & NEVER leak requestId (N6)
-    mockUpstreamMode = 'error-with-reqid';
-    const rVerifyErr = await postEmailVerifyRoute(
-      new Request(`${TRUSTED_ORIGIN}/api/profile/email-change/verify-otp`, {
-        method: 'POST',
-        headers: {
-          Origin: TRUSTED_ORIGIN,
-          Cookie: SESSION_COOKIE,
-          'Content-Type': 'application/json',
+      const postChecks: Array<{
+        url: string;
+        handler: (req: Request) => Promise<Response>;
+        body: Record<string, unknown>;
+      }> = [
+        {
+          url: `${TRUSTED_ORIGIN}/api/profile/email-change/initiate`,
+          handler: postEmailInitiateRoute,
+          body: { currentPassword: 'correct horse battery staple', newEmail: 'new@example.com' },
         },
-        body: JSON.stringify({
-          requestId: '01955000-0000-7000-8000-000000000901',
-          side: 'OLD',
-          otpCode: '123456',
-        }),
-      })
-    );
-    assert.equal(rVerifyErr.status, 400);
-    assert.equal(rVerifyErr.headers.get('cache-control'), 'no-store, private');
-    const errText = await rVerifyErr.text();
-    assert.equal(errText.includes('999999999999'), false);
-    const parsedErr = ProfileErrorResponseSchema.parse(JSON.parse(errText));
-    assert.equal('requestId' in parsedErr.error, false);
-    mockUpstreamMode = 'ok';
+        {
+          url: `${TRUSTED_ORIGIN}/api/profile/email-change/verify-otp`,
+          handler: postEmailVerifyRoute,
+          body: { requestId: '01955000-0000-7000-8000-000000000901', side: 'OLD', otpCode: '123456' },
+        },
+        {
+          url: `${TRUSTED_ORIGIN}/api/profile/email-change/cancel`,
+          handler: postEmailCancelRoute,
+          body: { requestId: '01955000-0000-7000-8000-000000000901' },
+        },
+        {
+          url: `${TRUSTED_ORIGIN}/api/profile/email-change/commit`,
+          handler: postEmailCommitRoute,
+          body: { requestId: '01955000-0000-7000-8000-000000000901' },
+        },
+      ];
+      for (const check of postChecks) {
+        const res = await check.handler(
+          new Request(check.url, {
+            method: 'POST',
+            headers: {
+              Origin: TRUSTED_ORIGIN,
+              Cookie: SESSION_COOKIE,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(check.body),
+          })
+        );
+        assert.equal(res.status, 503);
+        assert.equal(res.headers.get('cache-control'), 'no-store, private');
+        assert.equal(ProfileErrorResponseSchema.parse(await res.json()).error.code, ProfileErrorCode.SERVICE_UNAVAILABLE);
+      }
+
+      // Upstream Identity must NOT be contacted for any disabled email-change endpoint
+      assert.equal(upstreamMethods.length, 0);
+
+      // Normal /api/profile read remains unaffected
+      const rProf = await getProfileRoute(
+        new Request(`${TRUSTED_ORIGIN}/api/profile`, { method: 'GET', headers: { Cookie: SESSION_COOKIE } })
+      );
+      assert.equal(rProf.status, 200);
+    } finally {
+      if (prevFlag === undefined) delete process.env.WEB_ENABLE_EMAIL_CHANGE_V2;
+      else process.env.WEB_ENABLE_EMAIL_CHANGE_V2 = prevFlag;
+    }
+  });
+
+  it('enforces RFC 9110 §9.2.1 GET read safety, Cache-Control: no-store, private on all profile routes, and rejects query parameters', async () => {
+    const prevFlag = process.env.WEB_ENABLE_EMAIL_CHANGE_V2;
+    process.env.WEB_ENABLE_EMAIL_CHANGE_V2 = 'true';
+    try {
+      upstreamMethods = [];
+      mockUpstreamMode = 'ok';
+
+      const rProf = await getProfileRoute(
+        new Request(`${TRUSTED_ORIGIN}/api/profile`, { method: 'GET', headers: { Cookie: SESSION_COOKIE } })
+      );
+      assert.equal(rProf.status, 200);
+      assert.equal(rProf.headers.get('cache-control'), 'no-store, private');
+
+      const rCur = await getEmailCurrentRoute(
+        new Request(`${TRUSTED_ORIGIN}/api/profile/email-change/current`, {
+          method: 'GET',
+          headers: { Cookie: SESSION_COOKIE },
+        })
+      );
+      assert.equal(rCur.status, 200);
+      assert.equal(rCur.headers.get('cache-control'), 'no-store, private');
+
+      assert.equal(
+        upstreamMethods.every((entry) => entry.startsWith('GET ')),
+        true
+      );
+
+      // Reject query parameters on GET & POST routes (no PII/secrets in URLs!)
+      const rQuery = await getProfileRoute(
+        new Request(`${TRUSTED_ORIGIN}/api/profile?email=leak@example.com`, {
+          method: 'GET',
+          headers: { Cookie: SESSION_COOKIE },
+        })
+      );
+      assert.equal(rQuery.status, 400);
+      assert.equal(rQuery.headers.get('cache-control'), 'no-store, private');
+
+      // Error responses preserve Cache-Control: no-store, private & NEVER leak requestId (N6)
+      mockUpstreamMode = 'error-with-reqid';
+      const rVerifyErr = await postEmailVerifyRoute(
+        new Request(`${TRUSTED_ORIGIN}/api/profile/email-change/verify-otp`, {
+          method: 'POST',
+          headers: {
+            Origin: TRUSTED_ORIGIN,
+            Cookie: SESSION_COOKIE,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            requestId: '01955000-0000-7000-8000-000000000901',
+            side: 'OLD',
+            otpCode: '123456',
+          }),
+        })
+      );
+      assert.equal(rVerifyErr.status, 400);
+      assert.equal(rVerifyErr.headers.get('cache-control'), 'no-store, private');
+      const errText = await rVerifyErr.text();
+      assert.equal(errText.includes('999999999999'), false);
+      const parsedErr = ProfileErrorResponseSchema.parse(JSON.parse(errText));
+      assert.equal('requestId' in parsedErr.error, false);
+      mockUpstreamMode = 'ok';
+    } finally {
+      if (prevFlag === undefined) delete process.env.WEB_ENABLE_EMAIL_CHANGE_V2;
+      else process.env.WEB_ENABLE_EMAIL_CHANGE_V2 = prevFlag;
+    }
   });
 
   it('enforces RFC 9110 §9.2.2 CSRF Origin/Content-Type and 320 KiB body cap across all App Router mutation routes', async () => {

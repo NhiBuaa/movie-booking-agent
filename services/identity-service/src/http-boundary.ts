@@ -675,8 +675,11 @@ export function hasValidInternalBffCredential(request: Request, config: Identity
   if (!expected) return false;
   const presented = request.headers.get('x-internal-service-key')?.trim() ?? '';
   if (!presented) return false;
-  // Never accept the Claim Check credential as a BFF credential.
-  if (config.claimCheckServiceKey && constantTimeSecretEqual(presented, config.claimCheckServiceKey)) {
+  // Never accept Claim Check credentials as a BFF credential.
+  if (
+    constantTimeSecretEqual(presented, config.claimCheckInternalKey) ||
+    (config.claimCheckServiceKey && constantTimeSecretEqual(presented, config.claimCheckServiceKey))
+  ) {
     return false;
   }
   return constantTimeSecretEqual(presented, expected);

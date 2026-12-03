@@ -132,7 +132,7 @@ describe('T033 Identity Privacy, Log/Outbox/Audit Redaction, <=7d Retention & BR
 
     // Sealed Claim Check AES-256-GCM payload hides plaintext OTP & email completely
     const sealed = sealClaimCheckPayload({
-      encryptionKeySecret: config.claimCheckEncryptionKey,
+      encryptionKeySecret: config.emailChangeClaimCheckEncryptionKey!,
       claimId: '01955000-0000-7000-8000-000000000010',
       purpose: 'EMAIL_CHANGE_NEW',
       payload: {

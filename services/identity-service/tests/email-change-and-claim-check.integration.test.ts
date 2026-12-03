@@ -40,6 +40,7 @@ import { startConfiguredIdentityRuntime } from '../src/runtime.ts';
 import { createRedisSecurityRateLimiter } from '../src/security-rate-limiter.ts';
 import { createIdentityHttpServer } from '../src/server.ts';
 import { generateUUIDv7 } from '../src/utils/uuid.ts';
+import { encryptClaimCheckPayload } from '../src/verification-crypto.ts';
 import { startIsolatedIdentityEnvironment, type IsolatedIdentityEnv } from './helpers/environment.ts';
 
 const WEB_ORIGIN = 'http://127.0.0.1:3000';
@@ -110,8 +111,10 @@ function buildRuntimeEnv(env: IsolatedIdentityEnv): NodeJS.ProcessEnv {
     IDENTITY_RATE_LIMIT_HMAC_SECRET: 'test-rate-limit-hmac-secret-minimum-32b',
     IDENTITY_INTERNAL_SERVICE_KEY: 'test-internal-service-key-min-32-bytes',
     IDENTITY_CLAIM_CHECK_INTERNAL_KEY: 'test-claim-check-internal-key-32-bytes',
+    CLAIM_CHECK_ENCRYPTION_KEY: 'test-a02-claim-check-aes256-encrypt-key-32b',
     IDENTITY_CLAIM_CHECK_ENCRYPTION_KEY: 'test-claim-check-aes256-encryption-key-32b',
     IDENTITY_EMAIL_QUOTA_HMAC_KEY: 'test-email-quota-hmac-key-minimum-32-bytes',
+    IDENTITY_EMAIL_CHANGE_V2_WRITER_ENABLED: 'true',
     IDENTITY_TRUSTED_WEB_ORIGINS: WEB_ORIGIN,
     IDENTITY_TRUST_PROXY: 'true',
   };
@@ -441,13 +444,14 @@ describe('T027 & T028: Email Change Endpoints & Notification Claim Check v2 Live
         baseUrl: runtime.baseUrl,
         claimCheckKey: runtime.config.claimCheckInternalKey,
       });
-      const outboxRows = await env.pool.query<{ payload: { claimId: string; purpose: string } }>(
-        `SELECT "payload" FROM "outbox_events"
+      const outboxRows = await env.pool.query<{ aggregate_type: string; payload: { claimId: string; purpose: string } }>(
+        `SELECT "aggregate_type", "payload" FROM "outbox_events"
           WHERE "aggregate_id" = $1 AND "event_type" = 'EMAIL_CHANGE_OTP_DISPATCH'
             AND "payload"->>'requestId' = $2`,
         [aliceId, reqTaken.request.requestId]
       );
       expect(outboxRows.rows).toHaveLength(2);
+      expect(outboxRows.rows.every((r) => r.aggregate_type === 'notification')).toBe(true);
 
       const otps: Record<'OLD' | 'NEW', string> = { OLD: '', NEW: '' };
       for (const row of outboxRows.rows) {
@@ -736,11 +740,12 @@ describe('T027 & T028: Email Change Endpoints & Notification Claim Check v2 Live
       expect(revOutbox.rows.length).toBe(1);
       expect(revOutbox.rows[0]?.payload.data.reason).toBe('EMAIL_CHANGE');
 
-      const noticeOutbox = await env.pool.query<{ payload: { purpose: string } }>(
-        `SELECT "payload" FROM "outbox_events" WHERE "aggregate_id" = $1 AND "event_type" = 'EMAIL_CHANGE_NOTICE_DISPATCH'`,
+      const noticeOutbox = await env.pool.query<{ aggregate_type: string; payload: { purpose: string } }>(
+        `SELECT "aggregate_type", "payload" FROM "outbox_events" WHERE "aggregate_id" = $1 AND "event_type" = 'EMAIL_CHANGE_NOTICE_DISPATCH'`,
         [userId]
       );
       expect(noticeOutbox.rows.length).toBe(1);
+      expect(noticeOutbox.rows[0]?.aggregate_type).toBe('notification');
       expect(noticeOutbox.rows[0]?.payload.purpose).toBe('EMAIL_CHANGE_CONFIRMED_NOTICE');
 
       // Flow 3: 5/code lock, 15/60m Redis OTP fail budget + AUD-03 + R4a expiration + BR-33
@@ -1383,6 +1388,133 @@ describe('T027 & T028: Email Change Endpoints & Notification Claim Check v2 Live
         'TURN_DISPATCH_CAP_REACHED_UNCONFIRMED'
       );
       expect(capProviderCalls).toBeLessThanOrEqual(5);
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  it('PR-30-R02: fails closed with 503 SERVICE_UNAVAILABLE and zero v2 outbox rows by default while preserving A-02 v1 & profile', async () => {
+    const fakeNow = new Date('2026-12-01T15:00:00.000Z');
+    const disabledEnv = buildRuntimeEnv(env);
+    delete disabledEnv.IDENTITY_EMAIL_CHANGE_V2_WRITER_ENABLED;
+    const runtime = await startConfiguredIdentityRuntime(disabledEnv, () => fakeNow);
+
+    try {
+      expect(runtime.config.emailChangeWriterV2Enabled).toBe(false);
+
+      const password = 'SafeDefaultGuard#2026!';
+      const userId = await createSeededUser(env, {
+        email: 'failclosed-ec@example.com',
+        name: 'Fail Closed User',
+        password,
+      });
+      const cookie = await signInUser(runtime.baseUrl, 'failclosed-ec@example.com', password, '10.9.0.1');
+
+      // Profile read/update continues working cleanly
+      const profGet = await fetch(`${runtime.baseUrl}/api/v1/identity/profile`, {
+        headers: { Cookie: cookie, 'X-Forwarded-For': '10.9.0.1' },
+      });
+      expect(profGet.status).toBe(200);
+      const profBody = (await profGet.json()) as { pendingEmailChange: unknown };
+      expect(profBody.pendingEmailChange).toBeNull();
+
+      // Direct calls across all A-04 email-change endpoints fail closed with 503
+      const blockedRequests: Array<{ path: string; method: string; body?: Record<string, unknown> }> = [
+        { path: '/api/v1/identity/profile/email-change/current', method: 'GET' },
+        {
+          path: '/api/v1/identity/profile/email-change/initiate',
+          method: 'POST',
+          body: { currentPassword: password, newEmail: 'should-not-emit@example.com' },
+        },
+        {
+          path: '/api/v1/identity/profile/email-change/verify-otp',
+          method: 'POST',
+          body: { requestId: '01955000-0000-7000-8000-000000000001', side: 'OLD', otpCode: '123456' },
+        },
+        {
+          path: '/api/v1/identity/profile/email-change/cancel',
+          method: 'POST',
+          body: { requestId: '01955000-0000-7000-8000-000000000001' },
+        },
+        {
+          path: '/api/v1/identity/profile/email-change/commit',
+          method: 'POST',
+          body: { requestId: '01955000-0000-7000-8000-000000000001' },
+        },
+      ];
+      for (const reqSpec of blockedRequests) {
+        const res = await fetch(`${runtime.baseUrl}${reqSpec.path}`, {
+          method: reqSpec.method,
+          headers: {
+            Origin: WEB_ORIGIN,
+            Cookie: cookie,
+            'X-Forwarded-For': '10.9.0.1',
+            ...(reqSpec.body ? { 'Content-Type': 'application/json' } : {}),
+          },
+          body: reqSpec.body ? JSON.stringify(reqSpec.body) : undefined,
+        });
+        expect(res.status).toBe(503);
+        const body = (await res.json()) as { code: string };
+        expect(body.code).toBe(ProfileErrorCode.SERVICE_UNAVAILABLE);
+      }
+
+      const ecCount = await env.pool.query<{ c: string }>(
+        'SELECT count(*)::text AS c FROM "email_change_requests" WHERE "user_id" = $1',
+        [userId]
+      );
+      expect(Number(ecCount.rows[0]!.c)).toBe(0);
+
+      const v2OutboxCount = await env.pool.query<{ c: string }>(
+        `SELECT count(*)::text AS c FROM "outbox_events"
+          WHERE "aggregate_id" = $1
+             OR "event_type" IN ('EMAIL_CHANGE_OTP_DISPATCH', 'EMAIL_CHANGE_NOTICE_DISPATCH')`,
+        [userId]
+      );
+      expect(Number(v2OutboxCount.rows[0]!.c)).toBe(0);
+
+      // A-02 v1 Claim Check path remains completely operational while A-04 writer is locked off
+      const a02UserId = generateUUIDv7(fakeNow.getTime());
+      await env.pool.query(
+        `INSERT INTO "users" ("id", "name", "email", "email_verified", "status")
+         VALUES ($1, 'A02 Active Unverified', 'a02-still-works@example.com', false, 'ACTIVE')`,
+        [a02UserId]
+      );
+      const v1ClaimId = generateUUIDv7(fakeNow.getTime());
+      const v1VerifId = generateUUIDv7(fakeNow.getTime());
+      const v1Exp = new Date(fakeNow.getTime() + 900_000);
+      await env.pool.query(
+        `INSERT INTO "verifications" ("id", "identifier", "value", "user_id", "purpose", "target_email", "target_email_version", "status", "expires_at", "created_at", "updated_at")
+         VALUES ($1, $2, 'CLAIM_CHECK', $3, 'EMAIL_VERIFICATION', 'a02-still-works@example.com', 1, 'PENDING', $4::timestamptz, $5::timestamptz, $5::timestamptz)`,
+        [v1VerifId, `a02:${v1VerifId}`, a02UserId, v1Exp, fakeNow]
+      );
+      await env.pool.query(
+        `INSERT INTO "email_verification_challenges" ("id", "user_id", "purpose", "email_snapshot", "email_version", "otp_hmac", "status", "issued_at", "expires_at")
+         VALUES ($1, $2, 'EMAIL_VERIFICATION', 'a02-still-works@example.com', 1, $3, 'PENDING', $4::timestamptz, $5::timestamptz)`,
+        [v1VerifId, a02UserId, '0'.repeat(64), fakeNow, v1Exp]
+      );
+      const sealedV1 = encryptClaimCheckPayload(runtime.config.claimCheckEncryptionKey, {
+        userId: a02UserId,
+        emailVersion: 1,
+        toEmail: 'a02-still-works@example.com',
+        otp: '112233',
+        expiresAt: v1Exp.toISOString(),
+      });
+      await env.pool.query(
+        `INSERT INTO "claim_check_payloads" ("claim_id", "challenge_id", "user_id", "purpose", "status", "encrypted_payload", "expires_at", "created_at")
+         VALUES ($1, $2, $3, 'EMAIL_VERIFICATION', 'ACTIVE', $4, $5::timestamptz, $6::timestamptz)`,
+        [v1ClaimId, v1VerifId, a02UserId, sealedV1, v1Exp, fakeNow]
+      );
+      const a02ConsumeRes = await fetch(`${runtime.baseUrl}/api/internal/claim-check/consume`, {
+        method: 'POST',
+        headers: {
+          'x-claim-check-key': runtime.config.claimCheckInternalKey,
+          'x-service-id': 'notification-service',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ claimId: v1ClaimId, attemptNumber: 1 }),
+      });
+      expect(a02ConsumeRes.status).toBe(200);
+      expect(((await a02ConsumeRes.json()) as { otp: string }).otp).toBe('112233');
     } finally {
       await runtime.close();
     }

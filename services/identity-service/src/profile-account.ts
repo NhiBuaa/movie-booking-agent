@@ -222,6 +222,8 @@ export function createProfileAccountHandlers(deps: ProfileAccountDeps): {
 } {
   const { config, pool, rateLimiter, now } = deps;
   const useSecureCookies = config.baseUrl.startsWith('https://');
+  const sanitizeProfile = (profile: CustomerProfileView): CustomerProfileView =>
+    config.emailChangeWriterV2Enabled ? profile : { ...profile, pendingEmailChange: null };
 
   const profileGet: IdentityRouteHandler = async (ctx: IdentityRouteContext) => {
     const started = performance.now();
@@ -242,7 +244,7 @@ export function createProfileAccountHandlers(deps: ProfileAccountDeps): {
         return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Phiên đăng nhập đã hết hạn.' }, 401);
       }
       ctx.logStep('profile_get', performance.now() - started, 'OK', 'ok');
-      return jsonResponse(profile, 200);
+      return jsonResponse(sanitizeProfile(profile), 200);
     } catch {
       ctx.logStep('profile_get', performance.now() - started, ProfileErrorCode.SERVICE_UNAVAILABLE, 'error');
       return jsonResponse(
@@ -445,7 +447,7 @@ export function createProfileAccountHandlers(deps: ProfileAccountDeps): {
             error: {
               code: ProfileErrorCode.PROFILE_CONFLICT,
               message: 'Hồ sơ đã được cập nhật từ nơi khác. Vui lòng đối chiếu phiên bản mới nhất.',
-              latestProfile,
+              latestProfile: sanitizeProfile(latestProfile),
             },
             timestamp: userRow.tx_now.toISOString(),
           }),
@@ -659,7 +661,7 @@ export function createProfileAccountHandlers(deps: ProfileAccountDeps): {
       ctx.logStep('profile_patch', performance.now() - started, 'OK', 'ok');
       return jsonResponse(
         UpdateCustomerProfileResponseSchema.parse({
-          profile: updatedProfile,
+          profile: sanitizeProfile(updatedProfile),
           phoneNumberChanged,
         }),
         200

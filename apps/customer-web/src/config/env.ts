@@ -7,6 +7,7 @@ export interface CustomerWebEnvConfig {
   a03MaxLoginBodyBytes: number;
   a04MaxMutationBodyBytes: number;
   identityTimeoutMs: number;
+  emailChangeV2Enabled: boolean;
 }
 
 const DEFAULT_IDENTITY_TIMEOUT_MS = 8_000;
@@ -74,6 +75,7 @@ export function loadCustomerWebEnvConfig(
       294_972
     ),
     identityTimeoutMs: explicit?.timeoutMs ?? DEFAULT_IDENTITY_TIMEOUT_MS,
+    emailChangeV2Enabled: env.WEB_ENABLE_EMAIL_CHANGE_V2 === 'true',
   };
 }
 

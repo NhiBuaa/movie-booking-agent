@@ -1,5 +1,6 @@
 import React from 'react';
 import type { Metadata } from 'next';
+import { loadCustomerWebEnvConfig } from '@/config/env.ts';
 import { ProfileView } from '@/features/profile/components/ProfileView.tsx';
 
 export const dynamic = 'force-dynamic';
@@ -10,5 +11,6 @@ export const metadata: Metadata = {
 };
 
 export default function ProfilePage() {
-  return <ProfileView />;
+  const { emailChangeV2Enabled } = loadCustomerWebEnvConfig(process.env);
+  return <ProfileView emailChangeEnabled={emailChangeV2Enabled} />;
 }

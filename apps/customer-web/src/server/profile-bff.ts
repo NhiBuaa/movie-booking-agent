@@ -100,6 +100,14 @@ const PROFILE_ENDPOINT_SPECS: Readonly<Record<ProfileBffEndpointKey, EndpointSpe
   },
 };
 
+const EMAIL_CHANGE_BFF_ENDPOINTS = new Set<ProfileBffEndpointKey>([
+  'email_change_current',
+  'email_change_initiate',
+  'email_change_verify_otp',
+  'email_change_cancel',
+  'email_change_commit',
+]);
+
 export interface ProfileBffOptions {
   identityBaseUrl?: string;
   trustedWebOrigins?: string[];
@@ -302,6 +310,14 @@ export function createProfileBffHandler(options: ProfileBffOptions = {}) {
         }
         forwardBody = JSON.stringify(validated.data);
       }
+    }
+
+    if (EMAIL_CHANGE_BFF_ENDPOINTS.has(endpointKey) && !envCfg.emailChangeV2Enabled) {
+      return profileErrorResponse(
+        ProfileErrorCode.SERVICE_UNAVAILABLE,
+        'Tính năng đổi địa chỉ email hiện tạm khóa do dịch vụ gửi thông báo xác thực chưa hoàn tất nâng cấp.',
+        503
+      );
     }
 
     const forwardHeaders = new Headers();

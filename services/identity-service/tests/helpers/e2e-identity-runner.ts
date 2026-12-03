@@ -403,7 +403,7 @@ const controlServer = http.createServer(async (req, res) => {
       let newOtp = '';
       for (const row of claimsRes.rows) {
         const unsealed = unsealClaimCheckPayload<{ otp: string }>({
-          encryptionKeySecret: config.claimCheckEncryptionKey,
+          encryptionKeySecret: config.emailChangeClaimCheckEncryptionKey!,
           claimId: row.claim_id,
           purpose: row.purpose,
           ciphertext: row.encrypted_payload,

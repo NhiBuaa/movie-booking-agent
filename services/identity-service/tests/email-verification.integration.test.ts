@@ -22,7 +22,20 @@ import { createRegisterCustomerHandler } from '../src/routes/register-customer.t
 import { createIdentityHttpServer } from '../src/server.ts';
 import { decryptClaimCheckPayload, encryptClaimCheckPayload } from '../src/verification-crypto.ts';
 import { createVerificationLimiter, VERIF_REQ_ID_LIMIT, VERIF_REQ_IP_LIMIT } from '../src/verification-limiter.ts';
-import { processNextPublicVerificationRequest, purgeExpiredPublicVerificationRequests } from '../src/verification-request-intake.ts';
+import {
+  createClaimCheckInternalHandlers,
+  createComposedClaimCheckConsumeHandler,
+  unsealClaimCheckPayload,
+} from '../src/claim-check-internal.ts';
+import { createEmailChangeHandlers } from '../src/email-change.ts';
+import { createRedisSecurityRateLimiter } from '../src/security-rate-limiter.ts';
+import { hashNewCustomerPassword } from '../src/password-hash.ts';
+import {
+  enqueuePublicVerificationRequest,
+  processNextPublicVerificationRequest,
+  purgeExpiredPublicVerificationRequests,
+} from '../src/verification-request-intake.ts';
+import { generateUUIDv7 } from '../src/utils/uuid.ts';
 import { createTestClock } from './helpers/clock.ts';
 import { startIsolatedIdentityEnvironment, type IsolatedIdentityEnv } from './helpers/environment.ts';
 import { seedIdentityFixtures } from './helpers/seed.ts';
@@ -1594,6 +1607,302 @@ describe('A-02 (009) Email Verification integration (OTP lifecycle, anti-enumera
       expect(Number(remainingAudit.rows[0]!.c)).toBe(0);
     } finally {
       await new Promise<void>((resolve) => collectorSrv.close(() => resolve()));
+    }
+  });
+
+  it('PR-30-R03: preserves A-02 Claim Check payloads & pending public verification receipts when upgrading with distinct A-02 and A-04 encryption keys', async () => {
+    const baseA02Key = 'base_a02_claim_check_encrypt_key_32_chars_ok';
+    const distinctA04Key = 'new_a04_email_change_encrypt_key_32_chars_ok';
+    const claimKey = 'upgrade-test-claim-check-key-min-32-chars!!';
+    const internalKey = 'upgrade-test-internal-service-key-min-32!!';
+    const webOrigin = 'http://127.0.0.1:3000';
+
+    // 1. Base configuration (uses ONLY CLAIM_CHECK_ENCRYPTION_KEY for A-02)
+    const baseConfig = loadIdentityConfig({
+      NODE_ENV: 'test',
+      IDENTITY_TEST_MODE: 'true',
+      IDENTITY_PORT: '0',
+      IDENTITY_BASE_URL: 'http://127.0.0.1:4010',
+      IDENTITY_DATABASE_URL: env.databaseUrl,
+      IDENTITY_REDIS_URL: env.redisUrl,
+      BETTER_AUTH_SECRET: 'upgrade-test-better-auth-secret-32-chars!!',
+      IDENTITY_RATE_LIMIT_HMAC_SECRET: 'upgrade-test-rate-limit-hmac-secret-32c!!',
+      OTP_HMAC_SECRET: 'upgrade-test-otp-hmac-secret-32-chars!!',
+      CLAIM_CHECK_ENCRYPTION_KEY: baseA02Key,
+      IDENTITY_TRUSTED_WEB_ORIGINS: webOrigin,
+      IDENTITY_TRUSTED_NATIVE_SCHEMES: 'cinora://',
+      INTERNAL_SERVICE_KEY: internalKey,
+      CLAIM_CHECK_SERVICE_KEY: claimKey,
+    });
+    expect(baseConfig.claimCheckEncryptionKey).toBe(baseA02Key);
+
+    const legacyEmail = 'a02-legacy-upgrade@example.com';
+    const pendingReceiptEmail = 'a02-receipt-upgrade@example.com';
+    const newA02Email = 'a02-new-after-upgrade@example.com';
+    const a04UserEmail = 'a04-new-after-upgrade@example.com';
+    const userPass = 'Correct#HorseBattery2026!';
+    const passHash = await hashNewCustomerPassword(userPass);
+
+    const userCreatedAt = new Date(clock.now().getTime() - 60_000);
+    for (const email of [legacyEmail, pendingReceiptEmail, newA02Email, a04UserEmail]) {
+      const uid = generateUUIDv7(userCreatedAt.getTime());
+      const verified = email === a04UserEmail;
+      await env.pool.query(
+        `INSERT INTO "users" ("id", "name", "email", "email_verified", "status", "created_at", "updated_at")
+         VALUES ($1, $2, $3, $4, 'ACTIVE', $5::timestamptz, $5::timestamptz)`,
+        [uid, 'Upgrade Check User', email, verified, userCreatedAt]
+      );
+      await env.pool.query(
+        `INSERT INTO "accounts" ("id", "account_id", "provider_id", "user_id", "password_hash")
+         VALUES ($1, $2, 'credential', $3, $4)`,
+        [generateUUIDv7(), uid, uid, passHash]
+      );
+      await env.pool.query(
+        `INSERT INTO "user_role_assignments" ("id", "user_id", "role_code", "cinema_id")
+         VALUES ($1, $2, 'CUSTOMER', NULL)`,
+        [generateUUIDv7(), uid]
+      );
+    }
+
+    const baseIssuer = createPublicVerificationIssuer({ config: baseConfig, now: () => clock.now() });
+    await enqueuePublicVerificationRequest(
+      { pool: env.pool, encryptionKey: baseConfig.claimCheckEncryptionKey, now: () => clock.now() },
+      legacyEmail
+    );
+    const legacyOutcome = await processNextPublicVerificationRequest({
+      pool: env.pool,
+      encryptionKey: baseConfig.claimCheckEncryptionKey,
+      now: () => clock.now(),
+      issue: baseIssuer,
+    });
+    expect(legacyOutcome).toBe('COMPLETED');
+
+    const legacyClaimRes = await env.pool.query<{ claim_id: string; encrypted_payload: string }>(
+      `SELECT ccp."claim_id", ccp."encrypted_payload"
+         FROM "claim_check_payloads" ccp
+         JOIN "users" u ON u."id" = ccp."user_id"
+        WHERE u."email" = $1 AND ccp."purpose" = 'EMAIL_VERIFICATION'
+        ORDER BY ccp."created_at" DESC LIMIT 1`,
+      [legacyEmail]
+    );
+    expect(legacyClaimRes.rows).toHaveLength(1);
+    const legacyClaimId = legacyClaimRes.rows[0]!.claim_id;
+    const legacyDecryptedOnBase = decryptClaimCheckPayload(baseA02Key, legacyClaimRes.rows[0]!.encrypted_payload);
+    expect(() => decryptClaimCheckPayload(distinctA04Key, legacyClaimRes.rows[0]!.encrypted_payload)).toThrow();
+
+    // 2. Pending public verification receipt encrypted under base CLAIM_CHECK_ENCRYPTION_KEY
+    await enqueuePublicVerificationRequest(
+      { pool: env.pool, encryptionKey: baseConfig.claimCheckEncryptionKey, now: () => clock.now() },
+      pendingReceiptEmail
+    );
+
+    // 3. Upgrade runtime with TWO distinct keys (CLAIM_CHECK_ENCRYPTION_KEY !== IDENTITY_CLAIM_CHECK_ENCRYPTION_KEY)
+    const upgradedConfig = loadIdentityConfig({
+      NODE_ENV: 'test',
+      IDENTITY_TEST_MODE: 'true',
+      IDENTITY_PORT: '0',
+      IDENTITY_BASE_URL: 'http://127.0.0.1:4010',
+      IDENTITY_DATABASE_URL: env.databaseUrl,
+      IDENTITY_REDIS_URL: env.redisUrl,
+      BETTER_AUTH_SECRET: 'upgrade-test-better-auth-secret-32-chars!!',
+      IDENTITY_RATE_LIMIT_HMAC_SECRET: 'upgrade-test-rate-limit-hmac-secret-32c!!',
+      OTP_HMAC_SECRET: 'upgrade-test-otp-hmac-secret-32-chars!!',
+      CLAIM_CHECK_ENCRYPTION_KEY: baseA02Key,
+      IDENTITY_CLAIM_CHECK_ENCRYPTION_KEY: distinctA04Key,
+      IDENTITY_CLAIM_CHECK_INTERNAL_KEY: 'upgrade-test-a04-internal-key-32-chars!!',
+      IDENTITY_EMAIL_QUOTA_HMAC_KEY: 'upgrade-test-email-quota-hmac-key-32ch!!',
+      IDENTITY_MFA_RECOVERY_HMAC_KEY: 'upgrade-test-mfa-recovery-hmac-key-32ch!!',
+      IDENTITY_INTERNAL_SERVICE_KEY: internalKey,
+      INTERNAL_SERVICE_KEY: internalKey,
+      CLAIM_CHECK_SERVICE_KEY: claimKey,
+      IDENTITY_EMAIL_CHANGE_V2_WRITER_ENABLED: 'true',
+      IDENTITY_TRUSTED_WEB_ORIGINS: webOrigin,
+      IDENTITY_TRUSTED_NATIVE_SCHEMES: 'cinora://',
+    });
+    expect(upgradedConfig.claimCheckEncryptionKey).toBe(baseA02Key);
+    expect(upgradedConfig.emailChangeClaimCheckEncryptionKey).toBe(distinctA04Key);
+
+    const upgradedAuth = createIdentityAuthService({
+      config: upgradedConfig,
+      pool: env.pool,
+      now: () => clock.now(),
+    });
+    const upgradedVerifLimiter = createVerificationLimiter({
+      redis: env.redis,
+      hmacSecret: upgradedConfig.rateLimitHmacSecret,
+      strictRedis: true,
+    });
+    const upgradedVerifHandlers = createEmailVerificationHandlers({
+      config: upgradedConfig,
+      pool: env.pool,
+      rateLimiter: upgradedVerifLimiter,
+      now: () => clock.now(),
+    });
+    const upgradedClaimInternal = createClaimCheckInternalHandlers({
+      config: upgradedConfig,
+      pool: env.pool,
+      now: () => clock.now(),
+    });
+    const upgradedComposedConsume = createComposedClaimCheckConsumeHandler({
+      pool: env.pool,
+      a02Consume: upgradedVerifHandlers.internalClaimCheckConsume,
+      a04Consume: upgradedClaimInternal.consume,
+    });
+    const secRateLimiter = createRedisSecurityRateLimiter({
+      redis: env.redis,
+      hmacSecret: upgradedConfig.rateLimitHmacSecret,
+    });
+    const upgradedEmailChange = createEmailChangeHandlers({
+      config: upgradedConfig,
+      pool: env.pool,
+      rateLimiter: secRateLimiter,
+      now: () => clock.now(),
+    });
+    const upgradedIssuer = createPublicVerificationIssuer({
+      config: upgradedConfig,
+      now: () => clock.now(),
+    });
+
+    const upgradedSrv = createIdentityHttpServer({
+      config: upgradedConfig,
+      handlers: {
+        ...upgradedAuth.handlers,
+        ...upgradedVerifHandlers,
+        claimCheckConsume: upgradedComposedConsume,
+        emailChangeInitiate: upgradedEmailChange.initiate,
+      },
+    });
+    await new Promise<void>((resolve) => upgradedSrv.listen(0, '127.0.0.1', () => resolve()));
+    const upAddr = upgradedSrv.address() as { port: number };
+    const upgradedBaseUrl = `http://127.0.0.1:${upAddr.port}`;
+
+    try {
+      // 4a. Legacy A-02 Claim Check still consumes & decrypts with baseA02Key within TTL
+      const legacyConsumeRes = await fetch(`${upgradedBaseUrl}/api/internal/claim-check/consume`, {
+        method: 'POST',
+        headers: {
+          'x-claim-check-key': claimKey,
+          'x-service-id': 'notification-service',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ claimId: legacyClaimId, attemptNumber: 1 }),
+      });
+      expect(legacyConsumeRes.status).toBe(200);
+      const legacyBody = (await legacyConsumeRes.json()) as { deliver: boolean; toEmail: string; otp: string };
+      expect(legacyBody.deliver).toBe(true);
+      expect(legacyBody.toEmail).toBe(legacyEmail);
+      expect(legacyBody.otp).toBe(legacyDecryptedOnBase.otp);
+
+      // 4b. Legacy pending public verification receipt decrypts & completes within TTL
+      const processedOutcome = await processNextPublicVerificationRequest({
+        pool: env.pool,
+        encryptionKey: upgradedConfig.claimCheckEncryptionKey,
+        now: () => clock.now(),
+        issue: upgradedIssuer,
+      });
+      expect(processedOutcome).toBe('COMPLETED');
+      const receiptChallengeRes = await env.pool.query<{ id: string }>(
+        `SELECT evc."id" FROM "email_verification_challenges" evc
+           JOIN "users" u ON u."id" = evc."user_id"
+          WHERE u."email" = $1`,
+        [pendingReceiptEmail]
+      );
+      expect(receiptChallengeRes.rows).toHaveLength(1);
+
+      // 5a. New A-02 payload uses CLAIM_CHECK_ENCRYPTION_KEY and consumes cleanly
+      await enqueuePublicVerificationRequest(
+        { pool: env.pool, encryptionKey: upgradedConfig.claimCheckEncryptionKey, now: () => clock.now() },
+        newA02Email
+      );
+      const newA02Outcome = await processNextPublicVerificationRequest({
+        pool: env.pool,
+        encryptionKey: upgradedConfig.claimCheckEncryptionKey,
+        now: () => clock.now(),
+        issue: upgradedIssuer,
+      });
+      expect(newA02Outcome).toBe('COMPLETED');
+      const newA02Claim = await env.pool.query<{ claim_id: string; encrypted_payload: string }>(
+        `SELECT ccp."claim_id", ccp."encrypted_payload"
+           FROM "claim_check_payloads" ccp
+           JOIN "users" u ON u."id" = ccp."user_id"
+          WHERE u."email" = $1 AND ccp."purpose" = 'EMAIL_VERIFICATION'`,
+        [newA02Email]
+      );
+      expect(newA02Claim.rows).toHaveLength(1);
+      expect(() => decryptClaimCheckPayload(distinctA04Key, newA02Claim.rows[0]!.encrypted_payload)).toThrow();
+      const newA02Consume = await fetch(`${upgradedBaseUrl}/api/internal/claim-check/consume`, {
+        method: 'POST',
+        headers: {
+          'x-claim-check-key': claimKey,
+          'x-service-id': 'notification-service',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ claimId: newA02Claim.rows[0]!.claim_id, attemptNumber: 1 }),
+      });
+      expect(newA02Consume.status).toBe(200);
+      expect(((await newA02Consume.json()) as { deliver: boolean }).deliver).toBe(true);
+
+      // 5b. New A-04 payload uses IDENTITY_CLAIM_CHECK_ENCRYPTION_KEY (distinctA04Key) and cannot decrypt under baseA02Key
+      const signInRes = await fetch(`${upgradedBaseUrl}/api/auth/sign-in/identifier`, {
+        method: 'POST',
+        headers: { Origin: webOrigin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: a04UserEmail, password: userPass, rememberMe: false }),
+      });
+      expect(signInRes.status).toBe(200);
+      const cookieHeader = (signInRes.headers.getSetCookie().find((c) => c.startsWith('better-auth.session_token=')) ?? '').split(';')[0]!;
+      expect(cookieHeader).toContain('better-auth.session_token=');
+
+      const initA04 = await fetch(`${upgradedBaseUrl}/api/v1/identity/profile/email-change/initiate`, {
+        method: 'POST',
+        headers: { Origin: webOrigin, Cookie: cookieHeader, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentPassword: userPass, newEmail: 'a04-renamed-upgrade@example.com' }),
+      });
+      expect(initA04.status).toBe(200);
+
+      const a04Claim = await env.pool.query<{ claim_id: string; purpose: string; encrypted_payload: string }>(
+        `SELECT ccp."claim_id", ccp."purpose", ccp."encrypted_payload"
+           FROM "claim_check_payloads" ccp
+           JOIN "users" u ON u."id" = ccp."user_id"
+          WHERE u."email" = $1 AND ccp."purpose" = 'EMAIL_CHANGE_NEW'`,
+        [a04UserEmail]
+      );
+      expect(a04Claim.rows).toHaveLength(1);
+      expect(
+        unsealClaimCheckPayload({
+          encryptionKeySecret: baseA02Key,
+          claimId: a04Claim.rows[0]!.claim_id,
+          purpose: a04Claim.rows[0]!.purpose,
+          ciphertext: a04Claim.rows[0]!.encrypted_payload,
+        })
+      ).toBeNull();
+      const unsealedWithA04Key = unsealClaimCheckPayload<{ toEmail: string; otp: string }>({
+        encryptionKeySecret: distinctA04Key,
+        claimId: a04Claim.rows[0]!.claim_id,
+        purpose: a04Claim.rows[0]!.purpose,
+        ciphertext: a04Claim.rows[0]!.encrypted_payload,
+      });
+      expect(unsealedWithA04Key?.toEmail).toBe('a04-renamed-upgrade@example.com');
+      expect(unsealedWithA04Key?.otp).toMatch(/^\d{6}$/);
+
+      const a04Consume = await fetch(`${upgradedBaseUrl}/api/internal/claim-check/consume`, {
+        method: 'POST',
+        headers: {
+          'x-claim-check-key': upgradedConfig.claimCheckInternalKey,
+          'x-service-id': 'notification-service',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          claimId: a04Claim.rows[0]!.claim_id,
+          action: 'ACQUIRE',
+          attemptNumber: 1,
+          workerId: 'upgrade-v2-reader',
+          acquisitionId: generateUUIDv7(),
+        }),
+      });
+      expect(a04Consume.status).toBe(200);
+      expect(((await a04Consume.json()) as { otp: string }).otp).toBe(unsealedWithA04Key!.otp);
+    } finally {
+      await new Promise<void>((resolve, reject) => upgradedSrv.close((e) => (e ? reject(e) : resolve())));
     }
   });
 });
