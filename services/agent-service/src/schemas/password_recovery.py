@@ -7,7 +7,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, RootModel, conint, constr
+from pydantic import BaseModel, Field, RootModel, conint, constr, field_validator
 
 
 class PasswordRecoveryBoundarySchemas(RootModel[Any]):
@@ -113,6 +113,14 @@ class InternalCoreAuthorizeActionResponse1(BaseModel):
     )
     account_status: Literal['ACTIVE'] = Field(..., alias='accountStatus')
     email_verified: Literal[True] = Field(..., alias='emailVerified')
+    valid_for_ms: conint(gt=0, le=450, strict=True) | None = Field(default=None, alias='validForMs')
+
+    @field_validator('valid_for_ms')
+    @classmethod
+    def reject_null_validity(cls, value: int | None) -> int:
+        if value is None:
+            raise ValueError('validForMs must be a positive integer when present')
+        return value
 
 
 class AccountStatus(StrEnum):

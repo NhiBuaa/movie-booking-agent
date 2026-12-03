@@ -121,15 +121,17 @@ describe('T021 [US1] — PostgreSQL Ticket Transactions, Concurrency, T-5/Expiry
     const operationId = createTestUuidV7();
     const key = `booking:fastlock:${showtimeId}:A1`;
     const sql: string[] = [];
-    const originalSet = redis.set.bind(redis);
     const now = performance.now();
     let elapsed = 0;
     const clock = vi.spyOn(performance, 'now').mockImplementation(() => now + elapsed);
-    const redisSet = vi.spyOn(redis, 'set').mockImplementationOnce((async (...args: unknown[]) => {
-      const result = await Reflect.apply(originalSet, redis, args);
-      elapsed = 1350;
-      return result;
-    }) as typeof redis.set);
+    const coordination = await import('../../src/booking/hold-expiry.ts');
+    const acquire = coordination.tryAcquireRedisSeatFastLocks;
+    const shortLease = vi.spyOn(coordination, 'tryAcquireRedisSeatFastLocks').mockImplementation(async (...args) => {
+      const result = await acquire(...args);
+      return result.kind === 'ACQUIRED'
+        ? { ...result, attempt: { ...result.attempt, expiresAt: performance.now() + 100 } }
+        : result;
+    });
     const delayedPool = new Proxy(pool, {
       get(target, prop) {
         if (prop === 'connect') {
@@ -146,7 +148,7 @@ describe('T021 [US1] — PostgreSQL Ticket Transactions, Concurrency, T-5/Expiry
               client.release = originalRelease;
               originalRelease.call(client, error);
             };
-            elapsed = 1510;
+            elapsed = 110;
             return client;
           };
         }
@@ -170,20 +172,14 @@ describe('T021 [US1] — PostgreSQL Ticket Transactions, Concurrency, T-5/Expiry
       expect(await redis.get(key)).toBeNull();
       expect((await pool.query('SELECT 1 FROM booking_idempotency_records WHERE operation_id = $1', [operationId])).rowCount).toBe(0);
     } finally {
-      redisSet.mockRestore();
       clock.mockRestore();
     }
     // The same operation can acquire a new attempt. Expiry after BEGIN leaves the write to the DB fence.
     elapsed = 0;
     const retryClock = vi.spyOn(performance, 'now').mockImplementation(() => now + elapsed);
-    const retrySet = vi.spyOn(redis, 'set').mockImplementationOnce((async (...args: unknown[]) => {
-      const result = await Reflect.apply(originalSet, redis, args);
-      elapsed = 1350;
-      return result;
-    }) as typeof redis.set);
     try {
       const { createOrder } = await import('../../src/booking/order-service.ts');
-      const reachedActiveWrite = vi.fn(async () => { elapsed = 1510; });
+      const reachedActiveWrite = vi.fn(async () => { elapsed = 110; });
       const committed = await createOrder({
         ...request,
         pool,
@@ -194,7 +190,7 @@ describe('T021 [US1] — PostgreSQL Ticket Transactions, Concurrency, T-5/Expiry
       expect((await pool.query('SELECT status FROM booking_idempotency_records WHERE operation_id = $1', [operationId])).rows)
         .toEqual([{ status: 'COMMITTED' }]);
     } finally {
-      retrySet.mockRestore();
+      shortLease.mockRestore();
       retryClock.mockRestore();
     }
   });
@@ -301,6 +297,84 @@ describe('T021 [US1] — PostgreSQL Ticket Transactions, Concurrency, T-5/Expiry
     expect((await pool.query('SELECT status FROM booking_idempotency_records WHERE operation_id = $1', [operationId])).rows)
       .toEqual([{ status: 'COMMITTED' }]);
     expect((await pool.query('SELECT 1 FROM booking_showtime_seat_allocations WHERE showtime_id = $1', [showtimeId])).rowCount).toBe(1);
+  });
+
+  it.each([
+    ['CREATE_HOLD', 'after user lock'],
+    ['CREATE_ORDER', 'before COMMIT'],
+    ['CREATE_HOLD', 'after COMMIT timeouts are set'],
+  ] as const)('R16.1 rolls back when %s expires %s and retries with the same operation', async (expiringAction, point) => {
+    const { createOrder } = await import('../../src/booking/order-service.ts');
+    const { SessionFreshnessGuard, createHttpIdentityAuthorizeClient } = await import('../../src/auth/session-freshness.guard.ts');
+    const replica = topo.getReplica();
+    const pool = topo.stack.cinemaCorePg.pool;
+    const customer = await topo.seedVerifiedCustomerWithSessions(1);
+    const assertionJwt = customer.signAssertion(customer.sessionIds[0]!, 1);
+    const q = await quoteAndAssertOk(assertionJwt, TEST_IDS.showtimeActive64, ['A1']);
+    const client = createHttpIdentityAuthorizeClient(replica.config);
+    const actions: string[] = [];
+    let shorten = true;
+    const guard = new SessionFreshnessGuard({
+      pool, config: replica.config,
+      isStartupSynced: () => replica.syncWorker.isStartupSynced,
+      authorizeClient: {
+        async authorizeAction(input, signal) {
+          actions.push(input.action);
+          const response = await client.authorizeAction(input, signal);
+          return shorten && input.action === expiringAction && response.reachable && response.httpStatus === 200
+            ? { ...response, rawResponse: { ...(response.rawResponse as object), validForMs: 200 } }
+            : response;
+        },
+      },
+    });
+    const now = performance.now();
+    let elapsed = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now + elapsed);
+    const recheck = guard.assertFreshSessionAndReadClockInLockedTx.bind(guard);
+    const lockCheck = vi.spyOn(guard, 'assertFreshSessionAndReadClockInLockedTx').mockImplementation(async (...args) => {
+      const state = await recheck(...args);
+      if (point === 'after user lock') elapsed += 200;
+      return state;
+    });
+    const operationId = createTestUuidV7();
+    const request = { pool, guard, assertionJwt, ownerInstanceId: 'core-replica-1', command: {
+      operationId,
+      confirmationId: createTestUuidV7(),
+      quoteId: q.quoteId,
+      quoteVersion: q.quoteVersion,
+      admissionAck: { policyVersion: q.admissionPolicy.version, acknowledgedGroupEligibility: true as const },
+    } };
+    try {
+      const blocked = await createOrder({
+        ...request,
+        txFaultHooks: {
+          afterExecuteBeforeVerify: async () => {
+            if (point === 'before COMMIT') elapsed += 200;
+          },
+          afterCommitTimeoutConfigured: () => {
+            if (point === 'after COMMIT timeouts are set') elapsed += 200;
+          },
+        },
+      });
+      expect(blocked).toMatchObject({
+        ok: false, httpStatus: 503,
+        error: { code: 'AUTH_VERIFICATION_DEGRADED', operationRef: { operationId } },
+      });
+      expect(actions.slice().sort()).toEqual(['CREATE_HOLD', 'CREATE_HOLD', 'CREATE_ORDER', 'CREATE_ORDER']);
+      for (const table of ['booking_seat_holds', 'booking_orders', 'booking_showtime_seat_allocations', 'booking_idempotency_records', 'booking_outbox_events']) {
+        expect((await pool.query(`SELECT 1 FROM ${table}`)).rowCount, table).toBe(0);
+      }
+    } finally {
+      lockCheck.mockRestore();
+      clock.mockRestore();
+    }
+    shorten = false;
+    actions.length = 0;
+    const created = await createOrder(request);
+    expect(created).toMatchObject({ ok: true, httpStatus: 201 });
+    expect(actions.slice().sort()).toEqual(['CREATE_HOLD', 'CREATE_ORDER']);
+    expect(await createOrder(request)).toEqual(created);
+    expect(actions).toHaveLength(2);
   });
 
   it('SC-01 & AC-04: concurrent overlapping seat sets yield 1 winner and 409 SEATS_UNAVAILABLE with 0 partial seats; disjoint sets both win', async () => {

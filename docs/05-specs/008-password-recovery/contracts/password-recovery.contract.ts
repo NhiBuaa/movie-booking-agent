@@ -978,6 +978,7 @@ export const InternalCoreAuthorizeActionResponseSchema = z.discriminatedUnion('c
     authorizedSessionEpoch: z.number().int().positive(),
     accountStatus: z.literal('ACTIVE'),
     emailVerified: z.literal(true),
+    validForMs: z.number().int().positive().max(450).optional(),
   }),
   z.object({
     code: z.literal('INVALID_AUTH_CLAIM'),

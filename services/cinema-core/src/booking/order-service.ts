@@ -24,6 +24,7 @@ import {
 } from '@platform/contracts';
 import {
   CORE_IDENTITY_AUTHORIZE_TIMEOUT_MS,
+  type CoreLiveDecisionEvidence,
   type SessionFreshnessGuard,
 } from '../auth/session-freshness.guard.ts';
 import {
@@ -73,6 +74,7 @@ import { buildPricedTicketUnits } from './ticket-pricing.ts';
 import {
   BOOKING_COMMIT_TAIL_RESERVE_MS,
   BOOKING_TX_BUDGET_MS,
+  BookingLiveEvidenceExpired,
   BookingSeatLeaseExpired,
   BookingTransactionError,
   runBookingWriteTransaction,
@@ -310,7 +312,7 @@ function replayTerminalResult<T>(
   });
 }
 
-export async function createOrder(params: {
+interface CreateOrderParams {
   pool: pg.Pool;
   guard: SessionFreshnessGuard;
   redis?: Redis;
@@ -320,7 +322,22 @@ export async function createOrder(params: {
   command: CreateOrderCommand | Record<string, unknown>;
   txFaultHooks?: BookingWriteFaultHooks;
   onAuditGap?: (signal: AuditGapSignal) => void;
-}): Promise<CoreBookingResult<OrderView | OperationView>> {
+}
+
+export async function createOrder(params: CreateOrderParams): Promise<CoreBookingResult<OrderView | OperationView>> {
+  const authorizationTimeout = params.guard.coreConfig.authorizeTimeoutMs ?? CORE_IDENTITY_AUTHORIZE_TIMEOUT_MS;
+  const requestDeadline = performance.now() + authorizationTimeout + REDIS_SEAT_LEASE_MS + BOOKING_TX_BUDGET_MS;
+  try {
+    return await executeCreateOrder(params, authorizationTimeout, requestDeadline, true);
+  } catch (err) {
+    if (!(err instanceof BookingLiveEvidenceExpired)) throw err;
+    return await executeCreateOrder(params, authorizationTimeout, requestDeadline, false);
+  }
+}
+
+async function executeCreateOrder(
+  params: CreateOrderParams, authorizationTimeout: number, requestDeadline: number, canRetry: boolean
+): Promise<CoreBookingResult<OrderView | OperationView>> {
   const rawCmd = params.command as Partial<CreateOrderCommand>;
   if (typeof rawCmd?.operationId !== 'string' || !UuidV7Schema.safeParse(rawCmd.operationId).success) {
     return buildBookingErrorResult({
@@ -345,10 +362,6 @@ export async function createOrder(params: {
     });
   }
   const cmd = parsedCmd.data;
-  const authorizationTimeout = params.guard.coreConfig.authorizeTimeoutMs ?? CORE_IDENTITY_AUTHORIZE_TIMEOUT_MS;
-  // A request shares the existing authorization, coordination and PostgreSQL budgets.
-  const requestDeadline = performance.now() + authorizationTimeout + REDIS_SEAT_LEASE_MS + BOOKING_TX_BUDGET_MS;
-
   // 1. Auth before claim (A-05 BOTH CREATE_HOLD & CREATE_ORDER on same claims)
   if (!params.assertionJwt || params.assertionJwt.trim().length === 0) {
     await persistPreClaimDenialSafe(
@@ -445,11 +458,13 @@ export async function createOrder(params: {
       action,
       resourceOwnerUserId: localJwt.claims.sub,
       signal,
+      liveEvidenceNotAfter: action === 'READ_OWNED_RESOURCE' ? undefined : requestDeadline,
     });
 
   const actions = ['CREATE_HOLD', 'CREATE_ORDER'] as const;
   const precedence = ['INVALID_AUTH_CLAIM', 'SESSION_REVOKED', 'AUTH_VERIFICATION_DEGRADED'] as const;
   let refusal: { action: (typeof actions)[number] | 'READ_OWNED_RESOURCE'; code: string } | undefined;
+  const liveEvidence: CoreLiveDecisionEvidence[] = [];
   if (terminal) {
     const decision = await readWithinRequest(() => authorize('READ_OWNED_RESOURCE'));
     if (decision === undefined) return temporaryCoordinationFailure();
@@ -465,10 +480,19 @@ export async function createOrder(params: {
         resolve(degraded);
       }, Math.max(0, Math.min(authorizationTimeout, requestDeadline - performance.now())));
     });
-    const denials = await Promise.all(actions.map(async (action) => {
-      const decision = await Promise.race([authorize(action, controller.signal).catch(() => degraded), timeout]);
-      return decision.allowed ? undefined : { action, code: decision.code };
-    })).finally(() => clearTimeout(timer));
+    const decisions = await Promise.all(actions.map(async (action) => ({
+      action,
+      decision: await Promise.race([authorize(action, controller.signal).catch(() => degraded), timeout]),
+    }))).finally(() => clearTimeout(timer));
+    const denials = decisions.flatMap(({ action, decision }) => {
+      if (!decision.allowed) return [{ action, code: decision.code }];
+      const evidence = decision.liveEvidence;
+      if (evidence?.action !== action || !Number.isFinite(evidence.deadline) || performance.now() >= evidence.deadline) {
+        return [{ action, code: 'AUTH_VERIFICATION_DEGRADED' }];
+      }
+      liveEvidence.push(evidence);
+      return [];
+    });
     if (!params.guard.verifyAssertionJwt(params.assertionJwt).valid) {
       refusal = { action: 'CREATE_ORDER', code: 'INVALID_AUTH_CLAIM' };
     } else {
@@ -674,6 +698,7 @@ export async function createOrder(params: {
       claims: localJwt.claims,
       budget: { totalBudgetMs: writeBudget },
       seatLeaseExpiresAt: coordination?.kind === 'ACQUIRED' ? coordination.attempt.expiresAt : undefined,
+      liveEvidence,
       faultHooks: params.txFaultHooks,
       verifyBeforeCommit: async (tx) => {
         if (!createdOrderMeta) return;
@@ -862,6 +887,7 @@ export async function createOrder(params: {
            FOR SHARE OF s`,
           [cmd.quoteId]
         );
+        await tx.recheckLiveEvidence();
         const quote = quoteLockRes.rows[0];
         if (!quote || quote.subject_user_id !== tx.claims.sub || quote.kind !== 'CREATE') {
           return await recordTerminalFailure('QUOTE_NOT_FOUND', 'Không tìm thấy báo giá hợp lệ.');
@@ -919,6 +945,7 @@ export async function createOrder(params: {
            FOR UPDATE`,
           [tx.claims.sub]
         );
+        await tx.recheckLiveEvidence();
         if (subjectHolds.rows.some((r) => !r.is_expired)) {
           return await recordTerminalFailure(
             'ACTIVE_HOLD_EXISTS',
@@ -966,6 +993,7 @@ export async function createOrder(params: {
           holdExpiresAt: holdRow.expires_at,
         });
 
+        await tx.recheckLiveEvidence();
         if (!seatClaim.claimedAll) {
           await tx.client.query('ROLLBACK TO SAVEPOINT booking_domain_step');
           await tx.client.query('RELEASE SAVEPOINT booking_domain_step');
@@ -1310,6 +1338,11 @@ export async function createOrder(params: {
         retryable: true,
       });
     }
+    if (err instanceof BookingLiveEvidenceExpired && canRetry
+      && requestDeadline - performance.now() > BOOKING_TX_BUDGET_MS) {
+      // The transaction has rolled back. The caller retries after releasing Redis and fallback capacity.
+      throw err;
+    }
     if (err instanceof BookingTransactionError) {
       if (
         err.code === 'INVALID_AUTH_CLAIM' ||
@@ -1340,7 +1373,7 @@ export async function createOrder(params: {
         message: err.message,
         retryable: err.httpStatus === 503,
         nextAction: err.ambiguousCommit ? 'POLL_OPERATION' : undefined,
-        operationRef: err.ambiguousCommit
+        operationRef: err.ambiguousCommit || err instanceof BookingLiveEvidenceExpired
           ? {
               operationType: 'CREATE_ORDER',
               operationId: cmd.operationId,

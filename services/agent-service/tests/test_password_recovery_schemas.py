@@ -191,3 +191,17 @@ def test_core_authorize_models_support_revise_order_and_existing_actions() -> No
         }
     )
     assert resp.root.action == Action.revise_order
+
+
+def test_booking_authorize_live_validity_matches_wire_constraints():
+    allowed = {
+        'code': 'ALLOWED', 'allowed': True, 'action': 'CREATE_HOLD',
+        'sub': 'fixture-user', 'sid': 'fixture-session', 'authorizedSessionEpoch': 1,
+        'accountStatus': 'ACTIVE', 'emailVerified': True,
+    }
+    assert InternalCoreAuthorizeActionResponse.model_validate(allowed).root.valid_for_ms is None
+    result = InternalCoreAuthorizeActionResponse.model_validate({**allowed, 'validForMs': 450})
+    assert result.root.valid_for_ms == 450
+    for invalid in (None, 0, 451, '450', 1.5):
+        with pytest.raises(ValidationError):
+            InternalCoreAuthorizeActionResponse.model_validate({**allowed, 'validForMs': invalid})

@@ -25,6 +25,7 @@ export interface IdentityAuthorizeActionClient {
 }
 
 export const CORE_IDENTITY_AUTHORIZE_TIMEOUT_MS = 1500;
+const BOOKING_LIVE_DECISION_TRIAL_MARGIN_MS = 25;
 
 export function createHttpIdentityAuthorizeClient(options: {
   identityInternalBaseUrl: string;
@@ -127,8 +128,13 @@ export function verifyCoreAssertionJwtLocal(params: {
   }
 }
 
+export interface CoreLiveDecisionEvidence {
+  action: CoreWriteAction;
+  deadline: number;
+}
+
 export type CoreFreshnessGuardDecision =
-  | { allowed: true; claims: InternalCoreSessionAssertionClaims }
+  | { allowed: true; claims: InternalCoreSessionAssertionClaims; liveEvidence?: CoreLiveDecisionEvidence }
   | {
       allowed: false;
       httpStatus: 401 | 403 | 503;
@@ -186,6 +192,7 @@ export class SessionFreshnessGuard {
     resourceOwnerUserId: string;
     nowUtcSeconds?: number;
     signal?: AbortSignal;
+    liveEvidenceNotAfter?: number;
   }): Promise<CoreFreshnessGuardDecision> {
     const localSig = verifyCoreAssertionJwtLocal({
       jwt: params.assertionJwt,
@@ -225,6 +232,7 @@ export class SessionFreshnessGuard {
       Boolean(row?.heartbeat_fresh) &&
       !row?.behind_watermark;
 
+    let sentAt: number | undefined;
     let identityAuthorizeCall:
       | { reachable: true; httpStatus: number; rawResponse: unknown }
       | { reachable: false }
@@ -236,6 +244,7 @@ export class SessionFreshnessGuard {
       isCoreWriteAction(params.action) &&
       !params.signal?.aborted
     ) {
+      sentAt = performance.now();
       identityAuthorizeCall = await this.authorizeClient.authorizeAction({
         sub: claims.sub,
         sid: claims.sid,
@@ -246,6 +255,7 @@ export class SessionFreshnessGuard {
 
     const decision = evaluateCoreGuardPrecedence({
       claimsValid: true,
+      includeLiveDecision: params.liveEvidenceNotAfter !== undefined,
       localRevoked,
       localFreshnessHealthy,
       action: params.action,
@@ -255,7 +265,17 @@ export class SessionFreshnessGuard {
     });
 
     if (decision.allowed) {
-      return { allowed: true, claims };
+      if (params.liveEvidenceNotAfter === undefined) return { allowed: true, claims };
+      const live = decision.liveDecision;
+      if (this.config.nodeEnv !== 'production' && sentAt !== undefined && live?.validForMs !== undefined) {
+        const deadline = Math.min(
+          params.liveEvidenceNotAfter, sentAt + live.validForMs - BOOKING_LIVE_DECISION_TRIAL_MARGIN_MS
+        );
+        if (performance.now() < deadline) {
+          return { allowed: true, claims, liveEvidence: { action: live.action, deadline } };
+        }
+      }
+      return { allowed: false, httpStatus: 503, code: 'AUTH_VERIFICATION_DEGRADED' };
     }
     return {
       allowed: false,

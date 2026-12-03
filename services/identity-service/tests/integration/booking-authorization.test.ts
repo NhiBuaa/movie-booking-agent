@@ -101,6 +101,34 @@ describe('T006 — Identity Internal Booking Authorization (REVISE_ORDER, A-02, 
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   }
 
+  it('limits each Booking decision to the remaining source session lifetime', async () => {
+    const { uid, sid, epoch } = await seedUser({ status: 'ACTIVE', emailVerified: true });
+    const request = { sub: uid, sid, sessionEpoch: epoch };
+    for (const action of ['CREATE_HOLD', 'CREATE_ORDER']) {
+      const fresh = await callAuthorize({ ...request, action });
+      expect(fresh.body).toMatchObject({ code: 'ALLOWED', action, validForMs: 450 });
+      await stack.identityPg.pool.query(
+        `UPDATE sessions SET idle_expires_at = clock_timestamp() + interval '350 milliseconds' WHERE id = $1::uuid`,
+        [sid]
+      );
+      const nearExpiry = await callAuthorize({ ...request, action });
+      expect(nearExpiry.body).toMatchObject({ code: 'ALLOWED', action });
+      expect(nearExpiry.body.validForMs).toBeGreaterThan(0);
+      expect(nearExpiry.body.validForMs).toBeLessThanOrEqual(350);
+      await stack.identityPg.pool.query(
+        `UPDATE sessions SET idle_expires_at = clock_timestamp() + interval '30 minutes' WHERE id = $1::uuid`,
+        [sid]
+      );
+    }
+    await stack.identityPg.pool.query(
+      `UPDATE sessions SET idle_expires_at = clock_timestamp() - interval '1 second' WHERE id = $1::uuid`,
+      [sid]
+    );
+    expect(await callAuthorize({ ...request, action: 'CREATE_ORDER' })).toMatchObject({
+      status: 401, body: { code: 'SESSION_REVOKED' },
+    });
+  });
+
   it('allows REVISE_ORDER alongside existing write actions and rejects wrong action, unverified email, pending closure, or revoked epoch/sid', async () => {
     const active = await seedUser({ status: 'ACTIVE', emailVerified: true, sessionEpoch: 2 });
 
@@ -122,6 +150,7 @@ describe('T006 — Identity Internal Booking Authorization (REVISE_ORDER, A-02, 
         authorizedSessionEpoch: 2,
         accountStatus: 'ACTIVE',
         emailVerified: true,
+        ...(['CREATE_HOLD', 'CREATE_ORDER'].includes(action) ? { validForMs: 450 } : {}),
       });
     }
 

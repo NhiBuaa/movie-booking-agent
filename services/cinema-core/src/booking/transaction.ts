@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import type { InternalCoreSessionAssertionClaims } from '@platform/contracts';
 import { acquireUserRevocationAdvisoryLock } from '../auth/advisory-lock.ts';
-import type { SessionFreshnessGuard } from '../auth/session-freshness.guard.ts';
+import type { CoreLiveDecisionEvidence, SessionFreshnessGuard } from '../auth/session-freshness.guard.ts';
 
 export const BOOKING_TX_BUDGET_MS = 500 as const;
 export const BOOKING_COMMIT_TAIL_RESERVE_MS = 100 as const;
@@ -39,6 +39,16 @@ export class BookingTransactionError extends Error {
 
 export class BookingSeatLeaseExpired extends Error {}
 
+export class BookingLiveEvidenceExpired extends BookingTransactionError {
+  constructor() {
+    super({
+      httpStatus: 503,
+      code: 'AUTH_VERIFICATION_DEGRADED',
+      message: 'Quyết định cấp quyền đã hết hiệu lực. Hãy thử lại bằng cùng mã thao tác.',
+    });
+  }
+}
+
 export interface BookingWriteTxBudgetOptions {
   totalBudgetMs?: number;
   commitTailReserveMs?: number;
@@ -50,6 +60,8 @@ export interface BookingWriteTxBudgetOptions {
 export interface BookingWriteTxFaultHooks {
   /** Test hook invoked right after domain execute(), before post-lock freshness & tail gates. */
   afterExecuteBeforeVerify?: (ctx: BookingWriteTxContext) => Promise<void>;
+  /** Test hook after COMMIT timeouts are set, before the final evidence check. */
+  afterCommitTimeoutConfigured?: () => void;
   /** Override COMMIT execution in fault-injection tests. */
   commitOverride?: (client: pg.PoolClient) => Promise<unknown>;
   /** Override ROLLBACK execution in fault-injection tests. */
@@ -62,6 +74,7 @@ export interface BookingWriteTxContext {
   dbNowAfterLock: Date;
   remainingWriteBudgetMs: () => number;
   remainingTotalBudgetMs: () => number;
+  recheckLiveEvidence: () => Promise<void>;
   applyStatementTimeout: (overrides?: { lockMs?: number; stmtMs?: number }) => Promise<number>;
 }
 
@@ -190,6 +203,7 @@ export async function runBookingWriteTransaction<T>(params: {
   claims: InternalCoreSessionAssertionClaims;
   budget?: BookingWriteTxBudgetOptions;
   seatLeaseExpiresAt?: number;
+  liveEvidence?: readonly CoreLiveDecisionEvidence[];
   faultHooks?: BookingWriteTxFaultHooks;
   verifyBeforeCommit?: (ctx: BookingWriteTxContext) => Promise<void>;
   execute: (ctx: BookingWriteTxContext) => Promise<T>;
@@ -219,6 +233,16 @@ export async function runBookingWriteTransaction<T>(params: {
       message: 'Transaction budget exhausted before acquiring database connection.',
     });
   }
+
+  const liveEvidenceExpiresBy = (reserveMs = 0) => {
+    const now = performance.now() + reserveMs;
+    return params.liveEvidence?.some(({ deadline }) => now >= deadline) ?? false;
+  };
+  const assertLiveEvidence = (reserveMs = 0) => {
+    if (liveEvidenceExpiresBy(reserveMs)) {
+      throw new BookingLiveEvidenceExpired();
+    }
+  };
 
   const checkout = params.pool.connect();
   let client: pg.PoolClient;
@@ -411,12 +435,20 @@ export async function runBookingWriteTransaction<T>(params: {
       claims: params.claims,
     });
 
+    assertLiveEvidence();
+
     const ctx: BookingWriteTxContext = {
       client: budgetedClient,
       claims: params.claims,
       dbNowAfterLock,
       remainingWriteBudgetMs,
       remainingTotalBudgetMs,
+      recheckLiveEvidence: async () => {
+        if (!liveEvidenceExpiresBy()) return;
+        // Preserve the assertion/revocation/R9 precedence after a domain lock wait.
+        await assertAssertionAndFreshnessInTx({ client: budgetedClient, guard: params.guard, claims: params.claims });
+        throw new BookingLiveEvidenceExpired();
+      },
       applyStatementTimeout,
     };
 
@@ -447,6 +479,7 @@ export async function runBookingWriteTransaction<T>(params: {
       claims: params.claims,
     });
 
+    assertLiveEvidence(budgetCfg.commitTailReserveMs);
     const remainingBeforeCommitMs = remainingTotalBudgetMs();
     if (
       remainingWriteBudgetMs() <= 0 ||
@@ -472,6 +505,11 @@ export async function runBookingWriteTransaction<T>(params: {
       'Timed out configuring COMMIT tail deadline.'
     );
 
+    params.faultHooks?.afterCommitTimeoutConfigured?.();
+    if (liveEvidenceExpiresBy(commitTimeoutMs)) {
+      await assertAssertionAndFreshnessInTx({ client: budgetedClient, guard: params.guard, claims: params.claims });
+      throw new BookingLiveEvidenceExpired();
+    }
     commitDispatched = true;
     const commitExec = params.faultHooks?.commitOverride
       ? params.faultHooks.commitOverride(client)

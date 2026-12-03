@@ -975,6 +975,9 @@ export const InternalCoreAuthorizeActionRequestSchema = z.object({
 });
 
 /** Union phân biệt theo literal `code`: CHỈ nhánh `ALLOWED` (HTTP 200) mang `allowed: true, action, sub, sid, authorizedSessionEpoch, ACTIVE, emailVerified: true` */
+// Approved for the isolated Booking evidence trial.
+export const BOOKING_LIVE_DECISION_TRIAL_MAX_MS = 450;
+
 export const InternalCoreAuthorizeActionResponseSchema = z.discriminatedUnion('code', [
   z.object({
     code: z.literal('ALLOWED'),
@@ -985,6 +988,7 @@ export const InternalCoreAuthorizeActionResponseSchema = z.discriminatedUnion('c
     authorizedSessionEpoch: z.number().int().positive(),
     accountStatus: z.literal('ACTIVE'),
     emailVerified: z.literal(true),
+    validForMs: z.number().int().positive().max(BOOKING_LIVE_DECISION_TRIAL_MAX_MS).optional(),
   }),
   z.object({
     code: z.literal('INVALID_AUTH_CLAIM'),
@@ -1416,6 +1420,7 @@ export function evaluateCoreAccountEntitlement(
  * khi sai owner đi kèm 401 thu hồi -> PHẢI trả 401. Zero fallback sang claims cho 3 lệnh ghi.
  */
 export function evaluateCoreGuardPrecedence(input: {
+  includeLiveDecision?: boolean;
   claimsValid: boolean;
   localRevoked: boolean;
   localFreshnessHealthy: boolean;
@@ -1426,7 +1431,7 @@ export function evaluateCoreGuardPrecedence(input: {
     | { reachable: true; httpStatus: number; rawResponse: unknown }
     | { reachable: false };
 }):
-  | { allowed: true }
+  | { allowed: true; liveDecision?: Extract<InternalCoreAuthorizeActionResponse, { code: 'ALLOWED' }> }
   | {
       allowed: false;
       status: 401 | 503 | 403;
@@ -1465,12 +1470,15 @@ export function evaluateCoreGuardPrecedence(input: {
     parsedLive = resolution.liveDecision;
   }
 
-  return evaluateCoreAccountEntitlement(
+  const entitlement = evaluateCoreAccountEntitlement(
     input.claims,
     input.resourceOwnerUserId,
     input.action,
     parsedLive
   );
+  return entitlement.allowed && input.includeLiveDecision && parsedLive?.code === 'ALLOWED'
+    ? { allowed: true, liveDecision: parsedLive }
+    : entitlement;
 }
 
 /**

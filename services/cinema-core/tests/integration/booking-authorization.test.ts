@@ -63,6 +63,49 @@ describe('T006 — Core Booking Authorization (CREATE_HOLD + CREATE_ORDER, REVIS
     }
   });
 
+  it.each([
+    ['missing', undefined, 0],
+    ['null', null, 0],
+    ['over cap', 451, 0],
+    ['deadline equality', 100, 75],
+  ] as const)('R16.1 fails closed when expected live validity is %s', async (_case, validForMs, responseDelay) => {
+    const customer = await topology.seedVerifiedCustomerWithSessions(1);
+    await topology.emitHeartbeatAndSyncAll();
+    const replica = topology.getReplica();
+    const start = performance.now();
+    let elapsed = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => start + elapsed);
+    try {
+      const guard = new SessionFreshnessGuard({
+        pool: topology.stack.cinemaCorePg.pool,
+        config: replica.config,
+        isStartupSynced: () => replica.syncWorker.isStartupSynced,
+        authorizeClient: {
+          async authorizeAction(req) {
+            elapsed = responseDelay;
+            return {
+              reachable: true, httpStatus: 200,
+              rawResponse: {
+                code: 'ALLOWED', allowed: true, action: req.action,
+                sub: req.sub, sid: req.sid, authorizedSessionEpoch: req.sessionEpoch,
+                accountStatus: 'ACTIVE', emailVerified: true,
+                ...(validForMs === undefined ? {} : { validForMs }),
+              },
+            };
+          },
+        },
+      });
+      expect(await guard.authorizeCoreRequest({
+        assertionJwt: customer.signAssertion(customer.sessionIds[0]!),
+        action: 'CREATE_HOLD',
+        resourceOwnerUserId: customer.userId,
+        liveEvidenceNotAfter: start + 500,
+      })).toEqual({ allowed: false, httpStatus: 503, code: 'AUTH_VERIFICATION_DEGRADED' });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('authorizes REVISE_ORDER through live Identity and rejects tampered/mismatched action or owner with zero claim fallback', async () => {
     const customer = await topology.seedVerifiedCustomerWithSessions(1);
     const sid = customer.sessionIds[0]!;
