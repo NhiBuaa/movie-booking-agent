@@ -110,7 +110,7 @@ describe('T021 [US1] — PostgreSQL Ticket Transactions, Concurrency, T-5/Expiry
     expect(await redis.mget(first, second)).toEqual(['successor', null]);
   });
 
-  it('R16 discards a technical lease that expires during pool checkout and retries the same operation', async () => {
+  it('R16 checks technical lease at BEGIN and leaves an active write under PostgreSQL authority', async () => {
     const pool = topo.stack.cinemaCorePg.pool;
     const redis = topo.stack.redis;
     const guard = topo.getReplica('core-replica-1').guard;
@@ -173,7 +173,30 @@ describe('T021 [US1] — PostgreSQL Ticket Transactions, Concurrency, T-5/Expiry
       redisSet.mockRestore();
       clock.mockRestore();
     }
-    expect(await coreSvc.createOrder({ ...request, pool })).toMatchObject({ ok: true, httpStatus: 201 });
+    // The same operation can acquire a new attempt. Expiry after BEGIN leaves the write to the DB fence.
+    elapsed = 0;
+    const retryClock = vi.spyOn(performance, 'now').mockImplementation(() => now + elapsed);
+    const retrySet = vi.spyOn(redis, 'set').mockImplementationOnce((async (...args: unknown[]) => {
+      const result = await Reflect.apply(originalSet, redis, args);
+      elapsed = 1350;
+      return result;
+    }) as typeof redis.set);
+    try {
+      const { createOrder } = await import('../../src/booking/order-service.ts');
+      const reachedActiveWrite = vi.fn(async () => { elapsed = 1510; });
+      const committed = await createOrder({
+        ...request,
+        pool,
+        txFaultHooks: { afterExecuteBeforeVerify: reachedActiveWrite },
+      });
+      expect(reachedActiveWrite).toHaveBeenCalledOnce();
+      expect(committed).toMatchObject({ ok: true, httpStatus: 201 });
+      expect((await pool.query('SELECT status FROM booking_idempotency_records WHERE operation_id = $1', [operationId])).rows)
+        .toEqual([{ status: 'COMMITTED' }]);
+    } finally {
+      retrySet.mockRestore();
+      retryClock.mockRestore();
+    }
   });
 
   it.each(['granted', 'other-owner'] as const)('R16 reconciles an unknown SET when the writer shows %s', async (state) => {
