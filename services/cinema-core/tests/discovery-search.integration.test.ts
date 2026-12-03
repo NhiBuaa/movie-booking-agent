@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http';
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
 import { Pool } from 'pg';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
-import { runCinemaCoreMigrations } from '../src/db/migrate.ts';
+import { runCinemaCoreMigrations } from '../src/infrastructure/migrate.ts';
 import { seedCinemaCoreDiscoveryFixtures } from '../src/db/seed.ts';
 import { createCinemaCoreApp } from '../src/main.ts';
 import { PublicShowtimesRepository } from '../src/discovery/public-showtimes.ts';
@@ -98,10 +98,7 @@ describe('T016 Cinema Core — Hybrid Search, Exact-First Ranking, Post-Filter P
     }
 
     pool = new Pool({ connectionString });
-    await runCinemaCoreMigrations(pool, [
-      '0001_public_showtimes.sql',
-      '0002_search_work.sql',
-    ]);
+    await runCinemaCoreMigrations(pool);
     await seedCinemaCoreDiscoveryFixtures(pool);
 
     mockCatalogServer = createServer((req, res) => {
