@@ -1,6 +1,6 @@
 # Phase 1 — Hướng dẫn kiểm chứng B-05
 
-**Bản thiết kế** · v0.1.2 · 2026-12-03 · [Plan](plan.md) · [Spec](spec.md) · [Hợp đồng](contracts/order-payment.md)
+**Bản thiết kế** · v0.1.3 · 2026-12-03 · [Plan](plan.md) · [Spec](spec.md) · [Hợp đồng](contracts/order-payment.md)
 
 ## 1. Kiểm ở gate tài liệu
 
@@ -19,7 +19,7 @@ Tại review delta, đối chiếu danh sách file đã được phép sửa và
 - Ghim commit, cấu hình, profile giao thức, topology, dữ liệu fixture và đồng hồ UTC. Chuẩn bị PostgreSQL thử cô lập, hai khách riêng, hai kênh/thiết bị, đơn có khoản dương nhỏ/đúng biên/ngoài biên, 0đ có voucher và chỉ có ưu đãi tự động, Sweetbox, suất chờ hủy và lịch giữ có thể điều khiển. Dùng [quy trình một stack](../../07-guides/local-auth-and-docker.md#chỉ-chạy-một-stack-khi-kiểm-thử-thủ-công) nếu cần kiểm thủ công.
 - Chuẩn bị contract/UI Web, Mobile và app/BFF Buaa với fixture B-01/B-06 trước sandbox nếu cần. Ghi rõ lớp, fixture và phần chưa nối. Fixture PASS là bằng chứng cho hợp đồng và hành vi giả lập. Nghiệm thu thật cần bằng chứng tại các điểm nối tương ứng.
 - Chạy kiểm Core dùng chung trên PostgreSQL thật, có writer thật theo các điều kiện tích hợp và downstream fixture khai báo cho cả POSITIVE/ZERO. Kiểm race, audit, voucher/Q107, idempotency, recovery và durability Core. Mốc restart đầu-cuối cần thêm bằng chứng kênh và B-06 thật. Từng hồ sơ production phải có kết quả Core dùng chung.
-- Trước bài HTTP/Core/B-06 dương, xác minh route thật đã đăng ký đúng adapter/version/profile riêng của cổng đó, đi qua biên F/A đã duyệt, không fallback fixture và giữ khóa profile thiếu bằng chứng. Sandbox M1–M5 cần quyền riêng. Nghiệm thu khoản dương thật theo từng profile cần bằng chứng sandbox tương ứng và B-06 thật. Nghiệm thu ZERO thật đi qua B-06 nội bộ khi nền chung đủ, kể cả khi cả hai profile dương khóa. Trong mỗi phạm vi ZERO/MoMo/VNPAY, nghiệm thu Web trước nghiệm thu Mobile và Buaa.
+- Trước bài HTTP/Core/B-06 dương, xác minh route thật đã đăng ký đúng adapter/version/profile riêng của cổng đó, đi qua biên F/A đã duyệt, không fallback fixture và giữ khóa profile thiếu bằng chứng. Sandbox M1–M5 cần quyền riêng. Nghiệm thu khoản dương thật theo từng profile cần B-06 thật và hồ sơ sandbox M1–M5 đã hoàn tất cho đúng profile theo mục 4. Nghiệm thu ZERO thật đi qua B-06 nội bộ khi nền chung đủ, kể cả khi cả hai profile dương khóa. Trong mỗi phạm vi ZERO/MoMo/VNPAY, nghiệm thu Web trước nghiệm thu Mobile và Buaa.
 - Tái dùng lệnh đang có sau khi nhánh thực thi thêm các ca vào suite. Lệnh dưới đây là điểm gọi của package. Kết quả suite cũ riêng lẻ chưa đủ chứng minh B-05.
 
 ```powershell
@@ -74,6 +74,8 @@ Yêu cầu 0 vi phạm bất biến ở từng nhóm. Chạy bài restart ≤ 5 
 
 **Điều kiện chạy.** Chủ tích hợp có quyền dùng sandbox của mỗi merchant, profile và tài khoản thử riêng, endpoint return/IPN được cấu hình cho sandbox, fixture VND và thời hạn kiểm soát được, cách đếm create/URL xuất ra và khoản thu. Dùng tiền/bằng chứng thử. Profile/capability production cần bằng chứng riêng và quyết định mở theo môi trường. Giữ credential, checksum, URL nhạy cảm và dữ liệu cá nhân ngoài repo, báo cáo và fixture. Không truy vấn thật chỉ để tạo bằng chứng cho gate tài liệu.
 
+**Kiểm sớm tại cổng (T025 MoMo, T026 VNPAY).** Hoàn thành M1 và phần giao thức của M2/M3 trong sandbox được phép. Kiểm signing, canonical encoding, amount, capability theo nguồn/profile, expiry, hành vi RequestId/TxnRef, ngữ nghĩa query và replay/idempotency phía cổng bằng bài thử tách khỏi luồng B-05. Có thể chạy khi recovery và route Core chưa sẵn sàng. Ghi rõ phạm vi đã kiểm và phần M2/M3 tích hợp còn chờ.
+
 | Mã | Dữ liệu và phép thử | Chứng cứ để chấp nhận |
 | --- | --- | --- |
 | **M1 Nguồn và số VND** | Hai merchant kiểm riêng từng nguồn/rail trong profile. Dùng dưới/tại/trên min và max, khoản dương nhỏ, thêm các giá trị sát biên và khác đơn vị. Với VNPAY kiểm ×100 đúng một lần và giới hạn trường, với MoMo kiểm số nguyên VND và profile wallet. Thử nguồn không khả dụng và lựa chọn nguồn phía cổng. | Xác nhận chính thức theo merchant/version, số hiển thị/thu/tra cứu khớp nguyên VND, source không hỗ trợ được loại khỏi các lựa chọn có thể thu. Nếu không giới hạn được các nguồn ở cổng và chưa kiểm tất cả, profile không đạt cho số tiền đó. |
@@ -82,7 +84,19 @@ Yêu cầu 0 vi phạm bất biến ở từng nhóm. Chạy bài restart ≤ 5 
 | **M4 Handoff kết quả** | B-06 cùng kiểm IPN/QueryDr/query với duplicate, out-of-order, tới muộn, sai merchant/ref/amount/currency/kết quả, hỏng ghi và recovery. Với redirect mô phỏng cả dấu hiệu thành công sai. Dùng test fixture B-06 trước, sandbox thật sau khi chốt contract. | Bằng chứng signature/status theo profile, ACK đúng từng cổng và độ bền theo hợp đồng B-06. Chỉ B-06 xác minh/tạo vé. Khoản thu muộn đã xác minh sau mất ghế sang R-03 đúng khoản và ref; không gọi hoàn từ B-05. |
 | **M5 Điều kiện mở/tắt** | Kiểm scope môi trường, quyền tạo/query, profile tắt hoặc đổi version giữa việc bắt đầu và lần gửi. Thử chính sách còn lookup/query ref cũ sau khi tắt, và đối chứng 0đ khi cả hai cổng tắt. Xác minh ảnh hưởng expiry thực của cổng đến ca Q1, Q47 và BR-06. | Ghi profile/version, phạm vi hỗ trợ, test IDs đã lọc và thông tin người sở hữu chứng cứ. Thiếu evidence hoặc mốc egress không chứng minh được thì chỉ giữ profile ở trạng thái khóa. Nếu giải pháp đòi đổi hành vi đã duyệt, trình chủ sản phẩm. |
 
-**Hồ sơ bàn giao.** Mỗi ca ghi SHA build, version tài liệu và profile/môi trường, thời điểm (UTC và chuẩn cổng), amount, trạng thái Core trước/sau, outcome đã lọc của cổng, số lần tạo/cấp URL/nghĩa vụ/vé, kỳ vọng, quan sát và phần còn thiếu. Dùng một hồ sơ trên mỗi merchant + profile, phân biệt stub, sandbox và production. R-03 giữ hồ sơ khả năng hoàn khoản nhỏ/nhiều lần, thời gian tiền về và chuyển xử lý ngoại lệ. Ghi blocker cho các nguồn/ca chưa xác minh. Không đổi yêu cầu sản phẩm để tính một ca chưa kiểm là đạt.
+### Hoàn tất M2/M3 trên Core đã tích hợp
+
+Chủ tích hợp MoMo và B-06 tại T037, hoặc chủ tích hợp VNPAY và B-06 tại T038, hoàn tất phần M2/M3 tích hợp cùng M4–M5. Dùng route/recovery Core đã ghép, adapter đã đăng ký, điểm nối B-06 thật và sandbox được phép của đúng merchant/profile/version/environment. Ghim SHA build và đối chiếu bằng chứng Core trước/sau với bằng chứng cổng theo cùng order/revision/generation/purchaseRef/attempt và merchant ref của lần mua gốc.
+
+| Ca trên Core đã tích hợp | Kết quả bắt buộc |
+| --- | --- |
+| M2 · Phát lần đầu, gần hạn, profile bị chặn hoặc thay đổi | Đếm riêng số HTTP request theo loại (lệnh, create/PAY, query), số quyền first egress đã cấp, số MoMo create hoặc số VNPAY URL publication từ Core, số bản ghi giao dịch phía cổng và số khoản đã thu thực tế. Đối chiếu với trạng thái lưu và bằng chứng cổng. Chỉ lần hợp lệ có thể phát, không cấp/phát trùng. Chạm mốc B05-Q1 hoặc mất điều kiện profile thì chặn lần phát mới, giữ hạn gốc và xử lý đúng căn cứ chưa gửi hoặc có thể đã gửi. |
+| M3 · Exact replay, đổi payload dưới cùng mã, thao tác cạnh tranh và mất phản hồi trước/sau mốc có thể gửi | Giữ thao tác và ref gốc, chặn đổi nội dung dưới cùng mã, không thêm attempt/khoản thu trùng. GET/lookup chỉ đọc, 0 first egress. POST resume chỉ có thể phát lần đầu cùng thao tác khi chứng minh chưa gửi, quyền hiện hành đủ và bản chốt, nguồn, profile, hold, T, suất còn hợp lệ. |
+| M3 · Query vắng, lỗi mạng, chưa rõ và kết quả terminal | Khi chưa rõ, giữ ref gốc, chặn generation và khoản thu mới, rồi đối chiếu tác dụng phụ phía cổng. B-05 không gửi lại yêu cầu thu để thử idempotency merchant. B-06 giữ quyền xác minh kết quả cổng theo ref gốc. Chỉ kết luận terminal khi có căn cứ; FR-09 quy định điều kiện mở lại và xác nhận mới. |
+
+Hồ sơ M1–M5 chỉ hoàn tất khi có đủ bằng chứng kiểm sớm, phần M2/M3 tích hợp và M4–M5 của cùng profile. Web và production eligibility kế thừa trạng thái hoàn tất của hồ sơ đó. Kiểm capability production, quyết định activation và quyền mở cấu hình là các điều kiện riêng.
+
+**Hồ sơ bàn giao.** Mỗi ca ghi SHA build, version tài liệu và profile/môi trường, thời điểm (UTC và chuẩn cổng), amount, trạng thái Core trước/sau, outcome đã lọc của cổng, số lần tạo/cấp URL/nghĩa vụ/vé, kỳ vọng, quan sát và phần còn thiếu. Dùng một hồ sơ trên mỗi merchant + profile, phân biệt stub, sandbox và production. Lọc bằng chứng và báo cáo theo DP1–DP4 áp dụng ở mục 5. Giữ đủ định danh thử hoặc liên kết tương quan đã lọc để đối chiếu giữa Core và cổng. R-03 giữ hồ sơ khả năng hoàn khoản nhỏ/nhiều lần, thời gian tiền về và chuyển xử lý ngoại lệ. Ghi blocker cho các nguồn/ca chưa xác minh. Không đổi yêu cầu sản phẩm để tính một ca chưa kiểm là đạt.
 
 ## 5. Kiểm chứng quyền riêng tư trong chẩn đoán
 
