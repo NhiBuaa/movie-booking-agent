@@ -1,78 +1,38 @@
 import { readFile } from 'node:fs/promises';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { Pool, type PoolClient } from 'pg';
+import { pathToFileURL } from 'node:url';
+import { Pool } from 'pg';
+import { z } from 'zod';
+import { runCinemaCoreMigrations } from '../infrastructure/migrate.ts';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const legacyEvidenceSchema = z.strictObject({
+  database: z.string().min(1),
+  migrations: z.array(z.strictObject({
+    id: z.string().min(1),
+    checksum: z.string().regex(/^[0-9a-f]{64}$/),
+    source: z.string().trim().min(1),
+  })),
+});
 
-const MIGRATION_FILES = [
-  '0001_public_showtimes.sql',
-  '0002_search_work.sql',
-  '0003_discovery_preferences.sql',
-] as const;
-
-export async function runCinemaCoreMigrations(
-  pool: Pool,
-  files: readonly string[] = MIGRATION_FILES,
-): Promise<string[]> {
-  const migrationsDir = path.join(__dirname, 'migrations');
-  const applied: string[] = [];
-
-  const client: PoolClient = await pool.connect();
-  try {
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS schema_migrations (
-        id TEXT PRIMARY KEY,
-        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      );
-    `);
-
-    for (const fileName of files) {
-      const existing = await client.query(
-        'SELECT 1 FROM schema_migrations WHERE id = $1',
-        [fileName],
-      );
-      if (existing.rowCount && existing.rowCount > 0) {
-        continue;
-      }
-
-      const sql = await readFile(path.join(migrationsDir, fileName), 'utf8');
-      await client.query('BEGIN');
-      try {
-        await client.query(sql);
-        await client.query('INSERT INTO schema_migrations (id) VALUES ($1)', [
-          fileName,
-        ]);
-        await client.query('COMMIT');
-        applied.push(fileName);
-      } catch (err) {
-        await client.query('ROLLBACK');
-        throw err;
-      }
-    }
-  } finally {
-    client.release();
+async function main() {
+  const seed = process.env.SEED_D01_FIXTURES === 'true';
+  if (seed && process.env.NODE_ENV !== 'development') {
+    throw new Error('SEED_D01_FIXTURES requires NODE_ENV=development.');
   }
+  // Keep the historical CLI variable for local callers. Compose passes a distinct migration DSN.
+  const databaseUrl = process.env.CINEMA_CORE_MIGRATION_DATABASE_URL ?? process.env.CINEMA_CORE_DATABASE_URL;
+  if (!databaseUrl) throw new Error('CINEMA_CORE_MIGRATION_DATABASE_URL or CINEMA_CORE_DATABASE_URL is required.');
 
-  return applied;
-}
-
-const isMainModule =
-  typeof process !== 'undefined' &&
-  Array.isArray(process.argv) &&
-  (process.argv[1]?.endsWith('migrate.ts') || process.argv[1]?.endsWith('migrate.js'));
-
-if (isMainModule) {
-  const databaseUrl = process.env.CINEMA_CORE_DATABASE_URL;
-  if (!databaseUrl) {
-    throw new Error('CINEMA_CORE_DATABASE_URL is required.');
-  }
+  const evidencePath = process.env.CINEMA_CORE_LEGACY_MIGRATION_EVIDENCE_FILE;
+  const evidence = evidencePath
+    ? legacyEvidenceSchema.parse(JSON.parse(await readFile(evidencePath, 'utf8')))
+    : undefined;
   const pool = new Pool({ connectionString: databaseUrl });
   try {
-    const applied = await runCinemaCoreMigrations(pool);
+    const applied = await runCinemaCoreMigrations(pool, evidence, {
+      runtimeRole: process.env.CINEMA_CORE_RUNTIME_DB_ROLE,
+    });
     console.log('[cinema-core] Migrations applied:', applied);
-    if (process.env.SEED_D01_FIXTURES === 'true') {
+    if (seed) {
       const { seedCinemaCoreDiscoveryFixtures } = await import('./seed.ts');
       await seedCinemaCoreDiscoveryFixtures(pool);
       console.log('[cinema-core] D-01 discovery seed verified.');
@@ -80,4 +40,8 @@ if (isMainModule) {
   } finally {
     await pool.end();
   }
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  await main();
 }

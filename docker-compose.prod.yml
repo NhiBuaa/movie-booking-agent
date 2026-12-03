@@ -438,6 +438,7 @@ services:
       COMMUNITY_DB_NAME: ${COMMUNITY_DB_NAME:-community}
       CATALOG_DB_PASSWORD: ${CATALOG_DB_PASSWORD:?Set CATALOG_DB_PASSWORD in .env.prod}
       CINEMA_CORE_DB_PASSWORD: ${CINEMA_CORE_DB_PASSWORD:?Set CINEMA_CORE_DB_PASSWORD in .env.prod}
+      CINEMA_CORE_APP_DB_PASSWORD: ${CINEMA_CORE_APP_DB_PASSWORD:?Set CINEMA_CORE_APP_DB_PASSWORD in .env.prod}
       COMMUNITY_DB_PASSWORD: ${COMMUNITY_DB_PASSWORD:?Set COMMUNITY_DB_PASSWORD in .env.prod}
       DEBEZIUM_PG_PASSWORD: ${DEBEZIUM_PG_PASSWORD:?Set DEBEZIUM_PG_PASSWORD in .env.prod}
     volumes:
@@ -446,7 +447,7 @@ services:
     networks:
       - internal
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${D01_POSTGRES_ADMIN_USER:-d01_admin} -d ${CATALOG_DB_NAME:-catalog}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${D01_POSTGRES_ADMIN_USER:-d01_admin} -d ${CATALOG_DB_NAME:-catalog}"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -466,7 +467,7 @@ services:
     networks:
       - internal
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${D01_FENCE_ADMIN_USER:-fence_admin} -d ${FENCE_DB_NAME:-discovery_fence}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${D01_FENCE_ADMIN_USER:-fence_admin} -d ${FENCE_DB_NAME:-discovery_fence}"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -648,8 +649,8 @@ services:
     restart: "no"
     environment:
       NODE_ENV: production
-      CINEMA_CORE_DATABASE_URL: ${CINEMA_CORE_DATABASE_URL:?Set CINEMA_CORE_DATABASE_URL in .env.prod}
-      RECOVERY_FENCE_DATABASE_URL: ${RECOVERY_FENCE_DATABASE_URL:?Set RECOVERY_FENCE_DATABASE_URL in .env.prod}
+      CINEMA_CORE_MIGRATION_DATABASE_URL: ${CINEMA_CORE_MIGRATION_DATABASE_URL:?Set CINEMA_CORE_MIGRATION_DATABASE_URL in .env.prod}
+      CINEMA_CORE_RUNTIME_DB_ROLE: cinema_core_app
       SEED_D01_FIXTURES: "false"
     command: ["node", "dist/db/migrate.js"]
     networks:
@@ -671,6 +672,7 @@ services:
       PORT: "4022"
       HOST: "0.0.0.0"
       CINEMA_CORE_DATABASE_URL: ${CINEMA_CORE_DATABASE_URL:?Set CINEMA_CORE_DATABASE_URL in .env.prod}
+      CINEMA_CORE_RUNTIME_DB_ROLE: cinema_core_app
       RECOVERY_FENCE_DATABASE_URL: ${RECOVERY_FENCE_DATABASE_URL:?Set RECOVERY_FENCE_DATABASE_URL in .env.prod}
       DISCOVERY_REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env.prod}@d01-redis:6379/0
       DISCOVERY_REDIS_GUEST_PREFIX: ${D01_REDIS_GUEST_PREFIX:-prd:guest:}

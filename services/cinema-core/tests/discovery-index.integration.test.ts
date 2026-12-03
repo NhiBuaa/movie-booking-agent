@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
 import { Pool } from 'pg';
-import { runCinemaCoreMigrations } from '../src/db/migrate.ts';
+import { runCinemaCoreMigrations } from '../src/infrastructure/migrate.ts';
 import {
   PublicationProjector,
   type TypesenseIndexWriter,
@@ -22,10 +22,7 @@ describe('T016 Search Indexing Pipeline — Outbox Obligation, Relay, Scoped PAT
       connectionString = pgContainer.getConnectionUri();
     }
     pool = new Pool({ connectionString });
-    await runCinemaCoreMigrations(pool, [
-      '0001_public_showtimes.sql',
-      '0002_search_work.sql',
-    ]);
+    await runCinemaCoreMigrations(pool);
   });
 
   afterAll(async () => {
