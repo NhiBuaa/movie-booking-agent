@@ -31,6 +31,8 @@
 
 **Độ mới.** Chọn revision đọc riêng ở Core cho dữ liệu đơn cộng revision điều kiện dùng chung của suất/ca. Tính mốc đánh giá theo đồng hồ Core trong cùng lát cắt đọc để xử lý các thay đổi chỉ do thời gian. Mốc này áp dụng cho list/detail/QR và bản lưu. Chọn revision checkout riêng vì thay đổi thu/hoàn/soát có thể xảy ra sau khi snapshot giá đã chốt. Thứ tự request/response và giờ client không thể so trạng thái nghiệp vụ. Một bản đọc cũ hoặc không so được chỉ dẫn tới đọc lại, không làm mới hay tái hiện QR.
 
+**Dấu hết hạn cục bộ.** Dùng hàng rào vòng đời trong bản ghi bền để chặn tác vụ cũ, cùng mốc thời gian cục bộ để kiểm 2A. Giữ riêng dấu đọc Core đã xác minh. Một dấu dùng chung cho cả lượt đọc và sự kiện hết hạn sẽ làm lệch thứ tự phiên bản Core khi thiết bị mất mạng. Bản ghi kết hợp giữ được tính nhất quán qua restart. Vòng đời ở [mô hình dữ liệu](data-model.md#các-trạng-thái-của-bản-lưu), không thay điều kiện mở 3A hoặc xử lý tài khoản 4A.
+
 **Quyền và nguồn phụ thuộc.** Giữ NFR-SEC-01 §9.14.1/8/14 và định danh chủ của Core. BR-38 cho chủ có phiên hợp lệ tiếp tục xem đơn cũ. Kiểm chữ ký/bằng chứng do B-06 phát hành. O-01/O-05, O-04, B-09 và R-04 cung cấp trạng thái đã ghi của các phần tương ứng. Các chi tiết QR/giữ ghế của OPEN-05 vẫn thuộc B-09 và provider phụ trách. Khi nguồn cần cho hành trình chưa sẵn sàng, đánh dấu bài tích hợp bị chặn. Hai đường đối chứng gồm payload contract mô phỏng và Core thật, với kết quả được ghi riêng.
 
 ## Đối chiếu lại các điểm tích hợp
