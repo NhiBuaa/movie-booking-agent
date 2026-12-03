@@ -2,7 +2,7 @@
 
 - **Nhánh** `docs/same-showtime-seat-change`
 - **Ngày tạo** 2026-12-03
-- **Phiên bản** 0.3 · **Trạng thái** Bản thảo chờ duyệt
+- **Phiên bản** 0.4 · **Trạng thái** Bản thảo chờ duyệt
 - **Nguồn yêu cầu** Phạm vi do chủ sản phẩm giao, [BR-19, Q34–Q44, Q46 và OPEN-05](../../03-product/use-cases.md) cùng [mô tả B-09](../../03-product/use-case-descriptions.md#b-09--đổi-ghế-trong-cùng-suất).
 - **Phạm vi áp dụng** Customer Web, Customer Mobile và chat Buaa. Cinema Core quyết định quyền và kết quả. Organizer tham gia tại các điểm giao với soát vé và hủy theo thẩm quyền hiện có.
 
@@ -12,10 +12,11 @@ Khách đã mua vé có thể chuyển chỗ ngồi trong cùng suất mà vẫn
 
 ### Phiên 2026-12-03
 
-Nguồn ghi nhận là hai lựa chọn A do chủ sản phẩm trả lời trong hội thoại B-09 ngày 2026-12-03. Các lựa chọn đã được ghi trong [Spec 0.2 tại SHA được gửi review](https://github.com/NhiBuaa/movie-booking-agent/blob/8af8983e2d953acde71215502d6201eef5b0c7bd/docs/05-specs/016-same-showtime-seat-change/spec.md#làm-rõ-yêu-cầu).
+Hai lựa chọn A về HOLD và QR do chủ sản phẩm trả lời trong hội thoại B-09 ngày 2026-12-03, được ghi trong [Spec 0.2 tại SHA được gửi review](https://github.com/NhiBuaa/movie-booking-agent/blob/8af8983e2d953acde71215502d6201eef5b0c7bd/docs/05-specs/016-same-showtime-seat-change/spec.md#làm-rõ-yêu-cầu).
 
 - **OPEN-05/HOLD** — Q: Core có dành riêng ghế đích khi khách đang xem đề xuất không? → A: Chỉ giành quyền ghế đích khi xác nhận. B-09 không tạo hold ghế đích và không có TTL giữ ghế.
 - **OPEN-05/QR** — Q: Sau khi đổi ghế thành công, mã QR chung đã lưu hoặc chia sẻ trước đó có tiếp tục dùng được không? → A: Giữ mã QR chung. Khi xuất trình, Core kiểm quyền hiện hành theo từng ghế và các điều kiện soát hiện hành.
+- **OPEN-05/MAPPING** — Q: Có được chọn lại ghế nguồn hoặc chọn ghế của vé khác trong cùng đơn không? → **A do Product Owner xác nhận trong hội thoại B-09 ngày 2026-12-03**, kèm yêu cầu remediation Specify 0.4. Chỉ nhận ghế đích thực sự khả dụng theo Core tại lần kiểm tra quyết định của xác nhận, trước khi chuyển bất kỳ quyền nguồn nào. Ghế phải cùng suất, đúng loại và đáp ứng điều kiện nghiệp vụ hiện hành. Loại ghế nguồn của chính vé, ghế thuộc vé khác trong hoặc ngoài tập đổi, ghế có hold hợp lệ, ghế thuộc đơn khác và ghế không khả dụng theo chính sách Core. Không hoán đổi nội bộ, kể cả chuỗi hay vòng dùng ghế sắp giải phóng. Một cặp không hợp lệ làm lần đổi thất bại theo FR-005. Sau từ chối dứt điểm, khách có thể chọn lại và xác nhận mới theo điều kiện hiện hành. Quyết định cụ thể hóa [BR-19 và Q35/Q36/Q39/Q40/Q44](../../03-product/use-cases.md) và bước kiểm ghế đích trước chuyển quyền trong [TX-05](../005-data-design/transactions.md#tx-05-đổi-vị-trí-ghế-trong-cùng-suất-chiếu-seat-change).
 
 ## Kịch bản người dùng và kiểm thử
 
@@ -35,6 +36,9 @@ Khách đăng nhập bằng tài khoản sở hữu vé, mở đơn và chọn m
 5. **AC-20** — Khách gửi cùng một quyền vé nguồn hai lần với hai ghế đích trống khác nhau, cùng suất và cùng loại. Core từ chối toàn bộ tập, kể cả khi số mục nguồn và đích bằng nhau. Quyền nguồn, tồn kho đích và lượt đổi giữ nguyên. Không phát hành vé thay thế hoặc phát sinh thông báo thành công.
 6. **AC-21** — Với các quyền nguồn khác nhau, lần lượt gửi hai quyền cùng trỏ đến một ghế đích, bỏ một ghế đích, hoặc đưa một ghế đích vào tập mà không có quyền nguồn tương ứng. Core từ chối toàn bộ mỗi lần, giữ nguyên quyền nguồn, tồn kho đích và lượt đổi. Không phát hành vé thay thế hoặc phát sinh thông báo thành công.
 
+7. **AC-23** — Dùng hai ca độc lập có vé F5 và mọi điều kiện khác đều đạt. F5 → G5 thành công nếu G5 cùng suất, cùng loại và khả dụng tại lần kiểm quyết định. F5 → F5 bị từ chối toàn bộ và không mất lượt, dù ánh xạ có đúng một nguồn và một đích.
+8. **AC-24** — Với F5 và F6 đang thuộc hai vé của cùng đơn, thử riêng F5 → F6 khi vé F6 ngoài tập, F5 → F6 và F6 → F5 khi cả hai vé đều đủ điều kiện đổi, và F5 → F6 và F6 → G5 khi G5 đang trống. Core từ chối cả tập trong cả ba ca. Quyền F6 vẫn còn theo trạng thái ban đầu. F6 không trở thành ghế khả dụng do nằm trong tập sẽ được giải phóng.
+
 ### US2 — Giữ đúng quyền khi điều kiện thay đổi (P1)
 
 Khách cần biết vì sao tập ghế bị từ chối và phần vé nào vẫn hiện hành. Quyền khi xem vé, soát hoặc hủy phải theo kết quả đã được Core ghi nhận.
@@ -46,12 +50,15 @@ Khách cần biết vì sao tập ghế bị từ chối và phần vé nào v�
 1. **AC-05** — Khi xác nhận bằng phiên không hợp lệ, bằng tài khoản khác, hoặc có ít nhất một vé đã soát, hết hiệu lực, bị hủy hay hết lượt, Core từ chối cả tập. Khách ngoài quyền không nhận dữ liệu riêng của đơn hoặc thao tác.
 2. **AC-06** — Với mọi điều kiện khác đạt, tại lần kiểm quyết định của Core còn hơn hoặc đúng 30 phút thì được đổi, còn ít hơn 30 phút thì từ chối. Nếu xem trước hoặc gửi xác nhận trước mốc nhưng việc kiểm quyết định diễn ra sau mốc do chờ tranh chấp, áp dụng thời điểm kiểm của Core.
 3. **AC-07** — Vé đang chờ R-02 hoặc suất đang chờ R-06 làm lần đổi bị từ chối. Sau quyết định từ chối hủy, một lần xác nhận mới đánh giá lại theo quyền, trạng thái, ghế đích và giờ hiện hành. Nếu đã qua T−30, vé hoặc suất đã bị hủy, hoặc còn điều kiện chặn khác, lần đổi vẫn bị từ chối.
-4. **AC-08** — Nếu B-02, B-06 hoặc một lượt đổi khác đã chiếm hợp lệ một ghế đích tại lần kiểm quyết định, hoặc giao dịch đổi lỗi giữa chừng, B-09 giữ toàn bộ quyền vé cũ và lượt đổi, không để lại vé thay thế, quyền đích dở dang hay thông báo thành công. Nếu một ghế đích đã bị lấy trong lúc khách xem đề xuất, khách nhận lý do và có thể chọn ghế khác rồi xác nhận lại. Nếu B-09 chiếm đích trước, giao dịch tranh chấp không nhận thêm quyền trên cùng ghế đó.
+4. **AC-08** — Nếu B-02, B-06 hoặc một lượt đổi khác đã chiếm hợp lệ một ghế đích tại lần kiểm quyết định, hoặc giao dịch đổi lỗi giữa chừng, B-09 giữ toàn bộ quyền vé cũ và lượt đổi, không để lại vé thay thế, quyền đích dở dang hay thông báo thành công. Nếu ghế đích còn khả dụng khi xem nhưng đã bị lấy trước lần kiểm quyết định, Core từ chối cả tập theo trạng thái hiện hành. Khách nhận lý do và có thể chọn ghế khác sau khi có kết quả từ chối dứt điểm (AC-26). Nếu B-09 chiếm đích trước, giao dịch tranh chấp không nhận thêm quyền trên cùng ghế đó.
 5. **AC-09** — Hai lần xác nhận độc lập trùng vé gốc có tối đa một lần thành công trên vé đó, kể cả khi dùng mã thao tác khác nhau. Ngay cả khi gửi đổi bằng vé thay thế, lượt đã dùng của vé gốc vẫn ngăn lần đổi tiếp theo. Tập thua tranh chấp giữ nguyên các quyền chưa thay đổi bởi thao tác thắng và không tiêu thêm lượt.
 6. **AC-10** — Nếu soát hợp lệ ghi nhận trước trên vé nguồn, tập đổi chứa vé đó bị từ chối. Nếu đổi đã ghi nhận trước, yêu cầu soát nhắm quyền cũ bị từ chối, kể cả đã xem quyền đó trước khi đổi. Soát online có thể sử dụng quyền ghế hiện hành theo O-01/O-05. Với ca thời gian thực, kiểm riêng khung nhận khách của O-01 và hạn T−30 của B-09.
 7. **AC-11** — R-01 được tiếp nhận trước trên vé trong tập làm lần đổi bị chặn ngay cả khi yêu cầu hủy còn chờ. Khi việc hủy có hiệu lực trước thì vé nguồn mất quyền đổi. Nếu B-09 ghi nhận trước, yêu cầu R-01 còn nhắm quyền nguồn không hợp lệ và phải dùng quyền hiện hành nếu còn đủ chính sách hủy. Phần ghế ngoài tập chọn vẫn theo chính sách hủy và soát riêng.
 8. **AC-12** — Nếu R-05 có hiệu lực trước, lần đổi bị chặn. Nếu đổi ghi nhận trước R-05, phần quyền hiện hành là các ghế đích. Khi R-06 duyệt, R-07 vô hiệu các quyền bị ảnh hưởng, kể cả quyền ghế mới, và giữ lịch sử soát theo chính sách. Tra cứu lại kết quả đổi lịch sử không làm sống lại quyền vào.
 9. **AC-13** — Trước khi đổi thành công, quyền nguồn và quyền ngoài tập chọn theo trạng thái Core. Sau thành công, quyền nguồn đã thay không thể được sử dụng, quyền đích thuộc đơn hiện hành, phần ngoài tập giữ quyền theo trạng thái của từng ghế. Đọc đơn và kiểm tra tại cửa phản ánh cùng kết quả Core. Với đơn đổi một phần, khi nhân viên quét online mã QR đã lưu hoặc chia sẻ trước đổi, Core từ chối quyền nguồn đã thay và ghế đã soát hoặc hủy. Core cho soát ghế đích và ghế ngoài tập còn quyền nếu đủ điều kiện O-01/O-05. Khách không cần tải lại mã vì lần đổi. Nếu thông tin ghế trong bản lưu còn cũ, đó là ảnh chụp của lần xác nhận trước, và dữ liệu ghế hiển thị cập nhật khi B-07 đọc được trạng thái mới.
+
+10. **AC-25** — Trong tập có nhiều ghế, chọn một ghế đích hợp lệ, rồi thử ghế đích còn lại lần lượt đang có hold hợp lệ, đang thuộc vé của đơn khác, hoặc bị Core xác định không khả dụng theo chính sách. Kiểm riêng ca đổi cả cặp Sweetbox khi cặp đích có đúng một ghế không khả dụng. Core từ chối toàn bộ mỗi ca, tuân theo FR-005.
+11. **AC-26** — Sau từ chối dứt điểm vì ghế đích không khả dụng, khách chọn đích khác và xác nhận mới. Core kiểm lại toàn bộ điều kiện tại lần xác nhận mới. Bộ ca gồm lần mới đủ điều kiện thì đổi thành công và lần mới đã qua T−30 hoặc đích mới bị chiếm thì từ chối toàn bộ. Lần từ chối trước không làm mất lượt và không được dùng để bỏ qua xác nhận mới.
 
 ### US3 — Tra cứu và tiếp tục sau gián đoạn (P1)
 
@@ -77,6 +84,8 @@ Khách bấm lại, mất phản hồi hoặc chuyển giữa màn hình trực 
 
 ### Trường hợp biên
 
+- Ánh xạ một-một vẫn có thể sai nghiệp vụ nếu trỏ về ghế nguồn hoặc ghế đã thuộc vé khác trong cùng đơn. Core xét toàn bộ ghế đích trước khi chuyển quyền. Ghế sắp giải phóng trong cùng lần đổi không dùng được làm đích của lần đó.
+- Khi một lần đổi thất bại, đối chiếu quyền vé nguồn, quyền hoặc hold hiện hành trên các ghế đích, phần ngoài tập, lượt đổi, tiền, ưu đãi, combo, điểm và căn cứ thông báo theo FR-005. Dữ liệu có thể phản ánh thay đổi hợp lệ do giao dịch độc lập thắng tranh chấp.
 - Đề xuất lấy từ sơ đồ ghế hoặc bản lưu vé có thể cũ. Ghế đích phải còn khả dụng tại lần kiểm quyết định. Core trả lý do theo kết quả của lần đổi và không tự chọn ghế khác.
 - Tập nhiều ghế có thể ghép Standard, VIP và Sweetbox. Đối chiếu từng cặp và cả tập theo ánh xạ một-một. Một quyền vé nguồn xuất hiện hai lần hoặc một ghế đích được dùng hai lần làm toàn bộ lần đổi thất bại, kể cả khi mọi phần còn lại hợp lệ.
 - Yêu cầu soát nhắm phần ghế ngoài tập đổi có thể tiến hành theo quyền riêng của ghế đó và điều kiện O-01. Quyền đã soát hoặc đã hủy trước đó không được khôi phục do đổi một phần.
@@ -88,11 +97,11 @@ Khách bấm lại, mất phản hồi hoặc chuyển giữa màn hình trực 
 
 | Mã | Yêu cầu | Nghiệm thu |
 | --- | --- | --- |
-| FR-001 | Khách sở hữu đơn được đổi một phần hoặc toàn bộ ghế đã mua trong cùng suất. Mỗi quyền vé nguồn và mỗi ghế đích chỉ xuất hiện một lần. Ánh xạ một-một gắn đúng một ghế đích với mỗi quyền nguồn và đúng một quyền nguồn với mỗi ghế đích. Giữ số lượng quyền và loại ghế theo từng cặp ánh xạ. Sweetbox chuyển cả cặp nguồn sang cả cặp đích. | AC-01, AC-02, AC-20, AC-21 |
-| FR-002 | Khách xem ánh xạ cũ → mới, suất và phí 0đ rồi xác nhận đúng nội dung được Core kiểm tra. Chọn hoặc xem đề xuất không giữ riêng ghế đích, vì vậy B-09 không có TTL giữ ghế. Quyền ghế đích chỉ được giành khi xác nhận. Nội dung quan trọng thay đổi phải được hiển thị và xác nhận lại. | AC-03, AC-08, AC-17 |
-| FR-003 | Tại xác nhận, Core kiểm danh tính/quyền sở hữu, quyền vé còn hiệu lực, chưa soát, còn lượt, tình trạng hủy của vé/suất, ghế đích và mốc T−30 bao gồm thời điểm đúng 30 phút. | AC-05–AC-08 |
-| FR-004 | Mỗi vé gốc chỉ đổi thành công một lần xuyên vé thay thế. Cặp Sweetbox dùng chung một lượt. Lượt chỉ được ghi nhận khi toàn bộ lần đổi thành công. Quyền nguồn xuất hiện lặp trong tập làm cả lần đổi bị từ chối, giữ nguyên lượt. | AC-02, AC-08, AC-09, AC-19, AC-20 |
-| FR-005 | Core chuyển toàn bộ quyền nguồn → đích đã xác nhận trong một giao dịch và chỉ báo thành công khi đã ghi nhận. Core từ chối toàn bộ ánh xạ không hợp lệ. Nếu ánh xạ sai, tranh chấp hoặc lỗi trước ghi bền vững khiến lần đổi thất bại, B-09 không chuyển quyền, tiêu lượt, phát hành vé thay thế hoặc phát sinh thông báo thành công. | AC-01, AC-02, AC-08–AC-12, AC-19–AC-21 |
+| FR-001 | Khách sở hữu đơn được đổi một phần hoặc toàn bộ ghế đã mua trong cùng suất. Mỗi quyền vé nguồn và mỗi ghế đích chỉ xuất hiện một lần. Ánh xạ một-một gắn đúng một ghế đích với mỗi quyền nguồn và đúng một quyền nguồn với mỗi ghế đích. Giữ số lượng quyền và loại ghế theo từng cặp ánh xạ. Sweetbox chuyển cả cặp nguồn sang cả cặp đích. Đây là điều kiện cấu trúc. Core còn kiểm điều kiện nghiệp vụ của từng đích theo FR-003. | AC-01, AC-02, AC-20–AC-24 |
+| FR-002 | Khách xem ánh xạ cũ → mới, suất và phí 0đ rồi xác nhận đúng nội dung được Core kiểm tra. Khả dụng khi hiển thị chỉ phản ánh trạng thái lúc xem. Chọn hoặc xem đề xuất không giữ riêng ghế đích và B-09 không có TTL giữ ghế. Quyền ghế đích chỉ được giành khi xác nhận. Khi đổi nội dung hoặc chọn lại sau từ chối dứt điểm, khách phải xem và xác nhận nội dung mới, Core kiểm lại điều kiện hiện hành. | AC-03, AC-08, AC-17, AC-26 |
+| FR-003 | Tại lần kiểm quyết định của xác nhận, Core kiểm danh tính/quyền sở hữu, vé còn hiệu lực và chưa soát, lượt đổi, tình trạng hủy của vé/suất và mốc T−30 gồm đúng 30 phút. Tất cả ghế đích phải khả dụng theo Core trước khi chuyển bất kỳ quyền nguồn nào, cùng suất, đúng loại và đủ điều kiện nghiệp vụ hiện hành. Loại chính ghế nguồn, ghế thuộc vé khác trong cùng đơn dù vé đó có nằm trong tập đổi, ghế có hold hợp lệ, ghế thuộc đơn khác và ghế không khả dụng theo chính sách Core. Ghế dự kiến giải phóng trong lần đổi đang xét chưa khả dụng cho chính lần đó. | AC-02, AC-05–AC-08, AC-23–AC-26 |
+| FR-004 | Mỗi vé gốc chỉ đổi thành công một lần xuyên vé thay thế. Cặp Sweetbox dùng chung một lượt. Lượt chỉ được ghi nhận khi toàn bộ lần đổi thành công. Tập có quyền nguồn trùng, ghế đích không khả dụng hoặc thất bại vì lý do khác không làm mất lượt. | AC-02, AC-08, AC-09, AC-19, AC-20, AC-23–AC-26 |
+| FR-005 | Core chuyển toàn bộ quyền nguồn → đích đã xác nhận trong một giao dịch và chỉ báo thành công khi đã ghi nhận. Chỉ chuyển quyền khi toàn bộ ánh xạ hợp lệ và mọi ghế đích đều đã qua kiểm tra nghiệp vụ trước khi chuyển. Core từ chối cả tập nếu một cặp không đạt. Lần đổi thất bại không làm thay đổi quyền nguồn, quyền hoặc hold của ghế đích, quyền và trạng thái ngoài tập, lượt đổi, tiền, ưu đãi, combo hay điểm. Lần đó không phát hành vé thay thế hoặc tạo căn cứ thông báo thành công. Các thay đổi hợp lệ từ giao dịch độc lập vẫn có hiệu lực. | AC-01, AC-02, AC-08–AC-12, AC-19–AC-26 |
 | FR-006 | Đổi miễn phí. Giữ số tiền thực trả, phân bổ ưu đãi, combo và quyền lợi điểm đã chốt, kể cả khi lần mua có giá 0đ. | AC-04 |
 | FR-007 | R-01/R-02 và R-05…R-07 áp dụng theo thứ tự Core ghi nhận. Khi yêu cầu hủy bị từ chối, xét lại theo trạng thái và thời gian lúc xác nhận mới, không kéo dài hạn. | AC-07, AC-11, AC-12 |
 | FR-008 | B-07 và O-01/O-05 dựa vào quyền hiện hành theo từng ghế. Ghế đã thay mất quyền cũ, ghế đích có quyền tương ứng, ghế ngoài tập giữ quyền và trạng thái riêng. Giữ mã QR chung đã phát hành, kể cả bản lưu hoặc đã chia sẻ. B-09 không làm mất hiệu lực mã đã phát hành. Việc soát vẫn cần kết nối Core và đáp ứng chính sách hiện hành. | AC-10, AC-13, AC-15 |
@@ -120,8 +129,8 @@ Khách bấm lại, mất phản hồi hoặc chuyển giữa màn hình trực 
 
 ## Tiêu chí thành công
 
-- **SC-001** — 100% ca hợp lệ đổi đúng toàn bộ ánh xạ một-một đã xác nhận, giữ số lượng quyền và loại ghế. Phần ngoài tập đổi và các giá trị tiền/ưu đãi/combo/điểm khớp trước và sau (AC-01–AC-04).
-- **SC-002** — 100% ca ánh xạ sai bị từ chối toàn bộ (AC-02, AC-20, AC-21). Trong các ca ánh xạ sai, tranh chấp, lỗi giữa chừng và gửi lặp, có 0 quyền trùng cùng ghế/suất, 0 lần đổi từng phần do lỗi và 0 lượt mất vì B-09 thất bại. Ca ánh xạ sai có 0 vé thay thế và 0 căn cứ thông báo thành công. Bộ ca có cả lần thành công hợp lệ và lần từ chối đúng (AC-01, AC-08, AC-09, AC-14).
+- **SC-001** — 100% ca có ánh xạ và ghế đích hợp lệ, đủ điều kiện hiện hành, đổi đúng toàn bộ ánh xạ đã xác nhận. Giữ số lượng quyền, loại ghế, quyền và trạng thái ngoài tập, tiền, ưu đãi, combo và điểm (AC-01–AC-04, AC-23, AC-26).
+- **SC-002** — 100% ca có ánh xạ sai hoặc ít nhất một ghế đích không hợp lệ bị từ chối toàn bộ (AC-02, AC-08, AC-20–AC-26). Bộ ca có 0 quyền ghế trùng, 0 chuyển quyền từng phần trái quy tắc và 0 lượt mất do lần đổi thất bại. Mỗi lần đổi thất bại có 0 vé thay thế và 0 căn cứ thông báo thành công do lần đó tạo ra. Các ca tranh chấp, lỗi trước ghi bền vững và gửi lặp vẫn kiểm theo AC-08, AC-09, AC-14, AC-19.
 - **SC-003** — 100% ca kiểm mốc trước, đúng và sau T−30, kể cả chờ tranh chấp, khớp thời điểm quyết định của Core. 100% ca kiểm sau từ chối hủy xét lại theo điều kiện hiện hành.
 - **SC-004** — 100% ca mất phản hồi sau ghi bền vững còn tra được cùng kết quả bằng mã cũ (AC-15). Cả ba mốc DUR-01…DUR-03 phải đạt kỳ vọng riêng (AC-19), với 0 lần mất hoặc quay lui trạng thái đã lưu khi DB còn nguyên, 0 lần đổi/tiêu lượt/phát sinh căn cứ thông báo thành công trùng. Áp dụng ngưỡng ≤ 5 phút cho từng bài đủ điều kiện theo NFR-DUR-01.
 - **SC-005** — 0 quyền nguồn đã bị thay được soát thành công và 0 quyền ngoài tập đổi mất do B-09. Áp dụng cùng chính sách trên các kênh và bao phủ đơn đổi một phần có ghế từng soát hoặc hủy.
@@ -137,5 +146,4 @@ Khách bấm lại, mất phản hồi hoặc chuyển giữa màn hình trực 
 
 | Mã | Nội dung cần duyệt | Phần đã có căn cứ |
 | --- | --- | --- |
-| OPEN-05/MAPPING | [NEEDS CLARIFICATION: Xử lý thế nào khi ghế đích là chính ghế của vé nguồn hoặc đang thuộc vé khác trong cùng đơn?] Xét riêng vé kia có trong tập đổi và ngoài tập đổi. Chưa có kỳ vọng nghiệm thu cho ba trường hợp này. | BR-19, Q35/Q36/Q40/Q44 và TX-05 xác lập ghế đích còn chỗ tại xác nhận, giữ phần ngoài tập và chuyển cả tập nguyên tử. Chưa chốt cách xử lý các lựa chọn này. Mọi phương án phải bảo toàn ánh xạ một-một và quyền của phần ngoài tập. |
 | OPEN-05/API | Đề xuất hợp đồng chuẩn bị/xác nhận/tra cứu, định danh và vòng đời bản ghi, cách chuyển kết quả giữa các kênh và cách xử lý kết quả chưa rõ. Cơ chế xác minh bằng chứng Core qua ranh giới ứng dụng/BFF và Buaa, thuật toán chữ ký, schema và endpoint thuộc gate Plan sau khi có duyệt Spec. | [OPEN-05 của mô hình sản phẩm](../../03-product/use-cases.md) để ngỏ hợp đồng API. [Quyết định kiến trúc đã duyệt](../004-service-decomposition/decisions.md) xác lập mã thao tác, xác nhận và quyền ứng dụng/BFF, để ngỏ thiết kế hợp đồng và cơ chế truyền bằng chứng kết quả. Điều II của Constitution quy định mức xác minh bắt buộc. |
