@@ -31,6 +31,7 @@ import { emitRevocationEventsInTx } from './routes/revocations-internal.ts';
 import type { SecurityRateLimiter } from './security-rate-limiter.ts';
 import type { IdentityRouteContext, IdentityRouteHandler } from './server.ts';
 import { isUsableAccountStatus, verifySignedSessionCookieToken } from './session-policy.ts';
+import { isSessionExpiredAt, sampleAuthoritativeNow } from './utils/db-clock.ts';
 import { generateUUIDv7 } from './utils/uuid.ts';
 
 function jsonResponse(body: unknown, status: number, extraHeaders?: Record<string, string>): Response {
@@ -275,11 +276,10 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
       return buildWriterDisabledResponse();
     }
 
-    const resolvedNow = now ? now() : undefined;
-    const refNow = resolvedNow ?? new Date();
+    const edgeCheckNow = await sampleAuthoritativeNow(pool, now);
 
     // Edge IP rate throttle first
-    const edgeCheck = await rateLimiter.consumeEdgeEmailChangeThrottle(ctx.clientIp, refNow);
+    const edgeCheck = await rateLimiter.consumeEdgeEmailChangeThrottle(ctx.clientIp, edgeCheckNow);
     if (!edgeCheck.allowed) {
       if (edgeCheck.status === 503) {
         return jsonResponse({ code: ProfileErrorCode.SERVICE_UNAVAILABLE, message: 'Dịch vụ giới hạn tạm gián đoạn.' }, 503);
@@ -302,7 +302,6 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
       userStatus: string;
       currentEmail: string;
       passwordHash: string;
-      txNow: Date;
     };
     try {
       const preRes = await pool.query<{
@@ -324,16 +323,17 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
                 s."expires_at",
                 s."idle_expires_at",
                 s."absolute_expires_at",
-                ${resolvedNow ? '$2::timestamptz' : 'clock_timestamp()'} AS "tx_now"
+                clock_timestamp() AS "tx_now"
            FROM "sessions" s
            JOIN "users" u ON u."id" = s."user_id"
            LEFT JOIN "accounts" a ON a."user_id" = u."id" AND a."provider_id" = 'credential' AND a."account_id" = u."id"::text
           WHERE s."token" = $1
           LIMIT 1`,
-        resolvedNow ? [token, resolvedNow] : [token]
+        [token]
       );
       const r = preRes.rows[0];
-      if (!r || r.tx_now >= r.expires_at || r.tx_now >= r.idle_expires_at || r.tx_now >= r.absolute_expires_at) {
+      const preNow = r ? (now ? now() : r.tx_now) : new Date();
+      if (!r || isSessionExpiredAt(r, preNow)) {
         return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Phiên đăng nhập đã hết hạn.' }, 401);
       }
       if (r.user_status === 'PENDING_CLOSURE') {
@@ -348,7 +348,6 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
         userStatus: r.user_status,
         currentEmail: normalizeEmail(r.email),
         passwordHash: r.password_hash,
-        txNow: r.tx_now,
       };
     } catch {
       return jsonResponse({ code: ProfileErrorCode.SERVICE_UNAVAILABLE, message: 'Không thể kết nối Identity.' }, 503);
@@ -367,7 +366,8 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
     }
 
     // Shared 5/15m re-auth password verification outside DB locks
-    const preReauth = await rateLimiter.checkReauthAllowed(preInfo.userId, preInfo.txNow);
+    const preReauthNow = await sampleAuthoritativeNow(pool, now);
+    const preReauth = await rateLimiter.checkReauthAllowed(preInfo.userId, preReauthNow);
     if (!preReauth.allowed) {
       if (preReauth.status === 503) {
         return jsonResponse({ code: ProfileErrorCode.SERVICE_UNAVAILABLE, message: 'Lỗi bộ đếm giới hạn.' }, 503);
@@ -384,7 +384,8 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
     }
 
     const pwVerify = await verifyCustomerPassword(preInfo.passwordHash, parsed.data.currentPassword);
-    const postReauth = await rateLimiter.recordReauthResult(preInfo.userId, pwVerify.verified, preInfo.txNow);
+    const postReauthNow = await sampleAuthoritativeNow(pool, now);
+    const postReauth = await rateLimiter.recordReauthResult(preInfo.userId, pwVerify.verified, postReauthNow);
     if (!postReauth.allowed && postReauth.status === 503) {
       return jsonResponse({ code: ProfileErrorCode.SERVICE_UNAVAILABLE, message: 'Lỗi ghi nhận bộ đếm giới hạn.' }, 503);
     }
@@ -426,19 +427,17 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
         email_version: number;
         credential_version: number;
         status_epoch: number;
-        tx_now: Date;
       }>(
         `SELECT "id",
                 "email",
                 "status",
                 "email_version",
                 "credential_version",
-                "status_epoch",
-                ${resolvedNow ? '$2::timestamptz' : 'clock_timestamp()'} AS "tx_now"
+                "status_epoch"
            FROM "users"
           WHERE "id" = $1
           FOR UPDATE`,
-        resolvedNow ? [preInfo.userId, resolvedNow] : [preInfo.userId]
+        [preInfo.userId]
       );
       const userRow = userRes.rows[0];
       if (!userRow || userRow.status !== 'ACTIVE') {
@@ -475,11 +474,12 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
       }
 
       // Layer 3: sorted email_change_recipient_locks FOR UPDATE (H4-A serialized across accounts without deadlocks!)
+      const lockInsertNow = await sampleAuthoritativeNow(client, now);
       await client.query(
         `INSERT INTO "email_change_recipient_locks" ("recipient_email_hmac", "updated_at")
          VALUES ($1, $3::timestamptz), ($2, $3::timestamptz)
          ON CONFLICT ("recipient_email_hmac") DO NOTHING`,
-        [sortedRecipientHmacs[0], sortedRecipientHmacs[1], userRow.tx_now]
+        [sortedRecipientHmacs[0], sortedRecipientHmacs[1], lockInsertNow]
       );
       await client.query(
         `SELECT "recipient_email_hmac"
@@ -490,7 +490,7 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
         [sortedRecipientHmacs]
       );
 
-      // Layer 4: check open requests & cooldown 60s
+      // Layer 4: lock open requests BEFORE cooldown/quota/session checks
       const openReqRes = await client.query<{
         id: string;
         old_otp_verification_id: string;
@@ -507,7 +507,46 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
         [userRow.id]
       );
 
-      const txNow = userRow.tx_now;
+      const oldReqIds = openReqRes.rows.map((r) => r.id);
+      const oldVerifIds = openReqRes.rows.flatMap((r) => [r.old_otp_verification_id, r.new_otp_verification_id]).sort();
+      const oldClaimIds = openReqRes.rows.flatMap((r) => [r.old_claim_check_id, r.new_claim_check_id]).sort();
+
+      // Layer 5 & 6: lock pending OTPs & active claim checks in strict ascending order before Layer 9 sessions
+      if (oldVerifIds.length > 0) {
+        await client.query(
+          `SELECT "id" FROM "verifications" WHERE "id" = ANY($1::uuid[]) AND "status" = 'PENDING' ORDER BY "id" ASC FOR UPDATE`,
+          [oldVerifIds]
+        );
+      }
+      if (oldClaimIds.length > 0) {
+        await client.query(
+          `SELECT "claim_id" FROM "claim_check_payloads" WHERE "claim_id" = ANY($1::uuid[]) AND "status" = 'ACTIVE' ORDER BY "claim_id" ASC FOR UPDATE`,
+          [oldClaimIds]
+        );
+      }
+
+      // Layer 9: Verify calling session active under ordered lock across all user sessions -> sample authoritative post-lock time!
+      const sessRows = await client.query<{
+        id: string;
+        expires_at: Date;
+        idle_expires_at: Date;
+        absolute_expires_at: Date;
+        email_change_projection_revision: string | number;
+      }>(
+        `SELECT "id", "expires_at", "idle_expires_at", "absolute_expires_at", "email_change_projection_revision"
+           FROM "sessions"
+          WHERE "user_id" = $1
+          ORDER BY "id" ASC
+          FOR UPDATE`,
+        [userRow.id]
+      );
+      const txNow = await sampleAuthoritativeNow(client, now);
+      const callingSess = sessRows.rows.find((s) => s.id === preInfo.sessionId);
+      if (!callingSess || isSessionExpiredAt(callingSess, txNow)) {
+        await client.query('ROLLBACK');
+        return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Phiên đăng nhập đã hết hạn.' }, 401);
+      }
+
       const windowStart = new Date(txNow.getTime() - EMAIL_CHANGE_REQUEST_WINDOW_MINUTES * 60_000);
 
       // Check 60s resend cooldown before quota/mutations
@@ -594,12 +633,8 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
         );
       }
 
-      // Layer 5 & 6: Supersede any prior open email change requests + pending OTPs + active claim checks
-      if (openReqRes.rows.length > 0) {
-        const oldReqIds = openReqRes.rows.map((r) => r.id);
-        const oldVerifIds = openReqRes.rows.flatMap((r) => [r.old_otp_verification_id, r.new_otp_verification_id]);
-        const oldClaimIds = openReqRes.rows.flatMap((r) => [r.old_claim_check_id, r.new_claim_check_id]);
-
+      // Layer 4, 5 & 6: Supersede any prior open email change requests + pending OTPs + active claim checks (already locked!)
+      if (oldReqIds.length > 0) {
         await client.query(
           `UPDATE "email_change_requests"
               SET "status" = 'SUPERSEDED',
@@ -625,32 +660,6 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
             WHERE "claim_id" = ANY($1::uuid[]) AND "status" = 'ACTIVE'`,
           [oldClaimIds, txNow]
         );
-      }
-
-      // Layer 9: Verify calling session active under ordered lock across all user sessions -> bump projection_revision!
-      const sessRows = await client.query<{
-        id: string;
-        expires_at: Date;
-        idle_expires_at: Date;
-        absolute_expires_at: Date;
-        email_change_projection_revision: string | number;
-      }>(
-        `SELECT "id", "expires_at", "idle_expires_at", "absolute_expires_at", "email_change_projection_revision"
-           FROM "sessions"
-          WHERE "user_id" = $1
-          ORDER BY "id" ASC
-          FOR UPDATE`,
-        [userRow.id]
-      );
-      const callingSess = sessRows.rows.find((s) => s.id === preInfo.sessionId);
-      if (
-        !callingSess ||
-        txNow >= callingSess.expires_at ||
-        txNow >= callingSess.idle_expires_at ||
-        txNow >= callingSess.absolute_expires_at
-      ) {
-        await client.query('ROLLBACK');
-        return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Phiên đăng nhập đã hết hạn.' }, 401);
       }
 
       const requestId = generateUUIDv7(txNow.getTime());
@@ -913,7 +922,6 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
       return buildWriterDisabledResponse();
     }
 
-    const resolvedNow = now ? now() : undefined;
     const client = await pool.connect();
 
     try {
@@ -934,12 +942,10 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
         status: string;
         status_epoch: number;
         credential_version: number;
-        tx_now: Date;
       }>(
-        `SELECT "id", "status", "status_epoch", "credential_version",
-                ${resolvedNow ? '$2::timestamptz' : 'clock_timestamp()'} AS "tx_now"
+        `SELECT "id", "status", "status_epoch", "credential_version"
            FROM "users" WHERE "id" = $1 FOR UPDATE`,
-        resolvedNow ? [ptr.user_id, resolvedNow] : [ptr.user_id]
+        [ptr.user_id]
       );
       const userRow = userRes.rows[0];
       if (!userRow || userRow.status !== 'ACTIVE') {
@@ -950,39 +956,6 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
             message: 'Tài khoản không được phép xác nhận OTP.',
           },
           userRow?.status === 'PENDING_CLOSURE' ? 403 : 401
-        );
-      }
-
-      const txNow = userRow.tx_now;
-
-      // Redis 15/60m account OTP fail budget check
-      const budgetPre = await rateLimiter.checkOtpFailBudgetAllowed(userRow.id, txNow);
-      if (!budgetPre.allowed) {
-        if (budgetPre.status === 503) {
-          await client.query('ROLLBACK');
-          return jsonResponse({ code: ProfileErrorCode.SERVICE_UNAVAILABLE, message: 'Dịch vụ kiểm tra giới hạn OTP gián đoạn.' }, 503);
-        }
-        await recordDenialAuditWithSavepoint(client, {
-          correlationId: `ec-otp-budget-${parsed.data.requestId}`,
-          actorType: 'CUSTOMER',
-          actorUserId: userRow.id,
-          action: 'EMAIL_CHANGE_VERIFY_OTP',
-          targetUserId: userRow.id,
-          targetType: 'EMAIL_CHANGE_REQUEST',
-          targetId: parsed.data.requestId,
-          reasonCode: ProfileErrorCode.EMAIL_CHANGE_OTP_BUDGET_EXCEEDED,
-          hmacKey: config.emailQuotaHmacKey,
-          occurredAt: txNow,
-        });
-        await client.query('COMMIT');
-        return jsonResponse(
-          {
-            code: ProfileErrorCode.EMAIL_CHANGE_OTP_BUDGET_EXCEEDED,
-            message: 'Bạn đã nhập sai OTP quá nhiều lần trong 60 phút. Vui lòng thử lại sau.',
-            retryAfterSeconds: budgetPre.retryAfterSeconds,
-          },
-          429,
-          { 'Retry-After': String(budgetPre.retryAfterSeconds) }
         );
       }
 
@@ -1016,6 +989,43 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
           { code: ProfileErrorCode.EMAIL_CHANGE_REQUEST_NOT_FOUND, message: 'Không tìm thấy yêu cầu đổi email.' },
           404
         );
+      }
+
+      // Layer 5 & 6: lock verifications + claim_check_payloads in ascending order before Layer 9 sessions
+      const targetVerifId = parsed.data.side === 'OLD' ? ecr.old_otp_verification_id : ecr.new_otp_verification_id;
+      const targetClaimId = parsed.data.side === 'OLD' ? ecr.old_claim_check_id : ecr.new_claim_check_id;
+
+      const verifRes = await client.query<{
+        id: string;
+        otp_hmac: string;
+        attempt_count: number;
+        max_attempts: number;
+        status: string;
+        expires_at: Date;
+      }>('SELECT * FROM "verifications" WHERE "id" = $1 FOR UPDATE', [targetVerifId]);
+      const verif = verifRes.rows[0];
+
+      await client.query(
+        'SELECT "claim_id" FROM "claim_check_payloads" WHERE "claim_id" = ANY($1::uuid[]) ORDER BY "claim_id" ASC FOR UPDATE',
+        [[ecr.old_claim_check_id, ecr.new_claim_check_id].sort()]
+      );
+
+      // Layer 9: Lock calling session (ordered) and verify active with authoritative post-lock time
+      const sessList = await client.query<{
+        id: string;
+        expires_at: Date;
+        idle_expires_at: Date;
+        absolute_expires_at: Date;
+        email_change_projection_revision: string | number;
+      }>(
+        'SELECT "id", "expires_at", "idle_expires_at", "absolute_expires_at", "email_change_projection_revision" FROM "sessions" WHERE "user_id" = $1 ORDER BY "id" ASC FOR UPDATE',
+        [userRow.id]
+      );
+      const txNow = await sampleAuthoritativeNow(client, now);
+      const callingSess = sessList.rows.find((s) => s.id === ptr.id);
+      if (!callingSess || isSessionExpiredAt(callingSess, txNow)) {
+        await client.query('ROLLBACK');
+        return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Phiên đăng nhập đã hết hạn.' }, 401);
       }
 
       // SP-03 = A: strict logical session ownership
@@ -1053,40 +1063,35 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
         );
       }
 
-      // Layer 5 & 6: lock verifications + claim_check_payloads
-      const targetVerifId = parsed.data.side === 'OLD' ? ecr.old_otp_verification_id : ecr.new_otp_verification_id;
-      const targetClaimId = parsed.data.side === 'OLD' ? ecr.old_claim_check_id : ecr.new_claim_check_id;
-
-      const verifRes = await client.query<{
-        id: string;
-        otp_hmac: string;
-        attempt_count: number;
-        max_attempts: number;
-        status: string;
-        expires_at: Date;
-      }>('SELECT * FROM "verifications" WHERE "id" = $1 FOR UPDATE', [targetVerifId]);
-      const verif = verifRes.rows[0];
-
-      // Layer 9: Lock calling session (ordered) and verify active
-      const sessList = await client.query<{
-        id: string;
-        expires_at: Date;
-        idle_expires_at: Date;
-        absolute_expires_at: Date;
-        email_change_projection_revision: string | number;
-      }>(
-        'SELECT "id", "expires_at", "idle_expires_at", "absolute_expires_at", "email_change_projection_revision" FROM "sessions" WHERE "user_id" = $1 ORDER BY "id" ASC FOR UPDATE',
-        [userRow.id]
-      );
-      const callingSess = sessList.rows.find((s) => s.id === ptr.id);
-      if (
-        !callingSess ||
-        txNow >= callingSess.expires_at ||
-        txNow >= callingSess.idle_expires_at ||
-        txNow >= callingSess.absolute_expires_at
-      ) {
-        await client.query('ROLLBACK');
-        return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Phiên đăng nhập đã hết hạn.' }, 401);
+      // Redis 15/60m account OTP fail budget check after validating active session and ownership
+      const budgetPre = await rateLimiter.checkOtpFailBudgetAllowed(userRow.id, txNow);
+      if (!budgetPre.allowed) {
+        if (budgetPre.status === 503) {
+          await client.query('ROLLBACK');
+          return jsonResponse({ code: ProfileErrorCode.SERVICE_UNAVAILABLE, message: 'Dịch vụ kiểm tra giới hạn OTP gián đoạn.' }, 503);
+        }
+        await recordDenialAuditWithSavepoint(client, {
+          correlationId: `ec-otp-budget-${parsed.data.requestId}`,
+          actorType: 'CUSTOMER',
+          actorUserId: userRow.id,
+          action: 'EMAIL_CHANGE_VERIFY_OTP',
+          targetUserId: userRow.id,
+          targetType: 'EMAIL_CHANGE_REQUEST',
+          targetId: parsed.data.requestId,
+          reasonCode: ProfileErrorCode.EMAIL_CHANGE_OTP_BUDGET_EXCEEDED,
+          hmacKey: config.emailQuotaHmacKey,
+          occurredAt: txNow,
+        });
+        await client.query('COMMIT');
+        return jsonResponse(
+          {
+            code: ProfileErrorCode.EMAIL_CHANGE_OTP_BUDGET_EXCEEDED,
+            message: 'Bạn đã nhập sai OTP quá nhiều lần trong 60 phút. Vui lòng thử lại sau.',
+            retryAfterSeconds: budgetPre.retryAfterSeconds,
+          },
+          429,
+          { 'Retry-After': String(budgetPre.retryAfterSeconds) }
+        );
       }
 
       if (
@@ -1347,7 +1352,6 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
       return buildWriterDisabledResponse();
     }
 
-    const resolvedNow = now ? now() : undefined;
     const client = await pool.connect();
 
     try {
@@ -1362,10 +1366,9 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
 
       await client.query('BEGIN');
 
-      const userRes = await client.query<{ id: string; status: string; tx_now: Date }>(
-        `SELECT "id", "status", ${resolvedNow ? '$2::timestamptz' : 'clock_timestamp()'} AS "tx_now"
-           FROM "users" WHERE "id" = $1 FOR UPDATE`,
-        resolvedNow ? [ptr.user_id, resolvedNow] : [ptr.user_id]
+      const userRes = await client.query<{ id: string; status: string }>(
+        'SELECT "id", "status" FROM "users" WHERE "id" = $1 FOR UPDATE',
+        [ptr.user_id]
       );
       const userRow = userRes.rows[0];
       if (!userRow || userRow.status !== 'ACTIVE') {
@@ -1379,7 +1382,6 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
         );
       }
 
-      const txNow = userRow.tx_now;
       const ecrRes = await client.query<{
         id: string;
         created_by_session_id: string;
@@ -1405,6 +1407,30 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
           404
         );
       }
+
+      // Layer 5 & 6 before Layer 9 sessions lock
+      if (ecr.status === 'PENDING_VERIFICATION') {
+        await client.query(
+          'SELECT "id" FROM "verifications" WHERE "id" = ANY($1::uuid[]) AND "status" = \'PENDING\' ORDER BY "id" ASC FOR UPDATE',
+          [[ecr.old_otp_verification_id, ecr.new_otp_verification_id].sort()]
+        );
+        await client.query(
+          'SELECT "claim_id" FROM "claim_check_payloads" WHERE "claim_id" = ANY($1::uuid[]) AND "status" = \'ACTIVE\' ORDER BY "claim_id" ASC FOR UPDATE',
+          [[ecr.old_claim_check_id, ecr.new_claim_check_id].sort()]
+        );
+      }
+
+      const sessList = await client.query<{ id: string; expires_at: Date; idle_expires_at: Date; absolute_expires_at: Date }>(
+        'SELECT "id", "expires_at", "idle_expires_at", "absolute_expires_at" FROM "sessions" WHERE "user_id" = $1 ORDER BY "id" ASC FOR UPDATE',
+        [userRow.id]
+      );
+      const txNow = await sampleAuthoritativeNow(client, now);
+      const callingSess = sessList.rows.find((s) => s.id === ptr.id);
+      if (!callingSess || isSessionExpiredAt(callingSess, txNow)) {
+        await client.query('ROLLBACK');
+        return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Phiên đăng nhập đã hết hạn.' }, 401);
+      }
+
       if (ecr.created_by_session_id !== ptr.id) {
         await recordDenialAuditWithSavepoint(client, {
           correlationId: `ec-cancel-sess-${ecr.id}`,
@@ -1423,21 +1449,6 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
           { code: ProfileErrorCode.EMAIL_CHANGE_SESSION_MISMATCH, message: 'Chỉ phiên khởi tạo mới được phép hủy yêu cầu.' },
           403
         );
-      }
-
-      const sessList = await client.query<{ id: string; expires_at: Date; idle_expires_at: Date; absolute_expires_at: Date }>(
-        'SELECT "id", "expires_at", "idle_expires_at", "absolute_expires_at" FROM "sessions" WHERE "user_id" = $1 ORDER BY "id" ASC FOR UPDATE',
-        [userRow.id]
-      );
-      const callingSess = sessList.rows.find((s) => s.id === ptr.id);
-      if (
-        !callingSess ||
-        txNow >= callingSess.expires_at ||
-        txNow >= callingSess.idle_expires_at ||
-        txNow >= callingSess.absolute_expires_at
-      ) {
-        await client.query('ROLLBACK');
-        return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Phiên đăng nhập đã hết hạn.' }, 401);
       }
 
       if (ecr.status === 'PENDING_VERIFICATION') {
@@ -1532,7 +1543,6 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
       return buildWriterDisabledResponse();
     }
 
-    const resolvedNow = now ? now() : undefined;
     const client = await pool.connect();
 
     try {
@@ -1556,12 +1566,10 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
         email_version: number;
         status_epoch: number;
         credential_version: number;
-        tx_now: Date;
       }>(
-        `SELECT "id", "name", "email", "status", "email_version", "status_epoch", "credential_version",
-                ${resolvedNow ? '$2::timestamptz' : 'clock_timestamp()'} AS "tx_now"
+        `SELECT "id", "name", "email", "status", "email_version", "status_epoch", "credential_version"
            FROM "users" WHERE "id" = $1 FOR UPDATE`,
-        resolvedNow ? [ptr.user_id, resolvedNow] : [ptr.user_id]
+        [ptr.user_id]
       );
       const userRow = userRes.rows[0];
       if (!userRow || userRow.status !== 'ACTIVE') {
@@ -1574,7 +1582,6 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
           userRow?.status === 'PENDING_CLOSURE' ? 403 : 401
         );
       }
-      const txNow = userRow.tx_now;
 
       // Layer 4: email_change_requests FOR UPDATE
       const ecrRes = await client.query<{
@@ -1604,6 +1611,25 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
           404
         );
       }
+
+      // Layer 9: Lock all user sessions ORDER BY id ASC BEFORE mutations & sample authoritative post-lock time
+      const sessList = await client.query<{
+        id: string;
+        expires_at: Date;
+        idle_expires_at: Date;
+        absolute_expires_at: Date;
+        email_change_projection_revision: string | number;
+      }>(
+        'SELECT "id", "expires_at", "idle_expires_at", "absolute_expires_at", "email_change_projection_revision" FROM "sessions" WHERE "user_id" = $1 ORDER BY "id" ASC FOR UPDATE',
+        [userRow.id]
+      );
+      const txNow = await sampleAuthoritativeNow(client, now);
+      const callingSess = sessList.rows.find((s) => s.id === ptr.id);
+      if (!callingSess || isSessionExpiredAt(callingSess, txNow)) {
+        await client.query('ROLLBACK');
+        return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Phiên đăng nhập đã hết hạn.' }, 401);
+      }
+
       if (ecr.created_by_session_id !== ptr.id) {
         await recordDenialAuditWithSavepoint(client, {
           correlationId: `ec-commit-sess-${ecr.id}`,
@@ -1622,28 +1648,6 @@ export function createEmailChangeHandlers(deps: EmailChangeHandlerDeps): {
           { code: ProfileErrorCode.EMAIL_CHANGE_SESSION_MISMATCH, message: 'Chỉ phiên khởi tạo mới được phép chốt đổi email.' },
           403
         );
-      }
-
-      // Layer 9: Lock all user sessions ORDER BY id ASC BEFORE mutations
-      const sessList = await client.query<{
-        id: string;
-        expires_at: Date;
-        idle_expires_at: Date;
-        absolute_expires_at: Date;
-        email_change_projection_revision: string | number;
-      }>(
-        'SELECT "id", "expires_at", "idle_expires_at", "absolute_expires_at", "email_change_projection_revision" FROM "sessions" WHERE "user_id" = $1 ORDER BY "id" ASC FOR UPDATE',
-        [userRow.id]
-      );
-      const callingSess = sessList.rows.find((s) => s.id === ptr.id);
-      if (
-        !callingSess ||
-        txNow >= callingSess.expires_at ||
-        txNow >= callingSess.idle_expires_at ||
-        txNow >= callingSess.absolute_expires_at
-      ) {
-        await client.query('ROLLBACK');
-        return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Phiên đăng nhập đã hết hạn.' }, 401);
       }
 
       // Idempotent replay on already COMPLETED request in session A

@@ -19,6 +19,7 @@ import { verifyCustomerPassword } from './password-hash.ts';
 import type { SecurityRateLimiter } from './security-rate-limiter.ts';
 import type { IdentityRouteContext, IdentityRouteHandler } from './server.ts';
 import { verifySignedSessionCookieToken } from './session-policy.ts';
+import { isSessionExpiredAt, sampleAuthoritativeNow } from './utils/db-clock.ts';
 
 function jsonResponse(
   body: unknown,
@@ -320,7 +321,7 @@ export function createProfileAccountHandlers(deps: ProfileAccountDeps): {
       );
     }
 
-    const preRefNow = now ? now() : new Date();
+    const preRefNow = now ? now() : await sampleAuthoritativeNow(pool);
     let validatedDob: string | null = null;
     if (prepared.data.dateOfBirth !== null) {
       const dobCheck = parseAndValidateCustomerDob(prepared.data.dateOfBirth, preRefNow);
@@ -340,7 +341,6 @@ export function createProfileAccountHandlers(deps: ProfileAccountDeps): {
       validatedDob = dobCheck.isoDate;
     }
 
-    const resolvedNow = now ? now() : undefined;
     const client = await pool.connect();
 
     try {
@@ -362,17 +362,15 @@ export function createProfileAccountHandlers(deps: ProfileAccountDeps): {
         status: string;
         phone_number: string | null;
         version: number;
-        tx_now: Date;
       }>(
         `SELECT "id",
                 "status",
                 "phone_number",
-                "version",
-                ${resolvedNow ? '$2::timestamptz' : 'clock_timestamp()'} AS "tx_now"
+                "version"
            FROM "users"
           WHERE "id" = $1
           FOR UPDATE`,
-        resolvedNow ? [ptr.user_id, resolvedNow] : [ptr.user_id]
+        [ptr.user_id]
       );
       const userRow = userRes.rows[0];
       if (!userRow) {
@@ -396,22 +394,7 @@ export function createProfileAccountHandlers(deps: ProfileAccountDeps): {
         return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Tài khoản không hoạt động.' }, 401);
       }
 
-      if (validatedDob !== null) {
-        const dobAfterLock = parseAndValidateCustomerDob(validatedDob, userRow.tx_now);
-        if (!dobAfterLock.ok) {
-          await client.query('ROLLBACK');
-          return jsonResponse(
-            {
-              code: dobAfterLock.code,
-              message: 'Ngày sinh không hợp lệ theo thời điểm máy chủ.',
-              field: 'dateOfBirth',
-            },
-            400
-          );
-        }
-      }
-
-      // Check version conflict before credential verify, still validating session first under Layer 9
+      // Check version conflict before credential verify, still validating session first under Layer 9 with authoritative post-lock time
       if (userRow.version !== prepared.data.expectedVersion) {
         const sessCheck = await client.query<{
           id: string;
@@ -425,17 +408,13 @@ export function createProfileAccountHandlers(deps: ProfileAccountDeps): {
             FOR SHARE`,
           [ptr.id, ptr.user_id]
         );
+        const conflictNow = await sampleAuthoritativeNow(client, now);
         const sRow = sessCheck.rows[0];
-        if (
-          !sRow ||
-          userRow.tx_now >= sRow.expires_at ||
-          userRow.tx_now >= sRow.idle_expires_at ||
-          userRow.tx_now >= sRow.absolute_expires_at
-        ) {
+        if (!sRow || isSessionExpiredAt(sRow, conflictNow)) {
           await client.query('ROLLBACK');
           return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Phiên đăng nhập đã hết hạn.' }, 401);
         }
-        const latestProfile = await readSingleSqlCustomerProfileByToken(client, token, userRow.tx_now);
+        const latestProfile = await readSingleSqlCustomerProfileByToken(client, token, conflictNow);
         await client.query('ROLLBACK');
         if (!latestProfile) {
           return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Phiên đăng nhập đã hết hạn.' }, 401);
@@ -449,7 +428,7 @@ export function createProfileAccountHandlers(deps: ProfileAccountDeps): {
               message: 'Hồ sơ đã được cập nhật từ nơi khác. Vui lòng đối chiếu phiên bản mới nhất.',
               latestProfile: sanitizeProfile(latestProfile),
             },
-            timestamp: userRow.tx_now.toISOString(),
+            timestamp: conflictNow.toISOString(),
           }),
           409
         );
@@ -491,7 +470,8 @@ export function createProfileAccountHandlers(deps: ProfileAccountDeps): {
           );
         }
 
-        const preCheck = await rateLimiter.checkReauthAllowed(ptr.user_id, userRow.tx_now);
+        const preReauthNow = await sampleAuthoritativeNow(client, now);
+        const preCheck = await rateLimiter.checkReauthAllowed(ptr.user_id, preReauthNow);
         if (!preCheck.allowed) {
           if (preCheck.status === 503) {
             await client.query('ROLLBACK');
@@ -510,7 +490,7 @@ export function createProfileAccountHandlers(deps: ProfileAccountDeps): {
             targetId: ptr.user_id,
             reasonCode: ProfileErrorCode.REAUTH_RATE_LIMITED,
             hmacKey: config.emailQuotaHmacKey,
-            occurredAt: userRow.tx_now,
+            occurredAt: preReauthNow,
           });
           await client.query('COMMIT');
           ctx.logStep('profile_patch', performance.now() - started, ProfileErrorCode.REAUTH_RATE_LIMITED, 'rejected');
@@ -526,7 +506,8 @@ export function createProfileAccountHandlers(deps: ProfileAccountDeps): {
         }
 
         const verified = await verifyCustomerPassword(account.password_hash, prepared.data.currentPassword);
-        const postRecord = await rateLimiter.recordReauthResult(ptr.user_id, verified.verified, userRow.tx_now);
+        const postVerifyNow = await sampleAuthoritativeNow(client, now);
+        const postRecord = await rateLimiter.recordReauthResult(ptr.user_id, verified.verified, postVerifyNow);
         if (!postRecord.allowed && postRecord.status === 503) {
           await client.query('ROLLBACK');
           return jsonResponse(
@@ -546,7 +527,7 @@ export function createProfileAccountHandlers(deps: ProfileAccountDeps): {
             targetId: ptr.user_id,
             reasonCode: postRecord.allowed ? 'INVALID_CURRENT_PASSWORD' : 'REAUTH_RATE_LIMITED',
             hmacKey: config.emailQuotaHmacKey,
-            occurredAt: userRow.tx_now,
+            occurredAt: postVerifyNow,
           });
           await client.query('COMMIT');
 
@@ -573,7 +554,7 @@ export function createProfileAccountHandlers(deps: ProfileAccountDeps): {
         }
       }
 
-      // Layer 9: Verify session still exists and not expired under FOR SHARE (blocks concurrent logout race HIGH-3)
+      // Layer 9: Verify session still exists and not expired under FOR SHARE using post-lock authoritative time (HIGH-3 / PR-30-R04)
       const sessRes = await client.query<{
         id: string;
         expires_at: Date;
@@ -586,15 +567,26 @@ export function createProfileAccountHandlers(deps: ProfileAccountDeps): {
           FOR SHARE`,
         [ptr.id, ptr.user_id]
       );
+      const authNow = await sampleAuthoritativeNow(client, now);
       const sessRow = sessRes.rows[0];
-      if (
-        !sessRow ||
-        userRow.tx_now >= sessRow.expires_at ||
-        userRow.tx_now >= sessRow.idle_expires_at ||
-        userRow.tx_now >= sessRow.absolute_expires_at
-      ) {
+      if (!sessRow || isSessionExpiredAt(sessRow, authNow)) {
         await client.query('ROLLBACK');
         return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Phiên đăng nhập đã bị thu hồi.' }, 401);
+      }
+
+      if (validatedDob !== null) {
+        const dobAfterLock = parseAndValidateCustomerDob(validatedDob, authNow);
+        if (!dobAfterLock.ok) {
+          await client.query('ROLLBACK');
+          return jsonResponse(
+            {
+              code: dobAfterLock.code,
+              message: 'Ngày sinh không hợp lệ theo thời điểm máy chủ.',
+              field: 'dateOfBirth',
+            },
+            400
+          );
+        }
       }
 
       await client.query('SAVEPOINT sp_profile_phone');
@@ -614,7 +606,7 @@ export function createProfileAccountHandlers(deps: ProfileAccountDeps): {
             targetCanonicalPhone,
             validatedDob,
             prepared.data.gender,
-            userRow.tx_now,
+            authNow,
           ]
         );
         await client.query('RELEASE SAVEPOINT sp_profile_phone');
@@ -648,10 +640,10 @@ export function createProfileAccountHandlers(deps: ProfileAccountDeps): {
         outcome: 'SUCCESS',
         reasonCode: phoneNumberChanged ? 'PROFILE_AND_PHONE_UPDATED' : 'PROFILE_UPDATED',
         hmacKey: config.emailQuotaHmacKey,
-        occurredAt: userRow.tx_now,
+        occurredAt: authNow,
       });
 
-      const updatedProfile = await readSingleSqlCustomerProfileByToken(client, token, userRow.tx_now);
+      const updatedProfile = await readSingleSqlCustomerProfileByToken(client, token, authNow);
       if (!updatedProfile) {
         await client.query('ROLLBACK');
         return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Phiên đăng nhập đã hết hạn.' }, 401);

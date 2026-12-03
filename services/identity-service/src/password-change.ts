@@ -13,6 +13,7 @@ import { emitRevocationEventsInTx } from './routes/revocations-internal.ts';
 import type { SecurityRateLimiter } from './security-rate-limiter.ts';
 import type { IdentityRouteContext, IdentityRouteHandler } from './server.ts';
 import { verifySignedSessionCookieToken } from './session-policy.ts';
+import { isSessionExpiredAt, sampleAuthoritativeNow } from './utils/db-clock.ts';
 
 function jsonResponse(
   body: unknown,
@@ -91,8 +92,6 @@ export function createPasswordChangeHandler(deps: PasswordChangeHandlerDeps): Id
       return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Phiên đăng nhập không hợp lệ.' }, 401);
     }
 
-    const resolvedNow = now ? now() : undefined;
-
     // Step 1: Lightweight unlocked check + consistent session/account snapshot before CPU-heavy Argon2
     let preSnapshot: {
       sessionId: string;
@@ -100,7 +99,6 @@ export function createPasswordChangeHandler(deps: PasswordChangeHandlerDeps): Id
       userStatus: string;
       passwordHash: string;
       passwordCompromised: boolean;
-      txNow: Date;
     };
 
     try {
@@ -125,7 +123,7 @@ export function createPasswordChangeHandler(deps: PasswordChangeHandlerDeps): Id
                   s."expires_at",
                   s."idle_expires_at",
                   s."absolute_expires_at",
-                  ${resolvedNow ? '$2::timestamptz' : 'clock_timestamp()'} AS "tx_now"
+                  clock_timestamp() AS "tx_now"
              FROM "sessions" s
              JOIN "users" u ON u."id" = s."user_id"
              LEFT JOIN "accounts" a
@@ -134,15 +132,11 @@ export function createPasswordChangeHandler(deps: PasswordChangeHandlerDeps): Id
               AND a."account_id" = u."id"::text
             WHERE s."token" = $1
             LIMIT 1`,
-          resolvedNow ? [token, resolvedNow] : [token]
+          [token]
         );
         const row = res.rows[0];
-        if (
-          !row ||
-          row.tx_now >= row.expires_at ||
-          row.tx_now >= row.idle_expires_at ||
-          row.tx_now >= row.absolute_expires_at
-        ) {
+        const preNow = row ? (now ? now() : row.tx_now) : new Date();
+        if (!row || isSessionExpiredAt(row, preNow)) {
           return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Phiên đăng nhập đã hết hạn.' }, 401);
         }
         if (row.user_status === 'PENDING_CLOSURE') {
@@ -169,7 +163,6 @@ export function createPasswordChangeHandler(deps: PasswordChangeHandlerDeps): Id
           userStatus: row.user_status,
           passwordHash: row.password_hash,
           passwordCompromised: row.password_compromised_at !== null,
-          txNow: row.tx_now,
         };
       } finally {
         preClient.release();
@@ -179,7 +172,8 @@ export function createPasswordChangeHandler(deps: PasswordChangeHandlerDeps): Id
     }
 
     // Step 2: Check shared 5/15m reauth budget & verify currentPassword OUTSIDE exclusive DB locks
-    const preLimit = await rateLimiter.checkReauthAllowed(preSnapshot.userId, preSnapshot.txNow);
+    const reauthCheckNow = await sampleAuthoritativeNow(pool, now);
+    const preLimit = await rateLimiter.checkReauthAllowed(preSnapshot.userId, reauthCheckNow);
     if (!preLimit.allowed) {
       if (preLimit.status === 503) {
         return jsonResponse({ code: ProfileErrorCode.SERVICE_UNAVAILABLE, message: 'Dịch vụ kiểm tra giới hạn gián đoạn.' }, 503);
@@ -188,6 +182,7 @@ export function createPasswordChangeHandler(deps: PasswordChangeHandlerDeps): Id
       if (auditClient) {
         try {
           await auditClient.query('BEGIN');
+          const auditNow = await sampleAuthoritativeNow(auditClient, now);
           await recordDenialAuditWithSavepoint(auditClient, {
             correlationId: `pwd-change-${started}`,
             actorType: 'CUSTOMER',
@@ -198,7 +193,7 @@ export function createPasswordChangeHandler(deps: PasswordChangeHandlerDeps): Id
             targetId: preSnapshot.userId,
             reasonCode: ProfileErrorCode.REAUTH_RATE_LIMITED,
             hmacKey: config.emailQuotaHmacKey,
-            occurredAt: preSnapshot.txNow,
+            occurredAt: auditNow,
           });
           await auditClient.query('COMMIT');
         } catch {
@@ -219,7 +214,8 @@ export function createPasswordChangeHandler(deps: PasswordChangeHandlerDeps): Id
     }
 
     const currentVerify = await verifyCustomerPassword(preSnapshot.passwordHash, parsed.data.currentPassword);
-    const postLimit = await rateLimiter.recordReauthResult(preSnapshot.userId, currentVerify.verified, preSnapshot.txNow);
+    const postVerifyNow = await sampleAuthoritativeNow(pool, now);
+    const postLimit = await rateLimiter.recordReauthResult(preSnapshot.userId, currentVerify.verified, postVerifyNow);
     if (!postLimit.allowed && postLimit.status === 503) {
       return jsonResponse({ code: ProfileErrorCode.SERVICE_UNAVAILABLE, message: 'Dịch vụ kiểm tra giới hạn gián đoạn.' }, 503);
     }
@@ -229,6 +225,7 @@ export function createPasswordChangeHandler(deps: PasswordChangeHandlerDeps): Id
       if (auditClient) {
         try {
           await auditClient.query('BEGIN');
+          const auditNow = await sampleAuthoritativeNow(auditClient, now);
           await recordDenialAuditWithSavepoint(auditClient, {
             correlationId: `pwd-change-${started}`,
             actorType: 'CUSTOMER',
@@ -239,7 +236,7 @@ export function createPasswordChangeHandler(deps: PasswordChangeHandlerDeps): Id
             targetId: preSnapshot.userId,
             reasonCode: ProfileErrorCode.INVALID_CURRENT_PASSWORD,
             hmacKey: config.emailQuotaHmacKey,
-            occurredAt: preSnapshot.txNow,
+            occurredAt: auditNow,
           });
           await auditClient.query('COMMIT');
         } catch {
@@ -341,17 +338,15 @@ export function createPasswordChangeHandler(deps: PasswordChangeHandlerDeps): Id
         status: string;
         credential_version: number;
         session_epoch: number;
-        tx_now: Date;
       }>(
         `SELECT "id",
                 "status",
                 "credential_version",
-                "session_epoch",
-                ${resolvedNow ? '$2::timestamptz' : 'clock_timestamp()'} AS "tx_now"
+                "session_epoch"
            FROM "users"
           WHERE "id" = $1
           FOR UPDATE`,
-        resolvedNow ? [preSnapshot.userId, resolvedNow] : [preSnapshot.userId]
+        [preSnapshot.userId]
       );
       const userRow = userRes.rows[0];
       if (!userRow) {
@@ -395,65 +390,56 @@ export function createPasswordChangeHandler(deps: PasswordChangeHandlerDeps): Id
         );
       }
 
-      // Layer 4: revoke open email change requests
-      await client.query(
-        `UPDATE "email_change_requests"
-            SET "status" = 'REVOKED',
-                "state_version" = "state_version" + 1,
-                "updated_at" = $2::timestamptz
+      // Layer 4 -> 5 -> 6 -> 7 -> 8: acquire ordered row locks BEFORE Layer 9 sessions lock without mutating prior to post-lock auth check
+      const openEcrRes = await client.query<{ id: string }>(
+        `SELECT "id"
+           FROM "email_change_requests"
           WHERE "user_id" = $1
-            AND "status" = 'PENDING_VERIFICATION'`,
-        [preSnapshot.userId, userRow.tx_now]
+            AND "status" = 'PENDING_VERIFICATION'
+          ORDER BY "id" ASC
+          FOR UPDATE`,
+        [preSnapshot.userId]
       );
-
-      // Layer 5: revoke pending A-05 PASSWORD_RESET & A-04 EMAIL_CHANGE OTPs
-      await client.query(
-        `UPDATE "verifications"
-            SET "status" = 'REVOKED',
-                "revocation_reason" = 'PASSWORD_CHANGED',
-                "revoked_at" = $2::timestamptz,
-                "updated_at" = $2::timestamptz
+      const openVerifRes = await client.query<{ id: string }>(
+        `SELECT "id"
+           FROM "verifications"
           WHERE "user_id" = $1
             AND "purpose" IN ('PASSWORD_RESET', 'EMAIL_CHANGE_OLD', 'EMAIL_CHANGE_NEW')
-            AND "status" = 'PENDING'`,
-        [preSnapshot.userId, userRow.tx_now]
+            AND "status" = 'PENDING'
+          ORDER BY "id" ASC
+          FOR UPDATE`,
+        [preSnapshot.userId]
       );
-
-      // Layer 6: revoke active Claim Check payloads scoped to email change
-      await client.query(
-        `UPDATE "claim_check_payloads"
-            SET "status" = 'REVOKED',
-                "revoked_at" = $2::timestamptz,
-                "encrypted_payload" = NULL
+      const openClaimRes = await client.query<{ claim_id: string }>(
+        `SELECT "claim_id"
+           FROM "claim_check_payloads"
           WHERE "user_id" = $1
             AND "purpose" IN ('EMAIL_CHANGE_OLD', 'EMAIL_CHANGE_NEW', 'EMAIL_CHANGE_CONFIRMED_NOTICE')
-            AND "status" = 'ACTIVE'`,
-        [preSnapshot.userId, userRow.tx_now]
+            AND "status" = 'ACTIVE'
+          ORDER BY "claim_id" ASC
+          FOR UPDATE`,
+        [preSnapshot.userId]
       );
-
-      // Layer 7: SP-04=A / N7 permanently revoke active A-05 reset grants
-      await client.query(
-        `UPDATE "password_recovery_reset_grants"
-            SET "status" = 'REVOKED',
-                "revocation_reason" = 'PASSWORD_CHANGED',
-                "revoked_at" = $2::timestamptz,
-                "updated_at" = $2::timestamptz
+      const openGrantRes = await client.query<{ id: string }>(
+        `SELECT "id"
+           FROM "password_recovery_reset_grants"
           WHERE "user_id" = $1
-            AND "status" = 'ACTIVE'`,
-        [preSnapshot.userId, userRow.tx_now]
+            AND "status" = 'ACTIVE'
+          ORDER BY "id" ASC
+          FOR UPDATE`,
+        [preSnapshot.userId]
       );
-
-      // Layer 8: expire MFA challenges tied to old password/credential_version/session_epoch (preserve two_factors & backup codes)
-      await client.query(
-        `UPDATE "two_factor_challenges"
-            SET "status" = 'EXPIRED',
-                "updated_at" = $2::timestamptz
+      const openChallengeRes = await client.query<{ id: string }>(
+        `SELECT "id"
+           FROM "two_factor_challenges"
           WHERE "user_id" = $1
-            AND "status" IN ('PENDING', 'SESSION_CREATED')`,
-        [preSnapshot.userId, userRow.tx_now]
+            AND "status" IN ('PENDING', 'SESSION_CREATED')
+          ORDER BY "id" ASC
+          FOR UPDATE`,
+        [preSnapshot.userId]
       );
 
-      // Layer 9: Verify current session is still active under FOR UPDATE ORDER BY id ASC, then DELETE all user_id sessions (C1)
+      // Layer 9: Verify current session is still active under FOR UPDATE ORDER BY id ASC using authoritative post-lock time
       const sessList = await client.query<{
         id: string;
         expires_at: Date;
@@ -468,16 +454,64 @@ export function createPasswordChangeHandler(deps: PasswordChangeHandlerDeps): Id
         [preSnapshot.userId]
       );
 
+      const authNow = await sampleAuthoritativeNow(client, now);
       const callingSession = sessList.rows.find((r) => r.id === preSnapshot.sessionId);
-      if (
-        !callingSession ||
-        userRow.tx_now >= callingSession.expires_at ||
-        userRow.tx_now >= callingSession.idle_expires_at ||
-        userRow.tx_now >= callingSession.absolute_expires_at
-      ) {
-        // Concurrent logout won before TX lock -> full ROLLBACK preserves old password/grants/compromised flag!
+      if (!callingSession || isSessionExpiredAt(callingSession, authNow)) {
+        // Concurrent logout or expiration won before TX lock -> full ROLLBACK preserves old password/grants/compromised flag!
         await client.query('ROLLBACK');
         return jsonResponse({ code: ProfileErrorCode.UNAUTHENTICATED, message: 'Phiên đăng nhập đã bị thu hồi.' }, 401);
+      }
+
+      if (openEcrRes.rows.length > 0) {
+        await client.query(
+          `UPDATE "email_change_requests"
+              SET "status" = 'REVOKED',
+                  "state_version" = "state_version" + 1,
+                  "updated_at" = $2::timestamptz
+            WHERE "id" = ANY($1::uuid[])`,
+          [openEcrRes.rows.map((r) => r.id), authNow]
+        );
+      }
+      if (openVerifRes.rows.length > 0) {
+        await client.query(
+          `UPDATE "verifications"
+              SET "status" = 'REVOKED',
+                  "revocation_reason" = 'PASSWORD_CHANGED',
+                  "revoked_at" = $2::timestamptz,
+                  "updated_at" = $2::timestamptz
+            WHERE "id" = ANY($1::uuid[])`,
+          [openVerifRes.rows.map((r) => r.id), authNow]
+        );
+      }
+      if (openClaimRes.rows.length > 0) {
+        await client.query(
+          `UPDATE "claim_check_payloads"
+              SET "status" = 'REVOKED',
+                  "revoked_at" = $2::timestamptz,
+                  "encrypted_payload" = NULL
+            WHERE "claim_id" = ANY($1::uuid[])`,
+          [openClaimRes.rows.map((r) => r.claim_id), authNow]
+        );
+      }
+      if (openGrantRes.rows.length > 0) {
+        await client.query(
+          `UPDATE "password_recovery_reset_grants"
+              SET "status" = 'REVOKED',
+                  "revocation_reason" = 'PASSWORD_CHANGED',
+                  "revoked_at" = $2::timestamptz,
+                  "updated_at" = $2::timestamptz
+            WHERE "id" = ANY($1::uuid[])`,
+          [openGrantRes.rows.map((r) => r.id), authNow]
+        );
+      }
+      if (openChallengeRes.rows.length > 0) {
+        await client.query(
+          `UPDATE "two_factor_challenges"
+              SET "status" = 'EXPIRED',
+                  "updated_at" = $2::timestamptz
+            WHERE "id" = ANY($1::uuid[])`,
+          [openChallengeRes.rows.map((r) => r.id), authNow]
+        );
       }
 
       await client.query('DELETE FROM "sessions" WHERE "user_id" = $1', [preSnapshot.userId]);
@@ -491,7 +525,7 @@ export function createPasswordChangeHandler(deps: PasswordChangeHandlerDeps): Id
           WHERE "user_id" = $1
             AND "provider_id" = 'credential'
             AND "account_id" = $1::text`,
-        [preSnapshot.userId, storedNewHash, userRow.tx_now]
+        [preSnapshot.userId, storedNewHash, authNow]
       );
 
       const nextEpoch = userRow.session_epoch + 1;
@@ -502,12 +536,12 @@ export function createPasswordChangeHandler(deps: PasswordChangeHandlerDeps): Id
                 "password_changed_at" = $3::timestamptz,
                 "updated_at" = $3::timestamptz
           WHERE "id" = $1`,
-        [preSnapshot.userId, nextEpoch, userRow.tx_now]
+        [preSnapshot.userId, nextEpoch, authNow]
       );
 
       // Layer 10: Emit USER_SESSIONS_REVOKED outbox + AUD-03 mandatory audit (throws & rolls back all if audit DB fails!)
       await emitRevocationEventsInTx(client, {
-        txNow: userRow.tx_now,
+        txNow: authNow,
         events: [
           {
             kind: 'USER_SESSIONS_REVOKED',
@@ -531,7 +565,7 @@ export function createPasswordChangeHandler(deps: PasswordChangeHandlerDeps): Id
           ? 'COMPROMISED_PASSWORD_ROTATED_AND_REVOKED'
           : 'PASSWORD_CHANGED_AND_ALL_SESSIONS_REVOKED',
         hmacKey: config.emailQuotaHmacKey,
-        occurredAt: userRow.tx_now,
+        occurredAt: authNow,
       });
 
       await client.query('COMMIT');

@@ -17,6 +17,7 @@ import {
   computeSessionDeadlines,
   isUsableAccountStatus,
 } from '../session-policy.ts';
+import { isSessionExpiredAt, sampleAuthoritativeNow } from '../utils/db-clock.ts';
 import { generateUUIDv7 } from '../utils/uuid.ts';
 
 function jsonResponse(body: unknown, status: number, setCookies: string[] = []): Response {
@@ -219,7 +220,6 @@ export function createVerifyMfaHandler(deps: VerifyMfaHandlerDeps): IdentityRout
 
     const providedProofHmac = hashMfaRecoveryProof(rawProof, config.betterAuthSecret);
     const providedBindingHmac = computeMfaClientBinding(ctx.request, config.betterAuthSecret);
-    const resolvedNow = now ? now() : undefined;
     const client = await pool.connect();
 
     try {
@@ -246,7 +246,6 @@ export function createVerifyMfaHandler(deps: VerifyMfaHandlerDeps): IdentityRout
         status: string;
         credential_version: number;
         session_epoch: number;
-        tx_now: Date;
       }>(
         `SELECT "id",
                 "name",
@@ -254,12 +253,11 @@ export function createVerifyMfaHandler(deps: VerifyMfaHandlerDeps): IdentityRout
                 "email_verified",
                 "status",
                 "credential_version",
-                "session_epoch",
-                ${resolvedNow ? '$2::timestamptz' : 'clock_timestamp()'} AS "tx_now"
+                "session_epoch"
            FROM "users"
           WHERE "id" = $1
           FOR SHARE`,
-        resolvedNow ? [ptr.user_id, resolvedNow] : [ptr.user_id]
+        [ptr.user_id]
       );
       const userRow = userRes.rows[0];
       if (!userRow) {
@@ -353,12 +351,7 @@ export function createVerifyMfaHandler(deps: VerifyMfaHandlerDeps): IdentityRout
       }
 
       if (parsedReq.data.action === 'RECOVER_SESSION') {
-        if (
-          ch.status !== 'SESSION_CREATED' ||
-          !ch.session_id ||
-          !ch.recovery_expires_at ||
-          userRow.tx_now > ch.recovery_expires_at
-        ) {
+        if (ch.status !== 'SESSION_CREATED' || !ch.session_id || !ch.recovery_expires_at) {
           await client.query('ROLLBACK');
           ctx.logStep('verify_mfa_recover_expired', performance.now() - started, AuthErrorCode.INVALID_CREDENTIALS, 'rejected');
           return jsonResponse(
@@ -370,7 +363,7 @@ export function createVerifyMfaHandler(deps: VerifyMfaHandlerDeps): IdentityRout
           );
         }
 
-        // Layer 9: sessions FOR SHARE (must keep exact original SID and valid post-check)
+        // Layer 9: sessions FOR SHARE, then sample authoritative post-lock time before evaluating recovery & session deadlines
         const sessRes = await client.query<{
           id: string;
           token: string;
@@ -378,28 +371,21 @@ export function createVerifyMfaHandler(deps: VerifyMfaHandlerDeps): IdentityRout
           expires_at: Date;
           idle_expires_at: Date;
           absolute_expires_at: Date;
-          post_now: Date;
         }>(
           `SELECT "id",
                   "token",
                   "mode",
                   "expires_at",
                   "idle_expires_at",
-                  "absolute_expires_at",
-                  ${resolvedNow ? '$3::timestamptz' : 'clock_timestamp()'} AS "post_now"
+                  "absolute_expires_at"
              FROM "sessions"
             WHERE "id" = $1 AND "user_id" = $2
             FOR SHARE`,
-          resolvedNow ? [ch.session_id, ptr.user_id, resolvedNow] : [ch.session_id, ptr.user_id]
+          [ch.session_id, ptr.user_id]
         );
+        const postNow = await sampleAuthoritativeNow(client, now);
         const sess = sessRes.rows[0];
-        if (
-          !sess ||
-          sess.post_now > ch.recovery_expires_at ||
-          sess.post_now >= sess.expires_at ||
-          sess.post_now >= sess.idle_expires_at ||
-          sess.post_now >= sess.absolute_expires_at
-        ) {
+        if (!sess || postNow > ch.recovery_expires_at || isSessionExpiredAt(sess, postNow)) {
           await client.query('ROLLBACK');
           ctx.logStep('verify_mfa_recover_missing_session', performance.now() - started, AuthErrorCode.INVALID_CREDENTIALS, 'rejected');
           return jsonResponse(
@@ -419,7 +405,7 @@ export function createVerifyMfaHandler(deps: VerifyMfaHandlerDeps): IdentityRout
           outcome: 'SUCCESS',
           reasonCode: 'MFA_SESSION_RECOVERED',
           hmacKey: config.emailQuotaHmacKey,
-          occurredAt: sess.post_now,
+          occurredAt: postNow,
         });
 
         await client.query('COMMIT');
@@ -431,7 +417,7 @@ export function createVerifyMfaHandler(deps: VerifyMfaHandlerDeps): IdentityRout
             useSecureCookies,
             mode,
             absoluteExpiresAt: sess.absolute_expires_at,
-            now: sess.post_now,
+            now: postNow,
           }),
           buildExpiredMfaRecoveryCookieHeader(),
         ];
@@ -456,7 +442,7 @@ export function createVerifyMfaHandler(deps: VerifyMfaHandlerDeps): IdentityRout
       }
 
       // action === 'VERIFY'
-      if (ch.status !== 'PENDING' || userRow.tx_now >= ch.expires_at || ch.failed_attempts >= ch.max_attempts) {
+      if (ch.status !== 'PENDING' || ch.failed_attempts >= ch.max_attempts) {
         await client.query('ROLLBACK');
         ctx.logStep('verify_mfa_challenge_closed', performance.now() - started, AuthErrorCode.INVALID_CREDENTIALS, 'rejected');
         return jsonResponse(
@@ -471,11 +457,25 @@ export function createVerifyMfaHandler(deps: VerifyMfaHandlerDeps): IdentityRout
         );
       }
 
+      // Sample authoritative verification time AFTER Layer 8b challenge lock (PR-30-R05)
+      let verifyNow = await sampleAuthoritativeNow(client, now);
+      if (verifyNow >= ch.expires_at) {
+        await client.query('ROLLBACK');
+        ctx.logStep('verify_mfa_challenge_expired', performance.now() - started, AuthErrorCode.INVALID_CREDENTIALS, 'rejected');
+        return jsonResponse(
+          {
+            code: AuthErrorCode.INVALID_CREDENTIALS,
+            message: 'Thử thách xác thực hai lớp đã hết hạn hoặc bị khóa.',
+          },
+          401
+        );
+      }
+
       let codeVerified = false;
       let consumedCodeId: string | null = null;
 
       if (parsedReq.data.method === 'TOTP') {
-        codeVerified = verifyTotpSecretCode(tfRow.secret_encrypted, parsedReq.data.code, userRow.tx_now, config.betterAuthSecret);
+        codeVerified = verifyTotpSecretCode(tfRow.secret_encrypted, parsedReq.data.code, verifyNow, config.betterAuthSecret);
       } else {
         const codeHmac = hashMfaBackupCode(parsedReq.data.code, config.rateLimitHmacSecret);
         // Layer 8c: serialize across concurrent challenges via FOR UPDATE on unused backup code row
@@ -490,6 +490,24 @@ export function createVerifyMfaHandler(deps: VerifyMfaHandlerDeps): IdentityRout
             FOR UPDATE`,
           [ptr.user_id, codeHmac]
         );
+        // Resample authoritative time AFTER Layer 8c backup-code lock and revalidate challenge expiry BEFORE consumption!
+        verifyNow = await sampleAuthoritativeNow(client, now);
+        if (verifyNow >= ch.expires_at) {
+          await client.query('ROLLBACK');
+          ctx.logStep(
+            'verify_mfa_challenge_expired_after_backup_lock',
+            performance.now() - started,
+            AuthErrorCode.INVALID_CREDENTIALS,
+            'rejected'
+          );
+          return jsonResponse(
+            {
+              code: AuthErrorCode.INVALID_CREDENTIALS,
+              message: 'Thử thách xác thực hai lớp đã hết hạn hoặc bị khóa.',
+            },
+            401
+          );
+        }
         const backupRow = backupRes.rows[0];
         if (backupRow) {
           await client.query(
@@ -497,7 +515,7 @@ export function createVerifyMfaHandler(deps: VerifyMfaHandlerDeps): IdentityRout
                 SET "used" = true,
                     "used_at" = $2::timestamptz
               WHERE "id" = $1`,
-            [backupRow.id, userRow.tx_now]
+            [backupRow.id, verifyNow]
           );
           consumedCodeId = backupRow.id;
           codeVerified = true;
@@ -513,7 +531,7 @@ export function createVerifyMfaHandler(deps: VerifyMfaHandlerDeps): IdentityRout
                   "status" = $3,
                   "updated_at" = $4::timestamptz
             WHERE "id" = $1`,
-          [ch.id, nextAttempts, nextStatus, userRow.tx_now]
+          [ch.id, nextAttempts, nextStatus, verifyNow]
         );
         await recordDenialAuditWithSavepoint(client, {
           correlationId: `verify-mfa-deny-${ch.id}`,
@@ -525,7 +543,7 @@ export function createVerifyMfaHandler(deps: VerifyMfaHandlerDeps): IdentityRout
           targetId: ptr.user_id,
           reasonCode: nextStatus === 'FAILED' ? 'MFA_CHALLENGE_LOCKED' : 'INVALID_MFA_CODE',
           hmacKey: config.emailQuotaHmacKey,
-          occurredAt: userRow.tx_now,
+          occurredAt: verifyNow,
         });
         await client.query('COMMIT');
         ctx.logStep('verify_mfa_bad_code', performance.now() - started, AuthErrorCode.INVALID_CREDENTIALS, 'rejected');
@@ -536,11 +554,11 @@ export function createVerifyMfaHandler(deps: VerifyMfaHandlerDeps): IdentityRout
       }
 
       const mode = SessionModeSchema.parse(ch.session_mode);
-      const deadlines = computeSessionDeadlines(mode, userRow.tx_now);
-      const sessionId = generateUUIDv7(userRow.tx_now.getTime());
+      const deadlines = computeSessionDeadlines(mode, verifyNow);
+      const sessionId = generateUUIDv7(verifyNow.getTime());
       const sessionToken = crypto.randomBytes(32).toString('base64url');
       const recoveryExpiresAt = new Date(
-        Math.min(deadlines.expiresAt.getTime(), userRow.tx_now.getTime() + MFA_SESSION_RECOVERY_TTL_SECONDS * 1000)
+        Math.min(deadlines.expiresAt.getTime(), verifyNow.getTime() + MFA_SESSION_RECOVERY_TTL_SECONDS * 1000)
       );
 
       // Layer 9: insert authoritative session row
@@ -559,7 +577,7 @@ export function createVerifyMfaHandler(deps: VerifyMfaHandlerDeps): IdentityRout
           deadlines.expiresAt,
           deadlines.idleExpiresAt,
           deadlines.absoluteExpiresAt,
-          userRow.tx_now,
+          verifyNow,
           ctx.clientIp,
           ctx.request.headers.get('user-agent') ?? null,
         ]
@@ -574,27 +592,26 @@ export function createVerifyMfaHandler(deps: VerifyMfaHandlerDeps): IdentityRout
                 "recovery_expires_at" = $5::timestamptz,
                 "updated_at" = $4::timestamptz
           WHERE "id" = $1`,
-        [ch.id, sessionId, consumedCodeId, userRow.tx_now, recoveryExpiresAt]
+        [ch.id, sessionId, consumedCodeId, verifyNow, recoveryExpiresAt]
       );
 
-      // Post-check invariants using clock_timestamp() after final lock
+      // Post-check invariants using fresh authoritative time after writes (revalidates challenge expiry as well)
       const postRes = await client.query<{
         status: string;
         credential_version: number;
         session_epoch: number;
         password_compromised_at: Date | null;
-        post_now: Date;
       }>(
         `SELECT u."status",
                 u."credential_version",
                 u."session_epoch",
-                a."password_compromised_at",
-                ${resolvedNow ? '$2::timestamptz' : 'clock_timestamp()'} AS "post_now"
+                a."password_compromised_at"
            FROM "users" u
            JOIN "accounts" a ON a."user_id" = u."id" AND a."provider_id" = 'credential' AND a."account_id" = u."id"::text
           WHERE u."id" = $1`,
-        resolvedNow ? [ptr.user_id, resolvedNow] : [ptr.user_id]
+        [ptr.user_id]
       );
+      const postNow = await sampleAuthoritativeNow(client, now);
       const post = postRes.rows[0];
       if (
         !post ||
@@ -602,7 +619,8 @@ export function createVerifyMfaHandler(deps: VerifyMfaHandlerDeps): IdentityRout
         !isUsableAccountStatus(post.status) ||
         post.credential_version !== ch.snapshot_credential_version ||
         post.session_epoch !== ch.snapshot_session_epoch ||
-        post.post_now >= deadlines.expiresAt
+        postNow >= ch.expires_at ||
+        postNow >= deadlines.expiresAt
       ) {
         await client.query('ROLLBACK');
         return jsonResponse(
@@ -623,7 +641,7 @@ export function createVerifyMfaHandler(deps: VerifyMfaHandlerDeps): IdentityRout
         outcome: 'SUCCESS',
         reasonCode: consumedCodeId ? 'BACKUP_CODE_VERIFIED' : 'TOTP_VERIFIED',
         hmacKey: config.emailQuotaHmacKey,
-        occurredAt: post.post_now,
+        occurredAt: postNow,
       });
 
       await client.query('COMMIT');
@@ -635,7 +653,7 @@ export function createVerifyMfaHandler(deps: VerifyMfaHandlerDeps): IdentityRout
           useSecureCookies,
           mode,
           absoluteExpiresAt: deadlines.absoluteExpiresAt,
-          now: post.post_now,
+          now: postNow,
         }),
         buildExpiredMfaRecoveryCookieHeader(),
       ];
