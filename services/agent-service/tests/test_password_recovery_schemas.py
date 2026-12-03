@@ -14,6 +14,7 @@ if str(SERVICE_SRC) not in sys.path:
     sys.path.insert(0, str(SERVICE_SRC))
 
 from schemas.password_recovery import (  # noqa: E402
+    Action,
     InternalCoreAuthorizeActionRequest,
     InternalCoreAuthorizeActionResponse,
     InternalIdentityConfirmResponse,
@@ -163,3 +164,30 @@ def test_response_and_internal_models_validate_aliases() -> None:
         serverTime="2026-11-30T12:00:00.000Z",
     )
     assert ack_resp.last_acked_contiguous_seq == 12
+
+
+def test_core_authorize_models_support_revise_order_and_existing_actions() -> None:
+    expected_actions = {"CREATE_HOLD", "CREATE_ORDER", "CREATE_PAYMENT_INTENT", "REVISE_ORDER"}
+    assert {a.value for a in Action} == expected_actions
+
+    req = InternalCoreAuthorizeActionRequest(
+        sub="user-1",
+        sid="sess-1",
+        sessionEpoch=2,
+        action="REVISE_ORDER",
+    )
+    assert req.action == Action.revise_order
+
+    resp = InternalCoreAuthorizeActionResponse.model_validate(
+        {
+            "code": "ALLOWED",
+            "allowed": True,
+            "action": "REVISE_ORDER",
+            "sub": "user-1",
+            "sid": "sess-1",
+            "authorizedSessionEpoch": 2,
+            "accountStatus": "ACTIVE",
+            "emailVerified": True,
+        }
+    )
+    assert resp.root.action == Action.revise_order

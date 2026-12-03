@@ -7,7 +7,11 @@ export function sha256(value: string | Buffer): string {
 
 // Compare structural catalog data without OIDs, ownership, or row counts. Keep
 // explicit ordering and use the same search_path for PostgreSQL's deparsers.
-export async function inspectMigrationSchema(client: PoolClient, tables: readonly string[]) {
+export async function inspectMigrationSchema(
+  client: PoolClient,
+  tables: readonly string[],
+  routines: readonly string[] = [],
+) {
   const { rows } = await client.query(`
     SELECT c.relname AS name, c.relkind, c.relpersistence, c.relrowsecurity,
            c.relforcerowsecurity, c.relispartition,
@@ -35,5 +39,15 @@ export async function inspectMigrationSchema(client: PoolClient, tables: readonl
     WHERE n.nspname = 'public' AND c.relname = ANY($1::text[])
     ORDER BY c.relname COLLATE "C"
   `, [tables]);
-  return rows.length === 0 ? undefined : sha256(JSON.stringify(rows));
+  if (routines.length === 0) return rows.length === 0 ? undefined : sha256(JSON.stringify(rows));
+
+  const { rows: definitions } = await client.query(`
+    SELECT p.proname AS name, p.prokind AS kind, pg_get_function_identity_arguments(p.oid) AS arguments,
+           CASE WHEN p.prokind <> 'a' THEN pg_get_functiondef(p.oid) END AS definition
+    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public' AND p.proname = ANY($1::text[])
+    ORDER BY p.proname COLLATE "C", pg_get_function_identity_arguments(p.oid) COLLATE "C"
+  `, [routines]);
+  if (rows.length === 0 && definitions.length === 0) return undefined;
+  return sha256(JSON.stringify({ tables: rows, routines: definitions }));
 }

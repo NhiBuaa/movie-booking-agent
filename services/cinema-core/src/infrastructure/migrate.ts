@@ -134,7 +134,7 @@ async function inspectHistory(client: PoolClient, ledger: Awaited<ReturnType<typ
   let missingEarlierVersion = false;
   for (const entry of cinemaCoreMigrationManifest) {
     const row = ledger.rows.get(entry.id);
-    const fingerprint = await inspectMigrationSchema(client, entry.tables);
+    const fingerprint = await inspectMigrationSchema(client, entry.tables, 'routines' in entry ? entry.routines : undefined);
     const legacyLayout = ledger.layout === 'absent' || ledger.layout === 'legacy';
     const unledgeredIdentity = !row && fingerprint && entry.id === identityMigration && legacyLayout;
     if (row || fingerprint) {
@@ -195,18 +195,27 @@ async function validateEvidence(
 }
 
 async function rejectCompetingBookingSchema(client: PoolClient) {
+  const relations = cinemaCoreMigrationManifest.flatMap((entry) => [...entry.tables]);
+  const routines = cinemaCoreMigrationManifest.flatMap((entry) => 'routines' in entry ? [...entry.routines] : []);
   const { rows } = await client.query<{ competing: boolean }>(`
     WITH application_schemas AS (
-      SELECT oid FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'
+      SELECT oid, nspname FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'
     )
     SELECT EXISTS (
       SELECT 1 FROM pg_class c JOIN application_schemas n ON n.oid = c.relnamespace
-      WHERE c.relname = 'core_schema_migrations' OR starts_with(c.relname, 'booking_')
+      LEFT JOIN pg_index i ON i.indexrelid = c.oid
+      LEFT JOIN pg_class indexed ON indexed.oid = i.indrelid
+      WHERE c.relname = 'core_schema_migrations'
+        OR (starts_with(c.relname, 'booking_') AND (
+          n.nspname <> 'public'
+          OR NOT (c.relname = ANY($1::text[]) OR COALESCE(indexed.relname = ANY($1::text[]), false))
+        ))
       UNION ALL
       SELECT 1 FROM pg_proc p JOIN application_schemas n ON n.oid = p.pronamespace
       WHERE starts_with(p.proname, 'booking_')
+        AND (n.nspname <> 'public' OR NOT (p.proname = ANY($2::text[])))
     ) AS competing
-  `);
+  `, [relations, routines]);
   if (rows[0]?.competing) {
     throw new Error('Cinema Core found a competing migration ledger or Booking schema outside the active manifest. Reconcile with the Core owner before continuing.');
   }
@@ -304,7 +313,7 @@ export async function runCinemaCoreMigrations(
         if (existing.has(entry.id)) continue;
         await inTransaction(client, async () => {
           await client.query(statement);
-          if (await inspectMigrationSchema(client, entry.tables) !== entry.schemaFingerprint) {
+          if (await inspectMigrationSchema(client, entry.tables, 'routines' in entry ? entry.routines : undefined) !== entry.schemaFingerprint) {
             throw new Error(`Applied schema fingerprint mismatch for ${entry.id}.`);
           }
           if (entry.id === identityMigration) await verifyRevocationData(client);

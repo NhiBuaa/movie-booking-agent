@@ -11,12 +11,14 @@ import { isSeatUnavailable, toggleSeat, MAX_SEATS_PER_BOOKING } from '../model/b
 import { SeatGrid } from './SeatGrid.tsx';
 import { SeatLegend } from './SeatLegend.tsx';
 import { BookingOrderBar } from './BookingOrderBar.tsx';
+import { CoreBookingPanel } from './CoreBookingPanel.tsx';
 import styles from '../styles/seat-selection-view.module.css';
 
 interface SeatSelectionViewProps {
   initialMovieId?: string;
   initialShowtimeId?: string;
   initialSelectedSeatIds?: string[];
+  coreBookingEnabled?: boolean;
 }
 
 const DEFAULT_SEAT_IDS = ['H7', 'H8'];
@@ -62,7 +64,7 @@ function restoreAvailableSeats(draft: string[], seats: Seat[]): string[] {
   });
 }
 
-export const SeatSelectionView: React.FC<SeatSelectionViewProps> = ({
+const LegacySeatSelectionView: React.FC<SeatSelectionViewProps> = ({
   initialMovieId,
   initialShowtimeId,
   initialSelectedSeatIds = DEFAULT_SEAT_IDS,
@@ -461,4 +463,16 @@ export const SeatSelectionView: React.FC<SeatSelectionViewProps> = ({
       </div>
     </div>
   );
+};
+
+export const SeatSelectionView: React.FC<SeatSelectionViewProps> = (props) => {
+  if (props.coreBookingEnabled) {
+    return (
+      <CoreBookingPanel
+        movieId={props.initialMovieId}
+        showtimeId={props.initialShowtimeId || DEFAULT_SHOWTIME_FIXTURE.showtimeId}
+      />
+    );
+  }
+  return <LegacySeatSelectionView {...props} />;
 };

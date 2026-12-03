@@ -1,0 +1,234 @@
+.panelRoot {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  max-width: var(--page-max-width);
+  margin: 0 auto;
+  padding: 16px var(--page-padding-x);
+  color: var(--color-bianco-ferrari);
+}
+
+.card {
+  background-color: var(--color-notte-profonda);
+  border: 1px solid var(--color-grafite);
+  border-radius: var(--radius-sharp);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cardHeader {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  border-bottom: 1px solid var(--color-grafite);
+  padding-bottom: 12px;
+}
+
+.kicker {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--color-fumo);
+}
+
+.heading {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--color-bianco-ferrari);
+  margin: 0;
+}
+
+.statusBadge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border: 1px solid var(--color-grafite);
+  background-color: var(--color-carbone-nero);
+  color: var(--color-bianco-ferrari);
+  border-radius: var(--radius-sharp);
+}
+
+.statusOpen {
+  border-color: var(--color-rosso-corsa);
+  color: var(--color-bianco-ferrari);
+  background-color: rgba(218, 41, 28, 0.16);
+}
+
+.noticeBanner {
+  border: 1px solid var(--color-rosso-corsa);
+  background-color: rgba(218, 41, 28, 0.12);
+  padding: 12px 16px;
+  border-radius: var(--radius-sharp);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.infoBanner {
+  border: 1px solid var(--color-grafite);
+  background-color: var(--color-carbone-nero);
+  padding: 12px 16px;
+  border-radius: var(--radius-sharp);
+  font-size: 13px;
+  color: var(--color-fumo);
+  line-height: 1.5;
+}
+
+.lineList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lineRow {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  background-color: var(--color-carbone-nero);
+  border: 1px solid var(--color-grafite);
+  font-size: 14px;
+}
+
+.totalRow {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-grafite);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.totalPayable {
+  font-size: 22px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-bianco-ferrari);
+}
+
+.checkboxLabel {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--color-bianco-ferrari);
+  cursor: pointer;
+}
+
+.checkboxLabel input {
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  margin-top: 2px;
+  accent-color: var(--color-rosso-corsa);
+}
+
+.actionsRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+
+.primaryBtn {
+  min-height: 44px;
+  padding: 0 20px;
+  background-color: var(--color-rosso-corsa);
+  color: var(--color-bianco-ferrari);
+  border: 1px solid var(--color-rosso-corsa);
+  border-radius: var(--radius-sharp);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
+.primaryBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.secondaryBtn {
+  min-height: 44px;
+  padding: 0 18px;
+  background-color: var(--color-carbone-nero);
+  color: var(--color-bianco-ferrari);
+  border: 1px solid var(--color-grafite);
+  border-radius: var(--radius-sharp);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
+.secondaryBtn:hover:not(:disabled) {
+  border-color: var(--color-bianco-ferrari);
+}
+
+.primaryBtn:focus-visible,
+.secondaryBtn:focus-visible,
+.checkboxLabel input:focus-visible {
+  outline: 2px solid var(--color-bianco-ferrari);
+  outline-offset: 2px;
+}
+
+.metaGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.metaItem {
+  padding: 10px 12px;
+  background-color: var(--color-carbone-nero);
+  border: 1px solid var(--color-grafite);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.metaLabel {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--color-fumo);
+}
+
+.metaValue {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-bianco-ferrari);
+  word-break: break-word;
+}

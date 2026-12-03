@@ -954,8 +954,18 @@ export const CoreWriteActionSchema = z.enum([
   'CREATE_HOLD',
   'CREATE_ORDER',
   'CREATE_PAYMENT_INTENT',
+  'REVISE_ORDER',
 ]);
 export type CoreWriteAction = z.infer<typeof CoreWriteActionSchema>;
+
+export function isCoreWriteAction(action: CoreTransactionAction): action is CoreWriteAction {
+  return (
+    action === 'CREATE_HOLD' ||
+    action === 'CREATE_ORDER' ||
+    action === 'CREATE_PAYMENT_INTENT' ||
+    action === 'REVISE_ORDER'
+  );
+}
 
 export const InternalCoreAuthorizeActionRequestSchema = z.object({
   sub: z.string().min(1),
@@ -1354,8 +1364,7 @@ export function evaluateCoreAccountEntitlement(
         | 'ACCOUNT_ACTION_RESTRICTED'
         | 'AUTH_VERIFICATION_DEGRADED';
     } {
-  const isWriteAction =
-    action === 'CREATE_HOLD' || action === 'CREATE_ORDER' || action === 'CREATE_PAYMENT_INTENT';
+  const isWriteAction = isCoreWriteAction(action);
 
   if (isWriteAction) {
     if (!identityLiveDecision) {
@@ -1393,6 +1402,9 @@ export function evaluateCoreAccountEntitlement(
   }
   if (claims.accountStatus === 'LOCKED' || claims.accountStatus === 'DELETED') {
     return { allowed: false, status: 403, code: 'FORBIDDEN' };
+  }
+  if (action === 'CANCEL_OWNED_HOLD' && !claims.emailVerified) {
+    return { allowed: false, status: 403, code: 'EMAIL_VERIFICATION_REQUIRED' };
   }
   return { allowed: true };
 }
@@ -1437,11 +1449,7 @@ export function evaluateCoreGuardPrecedence(input: {
   }
 
   let parsedLive: InternalCoreAuthorizeActionResponse | undefined;
-  if (
-    input.action === 'CREATE_HOLD' ||
-    input.action === 'CREATE_ORDER' ||
-    input.action === 'CREATE_PAYMENT_INTENT'
-  ) {
+  if (isCoreWriteAction(input.action)) {
     if (!input.identityAuthorizeCall || !input.identityAuthorizeCall.reachable) {
       return { allowed: false, status: 503, code: 'AUTH_VERIFICATION_DEGRADED' };
     }
@@ -2365,6 +2373,68 @@ export const PASSWORD_RECOVERY_CORE_AUTHORIZE_FIXTURES = [
     expectedAllowed: false,
     expectedStatus: 403 as const,
     expectedCode: 'ACCOUNT_ACTION_RESTRICTED' as const,
+  },
+  {
+    name: 'REVISE_ORDER hợp lệ qua Identity -> ALLOWED',
+    input: {
+      claimsValid: true,
+      localRevoked: false,
+      localFreshnessHealthy: true,
+      action: 'REVISE_ORDER' as const,
+      claims: {
+        iss: 'https://identity.internal',
+        aud: 'cinema-core' as const,
+        sub: 'user-a',
+        sid: 'sid-a1',
+        sessionEpoch: 2,
+        claimVersion: 1 as const,
+        accountStatus: 'ACTIVE' as const,
+        emailVerified: true,
+        iat: 1_764_400_000,
+        exp: 1_764_400_120,
+      },
+      resourceOwnerUserId: 'user-a',
+      identityAuthorizeCall: {
+        reachable: true as const,
+        httpStatus: 200,
+        rawResponse: {
+          code: 'ALLOWED',
+          allowed: true,
+          action: 'REVISE_ORDER',
+          sub: 'user-a',
+          sid: 'sid-a1',
+          authorizedSessionEpoch: 2,
+          accountStatus: 'ACTIVE',
+          emailVerified: true,
+        },
+      },
+    },
+    expectedAllowed: true,
+  },
+  {
+    name: 'CANCEL_OWNED_HOLD chưa xác minh email -> 403 EMAIL_VERIFICATION_REQUIRED',
+    input: {
+      claimsValid: true,
+      localRevoked: false,
+      localFreshnessHealthy: true,
+      action: 'CANCEL_OWNED_HOLD' as const,
+      claims: {
+        iss: 'https://identity.internal',
+        aud: 'cinema-core' as const,
+        sub: 'user-a',
+        sid: 'sid-a1',
+        sessionEpoch: 2,
+        claimVersion: 1 as const,
+        accountStatus: 'ACTIVE' as const,
+        emailVerified: false,
+        iat: 1_764_400_000,
+        exp: 1_764_400_120,
+      },
+      resourceOwnerUserId: 'user-a',
+    },
+    expectedAllowed: false,
+    expectedStatus: 403 as const,
+    expectedCode: 'EMAIL_VERIFICATION_REQUIRED' as const,
   },
 ] as const;
 

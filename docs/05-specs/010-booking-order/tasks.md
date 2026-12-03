@@ -12,7 +12,7 @@ description: "Danh sách công việc triển khai B-01 Lập đơn đặt vé"
 
 ## Phase 1 — Chuẩn bị
 
-- [ ] T001 Đối chiếu base PR, main và checkout triển khai theo R10 trong `docs/05-specs/010-booking-order/plan.md`. Xác nhận vị trí HTTP, phiên bản Zod, schema/runner Core, migration kế tiếp và A-05 R5/R9 ở đúng SHA. Nhận D06, đối chiếu thứ tự #39 → #38 và chốt owner/worktree. Ghi SHA main, source, CI/review #39 và SHA thực thi trong PR. Nếu cần đồng bộ nhánh, dùng quyền được giao cho bước đó.
+- [ ] T001 Đối chiếu base PR, main và checkout triển khai theo R10 trong `docs/05-specs/010-booking-order/plan.md`. Xác nhận vị trí HTTP, phiên bản Zod, schema/runner Core, migration kế tiếp và A-05 R5/R9 ở đúng SHA. Nhận D06, đối chiếu nền hiệu chỉnh #40 đã được chấp nhận → #38 và chốt owner/worktree. Ghi SHA main, source, CI/review #40 và SHA thực thi trong PR. Nếu cần đồng bộ nhánh, dùng quyền được giao cho bước đó.
 - [ ] T002 [P] Chuẩn bị môi trường kiểm thử riêng theo `docs/05-specs/010-booking-order/quickstart.md`, dùng `services/cinema-core/tests/fixtures/booking.ts` cho hai phòng, Sweetbox, suất, hồ sơ giá và cây dữ liệu thử. Cô lập PostgreSQL/Redis, audit, Identity và ID thử. Với thao tác thủ công, dùng một stack theo hướng dẫn Compose.
 - [ ] T003 [P] Đối chiếu đầu vào có thẩm quyền trong `docs/05-specs/010-booking-order/sources.md` và `services/cinema-core/README.md`: giá/ưu đãi M-02, phòng/suất M-03/M-04, combo M-08/M-09, voucher L-02/M-10 và chủ sở hữu B-05/B-06. Ghi owner, dữ liệu còn thiếu, bằng chứng xuất bản có phiên bản và điều kiện chặn mở luồng thật trong PR.
 

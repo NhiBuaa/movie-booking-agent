@@ -8,6 +8,7 @@ import pg from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as migrations from '../../src/infrastructure/migrate.ts';
 import { inspectMigrationSchema } from '../../src/infrastructure/migration-schema.ts';
+import { seedIsolatedBookingDatabase, TEST_IDS } from '../fixtures/booking.ts';
 
 // Fixtures reproduce the old deploy paths using the exact historical SQL and independently
 // pinned checksums. They do not share the candidate engine's ledger or inference.
@@ -16,10 +17,13 @@ const history = [
   ['0002_search_work.sql', '679d51274e2e7c080f63898668a1b8905d38cf1933288f5b8f624897ae188b85'],
   ['0003_discovery_preferences.sql', 'aa4d16f7d9533cea96a44166e0345bb4f0bbe75a230509d3a2459edbfba29a3f'],
   ['0004_identity_revocations.sql', 'deaf595b36e2a98098cb11192c1ce50e18795c8066a6a49377d436a62058cab6'],
+  ['0005_booking_order_schema.sql', '568bc5f0ff020991d70ecb2ec291e3b0f6c9d44204d2fc535f067292fd18c7f6'],
 ] as const;
 
 const runDocker = promisify(execFile);
 const productionImage = process.env.CINEMA_CORE_MIGRATION_TEST_IMAGE;
+const foundationBase = 'd21f50dd62d405e0150eaa45e005311e46df2eb0';
+const foundationImage = process.env.CINEMA_CORE_MIGRATION_FOUNDATION_IMAGE;
 const rollbackImage = process.env.CINEMA_CORE_MIGRATION_ROLLBACK_IMAGE;
 const rollbackBase = 'c45b6b588f6e1615383afa5d72cb3408b92df2ad';
 
@@ -34,7 +38,7 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
 
   beforeAll(async () => {
     let postgres = new PostgreSqlContainer('postgres:16-alpine');
-    if (productionImage || rollbackImage) {
+    if (productionImage || rollbackImage || foundationImage) {
       network = await new Network().start();
       postgres = postgres.withNetwork(network).withNetworkAliases('core-db');
     }
@@ -139,7 +143,7 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
     return (await pool.query('SELECT id, version, checksum, applied_at, adopted_at, legacy_source FROM schema_migrations ORDER BY version')).rows;
   }
 
-  it('MIG-01/14 applies all four pinned migrations in order and replays as a no-op', async () => {
+  it('MIG-01/14 applies all five pinned migrations in order and replays as a no-op', async () => {
     await migrations.runCinemaCoreMigrations(connectionString);
     const rows = await ledger();
     await migrations.assertCinemaCoreSchema(pool);
@@ -216,12 +220,21 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
   });
 
   it.each([false, true])('M13 upgrades the exact #39 ledger without reapplying SQL (adopted 0004: %s)', async (adopted) => {
-    await migrations.runCinemaCoreMigrations(pool);
+    await legacy([1, 2, 3, 4]);
     await pool.query(`
-      ALTER TABLE schema_migrations DROP CONSTRAINT schema_migrations_adoption_chk, DROP COLUMN adopted_at,
-        ALTER COLUMN applied_at SET NOT NULL;
+      ALTER TABLE schema_migrations ADD COLUMN version integer, ADD COLUMN checksum text, ADD COLUMN legacy_source text;
       UPDATE schema_migrations SET applied_at = '2025-04-01Z';
     `);
+    for (const [index, [id, checksum]] of history.slice(0, 4).entries()) {
+      await pool.query(`INSERT INTO schema_migrations (id, version, checksum, applied_at)
+        VALUES ($1, $2, $3, '2025-04-01Z') ON CONFLICT (id)
+        DO UPDATE SET version = excluded.version, checksum = excluded.checksum`, [id, index + 1, checksum]);
+    }
+    await pool.query(`ALTER TABLE schema_migrations
+      ALTER COLUMN version SET NOT NULL, ALTER COLUMN checksum SET NOT NULL,
+      ADD CONSTRAINT schema_migrations_version_key UNIQUE (version),
+      ADD CONSTRAINT schema_migrations_version_chk CHECK (version > 0),
+      ADD CONSTRAINT schema_migrations_checksum_chk CHECK (checksum ~ '^[0-9a-f]{64}$')`);
     const proof = evidence([4]);
     if (adopted) {
       await pool.query('UPDATE schema_migrations SET legacy_source = $1 WHERE version = 4', [proof.migrations[0].source]);
@@ -229,7 +242,7 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
     }
     const before = await readIdentityHistory();
     await expect(migrations.assertCinemaCoreSchema(pool)).rejects.toThrow(/incompatible/i);
-    expect(await migrations.runCinemaCoreMigrations(pool, adopted ? proof : undefined)).toEqual([]);
+    expect(await migrations.runCinemaCoreMigrations(pool, adopted ? proof : undefined)).toEqual([history[4][0]]);
     const rows = await ledger();
     expect(rows.slice(0, 3).map((row) => row.applied_at.toISOString())).toEqual(Array(3).fill('2025-04-01T00:00:00.000Z'));
     const identity = rows[3];
@@ -245,7 +258,7 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
     expect(await readIdentityHistory()).toEqual(before);
   });
 
-  it.each(['core_schema_migrations', 'booking_orders'])('M05 blocks an out-of-manifest %s on both entry points', async (name) => {
+  it.each(['core_schema_migrations', 'booking_untracked'])('M05 blocks an out-of-manifest %s on both entry points', async (name) => {
     await migrations.runCinemaCoreMigrations(pool);
     const before = await ledger();
     await pool.query(`CREATE TABLE public.${name} (marker text); INSERT INTO public.${name} VALUES ('preserve');`);
@@ -484,13 +497,14 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
       migrations.runCinemaCoreMigrations(pool),
       migrations.runCinemaCoreMigrations(pool),
     ]);
-    expect(results.map((ids) => ids.length).sort()).toEqual([0, 4]);
-    expect(await ledger()).toHaveLength(4);
+    expect(results.map((ids) => ids.length).sort()).toEqual([0, history.length]);
+    expect(await ledger()).toHaveLength(history.length);
   });
 
   it.each([
     ['first schema migration', 'cinemas', []],
     ['Identity DDL and singleton insert', 'core_revocation_sync_state', [1, 2, 3]],
+    ['Booking tables and triggers', 'booking_orders', [1, 2, 3, 4]],
   ] as const)('MIG-08 rolls back %s if ledger insertion fails', async (_description, table, preceding) => {
     const versions = [...preceding];
     await legacy(versions);
@@ -498,18 +512,18 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
     const client = await pool.connect();
     const query = client.query.bind(client);
     const intercept = vi.spyOn(client, 'query').mockImplementation(((sql: string, ...params: unknown[]) => {
-      if (/INSERT INTO public\.schema_migrations/i.test(sql)) {
+      if (/INSERT INTO public\.schema_migrations \(id, version, checksum, applied_at\)/i.test(sql)) {
         return query("SELECT nonexistent_migration_test_column");
       }
       return Reflect.apply(query, client, [sql, ...params]);
     }) as typeof client.query);
     vi.spyOn(pool, 'connect').mockImplementationOnce((() => Promise.resolve(client)) as typeof pool.connect);
-    await expect(migrations.runCinemaCoreMigrations(pool, proof)).rejects.toThrow();
+    await expect(migrations.runCinemaCoreMigrations(pool, proof)).rejects.toThrow(/nonexistent_migration_test_column/);
     intercept.mockRestore();
     expect((await pool.query("SELECT to_regclass($1) AS relation", [`public.${table}`])).rows)
       .toEqual([{ relation: null }]);
     expect((await ledger()).map(({ version }) => version)).toEqual(versions);
-    expect(await migrations.runCinemaCoreMigrations(pool)).toHaveLength(4 - versions.length);
+    expect(await migrations.runCinemaCoreMigrations(pool)).toHaveLength(history.length - versions.length);
   });
 
   it('MIG-09 checks the persisted ledger on retry after a lost commit response', async () => {
@@ -527,7 +541,7 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
     await expect(migrations.runCinemaCoreMigrations(pool)).rejects.toThrow(/commit outcome/i);
     expect((await ledger()).map(({ version }) => version)).toEqual([1]);
     expect(await migrations.runCinemaCoreMigrations(pool)).toEqual(history.slice(1).map(([id]) => id));
-    expect(await ledger()).toHaveLength(4);
+    expect(await ledger()).toHaveLength(history.length);
   });
 
   it('MIG-11 checks schema with a read-only role and refuses missing schema without applying it', async () => {
@@ -602,9 +616,9 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
       CINEMA_CORE_MIGRATION_DATABASE_URL: migratorUrl.toString(),
       CINEMA_CORE_RUNTIME_DB_ROLE: 'core_runtime',
     };
-    expect((await runImage(migrationArgs, migrationVariables)).stdout).toContain(history[3][0]);
+    expect((await runImage(migrationArgs, migrationVariables)).stdout).toContain(history[4][0]);
     expect((await runImage(migrationArgs, migrationVariables)).stdout).toContain('Migrations applied: []');
-    expect(await ledger()).toHaveLength(4);
+    expect(await ledger()).toHaveLength(history.length);
     expect((await pool.query("SELECT tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = 'schema_migrations'")).rows)
       .toEqual([{ tableowner: 'core_migration_login' }]);
     expect((await pool.query('SELECT count(*)::int AS count FROM public.cinemas')).rows).toEqual([{ count: 0 }]);
@@ -694,6 +708,177 @@ describe('B-01 T005 — shared Cinema Core migration foundation', () => {
     expect((await pool.query('SELECT * FROM cinemas')).rows).toEqual(cinemas);
     console.info('MIG-12 rollback binary passed the Discovery probe and pre/post persistence checks.');
   }, 120_000);
+
+  it('MIG-14 stops on the retired Booking ledger without changing either history or data', async () => {
+    await pool.query(`CREATE TABLE public.core_schema_migrations (version text PRIMARY KEY);
+      INSERT INTO public.core_schema_migrations VALUES ('0005')`);
+    await expect(migrations.runCinemaCoreMigrations(pool)).rejects.toThrow(/competing migration ledger/i);
+    expect((await pool.query('SELECT * FROM public.core_schema_migrations')).rows).toEqual([{ version: '0005' }]);
+    expect((await pool.query("SELECT to_regclass('public.schema_migrations') AS ledger")).rows)
+      .toEqual([{ ledger: null }]);
+  });
+
+  it('MIG-14 rejects a changed Booking trigger function even with the original trigger and ledger', async () => {
+    await migrations.runCinemaCoreMigrations(pool);
+    await pool.query(`CREATE OR REPLACE FUNCTION public.booking_guard_immutable_hold_window()
+      RETURNS trigger AS $$ BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql`);
+    const historyBefore = await ledger();
+    await expect(migrations.assertCinemaCoreSchema(pool)).rejects.toThrow(/fingerprint.*0005/i);
+    await expect(migrations.runCinemaCoreMigrations(pool)).rejects.toThrow(/fingerprint.*0005/i);
+    expect(await ledger()).toEqual(historyBefore);
+  });
+
+  it('MIG-14 rejects untracked Booking functions before creating the ledger', async () => {
+    await pool.query(`CREATE FUNCTION public.booking_guard_immutable_hold_window()
+      RETURNS trigger AS $$ BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql`);
+    await expect(migrations.runCinemaCoreMigrations(pool)).rejects.toThrow(/fingerprint.*0005/i);
+    expect((await pool.query("SELECT to_regclass('public.schema_migrations') AS ledger")).rows)
+      .toEqual([{ ledger: null }]);
+  });
+
+  it.skipIf(!foundationImage)('MIG-14 adds only 0005 to a DB provisioned by the accepted Core foundation', async () => {
+    const { stdout } = await runDocker('docker', [
+      'image', 'inspect', foundationImage!, '--format',
+      '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}',
+    ]);
+    const [imageId, revision] = stdout.trim().split(/\s+/);
+    expect(imageId).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(revision).toBe(foundationBase);
+
+    const ownerUrl = new URL(connectionString);
+    ownerUrl.host = 'core-db:5432';
+    const runtimeRole = 'fixture_booking_upgrade';
+    await pool.query(`CREATE ROLE ${runtimeRole} LOGIN PASSWORD 'local_fixture_role'`);
+    await runDocker('docker', ['run', '--rm', '--network', network!.getName(),
+      '--env', 'CINEMA_CORE_MIGRATION_DATABASE_URL', '--env', 'CINEMA_CORE_RUNTIME_DB_ROLE',
+      imageId, 'node', 'dist/db/migrate.js'], {
+      env: { ...process.env, CINEMA_CORE_MIGRATION_DATABASE_URL: ownerUrl.toString(), CINEMA_CORE_RUNTIME_DB_ROLE: runtimeRole },
+    });
+    const prior = await ledger();
+    expect(prior.map(({ version }) => version)).toEqual([1, 2, 3, 4]);
+    await seedIdentityHistory();
+    await pool.query('UPDATE core_revocation_sync_state SET last_applied_source_seq = 12, last_acked_to_identity_seq = 11, target_source_watermark = 13');
+    await pool.query("INSERT INTO cinemas (cinema_id, slug, name, city, address) VALUES ('upgrade', 'upgrade', 'Preserved Cinema', 'City', 'Address')");
+    const identity = await readIdentityHistory();
+
+    expect(await migrations.runCinemaCoreMigrations(pool, undefined, { runtimeRole })).toEqual([history[4][0]]);
+    const upgraded = await ledger();
+    expect(upgraded.slice(0, 4)).toEqual(prior);
+    expect(upgraded[4]).toMatchObject({ id: history[4][0], version: 5, checksum: history[4][1] });
+    expect(await readIdentityHistory()).toEqual(identity);
+    expect((await pool.query("SELECT name FROM public.cinemas WHERE cinema_id = 'upgrade'")).rows)
+      .toEqual([{ name: 'Preserved Cinema' }]);
+    expect(await migrations.runCinemaCoreMigrations(pool)).toEqual([]);
+
+    const runtimeUrl = new URL(connectionString);
+    runtimeUrl.username = runtimeRole;
+    runtimeUrl.password = 'local_fixture_role';
+    const runtimePool = new pg.Pool({ connectionString: runtimeUrl.toString() });
+    try {
+      await migrations.assertCinemaCoreSchema(runtimePool, runtimeRole);
+      await seedIsolatedBookingDatabase(runtimePool, { seedVouchers: true });
+      expect((await runtimePool.query('SELECT layout_id FROM public.booking_seat_layouts')).rowCount).toBeGreaterThan(0);
+      await expect(runtimePool.query('DELETE FROM public.schema_migrations')).rejects.toMatchObject({ code: '42501' });
+    } finally {
+      await runtimePool.end();
+    }
+    console.info(`MIG-14 upgrade: foundation=${revision} image=${imageId}; applied only 0005.`);
+  });
+
+  it('T011 enforces the Booking constraints and triggers after MIG-14', async () => {
+    await migrations.runCinemaCoreMigrations(pool);
+    await seedIsolatedBookingDatabase(pool, { seedVouchers: true });
+    // 1. Sweetbox pair rejects non-sweetbox seat or duplicate seat in same pair
+    await expect(
+      pool.query(
+        `INSERT INTO booking_sweetbox_pairs (layout_id, pair_id, first_seat_id, second_seat_id)
+         VALUES ($1, 'bad-pair', 'H1', 'H1')`,
+        [TEST_IDS.layout64v1]
+      )
+    ).rejects.toThrow(/booking_sweetbox_pairs_distinct_chk/i);
+
+    await expect(
+      pool.query(
+        `INSERT INTO booking_sweetbox_pairs (layout_id, pair_id, first_seat_id, second_seat_id)
+         VALUES ($1, 'bad-type-pair', 'A1', 'A2')`,
+        [TEST_IDS.layout64v1]
+      )
+    ).rejects.toThrow(/sweetbox seats/i);
+
+    // 2. Seat hold enforces 1..6 count, immutable window trigger, and max 1 ACTIVE per subject
+    await expect(
+      pool.query(
+        `INSERT INTO booking_seat_holds (hold_id, subject_user_id, showtime_id, seat_count)
+         VALUES ('hold-0', $1, $2, 7)`,
+        [TEST_IDS.subjectAlice, TEST_IDS.showtimeActive64]
+      )
+    ).rejects.toThrow(/booking_seat_holds_count_chk/i);
+
+    await pool.query(
+      `INSERT INTO booking_seat_holds (hold_id, subject_user_id, showtime_id, seat_count, status)
+       VALUES ('hold-alice-1', $1, $2, 2, 'ACTIVE')`,
+      [TEST_IDS.subjectAlice, TEST_IDS.showtimeActive64]
+    );
+
+    await expect(
+      pool.query(
+        `INSERT INTO booking_seat_holds (hold_id, subject_user_id, showtime_id, seat_count, status)
+         VALUES ('hold-alice-2', $1, $2, 1, 'ACTIVE')`,
+        [TEST_IDS.subjectAlice, TEST_IDS.showtimeActive96]
+      )
+    ).rejects.toThrow(/booking_seat_holds_one_active_per_subject_uidx/i);
+
+    await expect(
+      pool.query(
+        `UPDATE booking_seat_holds SET expires_at = expires_at + interval '60 seconds' WHERE hold_id = 'hold-alice-1'`
+      )
+    ).rejects.toThrow(/immutable/i);
+
+    // 3. Layout version on showtime cannot change while ACTIVE hold exists
+    await expect(
+      pool.query(
+        `UPDATE booking_showtimes SET layout_version = 2 WHERE showtime_id = $1`,
+        [TEST_IDS.showtimeActive64]
+      )
+    ).rejects.toThrow(/immutable while active holds or tickets exist/i);
+
+    // 4. Ticket allocation cannot be overwritten or deleted by hold paths
+    await pool.query(
+      `INSERT INTO booking_showtime_seat_allocations (showtime_id, seat_id, allocation_type, hold_id, ticket_id, expires_at)
+       VALUES ($1, 'A5', 'TICKET', NULL, 'ticket-sold-1', NULL)`,
+      [TEST_IDS.showtimeActive64]
+    );
+    await expect(
+      pool.query(
+        `UPDATE booking_showtime_seat_allocations SET allocation_type = 'HOLD', hold_id = 'hold-alice-1', ticket_id = NULL, expires_at = clock_timestamp() + interval '300 seconds'
+         WHERE showtime_id = $1 AND seat_id = 'A5'`,
+        [TEST_IDS.showtimeActive64]
+      )
+    ).rejects.toThrow(/Ticket seat allocation is immutable/i);
+
+    // 5. Personal voucher requires owner_user_id
+    await expect(
+      pool.query(
+        `INSERT INTO booking_vouchers (
+           voucher_id, code, owner_user_id, is_personal, discount_kind, discount_value,
+           total_quota, valid_from_utc, valid_until_utc
+         ) VALUES ('v-bad-personal', 'BADPERS', NULL, true, 'FIXED', 10000, 1, clock_timestamp(), clock_timestamp() + interval '1 day')`
+      )
+    ).rejects.toThrow(/booking_vouchers_personal_owner_chk/i);
+
+    // 6. Idempotency trigger prevents early delete of PROCESSING or unexpired terminal records
+    const opId = '0193f4b2-7c40-7a10-8123-0123456789ab';
+    await pool.query(
+      `INSERT INTO booking_idempotency_records (
+         subject_user_id, operation_type, operation_id, request_hash, status, owner_instance_id,
+         locked_until, issued_at, admission_until
+       ) VALUES ($1, 'CREATE_ORDER', $2, 'hash1', 'PROCESSING', 'inst-1', clock_timestamp() + interval '30 seconds', clock_timestamp(), clock_timestamp() + interval '24 hours')`,
+      [TEST_IDS.subjectAlice, opId]
+    );
+    await expect(
+      pool.query(`DELETE FROM booking_idempotency_records WHERE operation_id = $1`, [opId])
+    ).rejects.toThrow(/Cannot cleanup PROCESSING or unexpired/i);
+  });
 
   it('MIG-13 preserves the old Discovery ledger reader and Identity data on engine replay', async () => {
     await legacy([1, 2, 3, 4]);
