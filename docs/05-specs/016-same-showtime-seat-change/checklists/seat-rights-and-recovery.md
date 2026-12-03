@@ -1,7 +1,7 @@
 # Checklist yêu cầu về quyền ghế và phục hồi — B-09
 
 - **Mục đích** Giúp reviewer rà yêu cầu nghiệp vụ rủi ro cao ở gate Spec.
-- **Ngày tạo** 2026-12-03 · **Phiên bản** 0.1 · **Trạng thái** Bản thảo chờ reviewer
+- **Ngày tạo** 2026-12-03 · **Phiên bản** 0.3 · **Trạng thái** Bản thảo chờ reviewer
 - **Phạm vi** Đổi một phần/toàn bộ, tranh chấp quyền và phục hồi trên ba kênh.
 - **Nguồn** [Đặc tả B-09](../spec.md) và [NFR-COR-01/NFR-DUR-01/NFR-DR-01](../../nfr/recovery-and-correctness.md).
 
@@ -9,21 +9,22 @@ Reviewer đánh dấu từng mục khi nội dung yêu cầu đã đáp ứng c�
 
 ## Quyền ghế và phạm vi
 
-- [ ] CHK001 Yêu cầu có mô tả cùng suất, cùng số lượng/loại, cả cặp Sweetbox, lựa chọn một phần và ánh xạ đúng nội dung đã xác nhận trên cả ba kênh? [Độ rõ, FR-001–FR-004]
+- [ ] CHK001 Yêu cầu có mô tả cùng suất, cùng số lượng/loại, cả cặp Sweetbox, lựa chọn một phần và ánh xạ một-một của nội dung đã xác nhận trên cả ba kênh? [Độ rõ, FR-001–FR-004, AC-20–AC-21, SC-001–SC-002]
 - [ ] CHK002 Yêu cầu có phân biệt vé gốc, vé thay thế và lượt đổi của cặp, kể cả khi hai lệnh khác mã tranh cùng vé? [Tính nhất quán, FR-004, AC-09]
 - [ ] CHK003 Yêu cầu có nêu đủ tiền thực trả, phân bổ ưu đãi, combo, điểm và ca vé 0đ? [Độ đầy đủ, FR-006, AC-04]
-- [ ] CHK004 Yêu cầu có phân biệt quyền nguồn, quyền đích, phần ngoài tập, QR lưu và quyền hiện hành ở B-07/O-01/O-05? Phần còn mở về bản QR cũ đã được chủ sản phẩm chốt? [Tính nhất quán, FR-008, AC-13, OPEN-05/QR]
-- [ ] CHK005 Yêu cầu có chốt việc dành riêng ghế đích hay cạnh tranh khi xác nhận, với TTL được duyệt nếu dùng giữ ghế? [Khoảng trống, OPEN-05/HOLD]
+- [ ] CHK004 Yêu cầu có phân biệt quyền nguồn, quyền đích, phần ngoài tập, QR lưu và quyền hiện hành ở B-07/O-01/O-05? Quy tắc về QR cũ có khớp quyết định [OPEN-05/QR](../spec.md#làm-rõ-yêu-cầu)? [Tính nhất quán, FR-008, AC-13]
+- [ ] CHK005 Yêu cầu có chốt việc dành riêng ghế đích hay cạnh tranh khi xác nhận, với TTL được duyệt nếu dùng giữ ghế? [Độ rõ, FR-002, AC-03, AC-08, quyết định OPEN-05/HOLD]
 
 ## Cạnh tranh và mốc nghiệp vụ
 
 - [ ] CHK006 Điều kiện xác nhận có nêu đúng chủ, trạng thái vé/suất, quyền ghế đích và các ca trước, đúng, sau T−30, kể cả khi chờ tranh chấp? [Khả năng đo, FR-003, AC-05–AC-07]
-- [ ] CHK007 Các ca lỗi trước ghi nhận và tranh B-02/B-06 hoặc B-09 khác có kết quả quan sát cho toàn bộ quyền nguồn/đích, lượt và thông báo? [Độ bao phủ, FR-005, AC-08–AC-09]
+- [ ] CHK007 Các ca lỗi trước ghi nhận và tranh B-02/B-06 hoặc B-09 khác có kết quả quan sát cho toàn bộ quyền nguồn/đích, lượt và thông báo? [Độ bao phủ, FR-005, AC-08–AC-09, AC-20–AC-21]
 - [ ] CHK008 Đặc tả có tách các thứ tự hợp lệ ở điểm giao soát, hủy vé và hủy suất, gồm mở lại sau từ chối lẫn phần ghế ngoài tập? [Tính nhất quán, FR-005, FR-007–FR-008, AC-07, AC-10–AC-13]
 
 ## Gửi lặp, phục hồi và thông báo
 
 - [ ] CHK009 Yêu cầu có đủ cùng mã/cùng nội dung, cùng mã/khác nội dung, tra cứu đúng quyền, còn xử lý và chưa rõ sau mất phản hồi hoặc đổi kênh? [Độ bao phủ, FR-009–FR-010, AC-14–AC-17]
-- [ ] CHK010 Yêu cầu có tách kết quả thao tác lịch sử khỏi quyền hiện hành, và nêu cách tránh khẳng định thành công thiếu căn cứ? [Độ rõ, AC-12, AC-15–AC-17]
-- [ ] CHK011 Yêu cầu có nêu lỗi N-01 và gửi lặp mà không thay đổi quyền/lượt, đồng thời tách restart ứng dụng khỏi bài mất Core DB? [Độ bao phủ, AC-18–AC-19]
-- [ ] CHK012 Bộ nghiệm thu có ca thành công, từ chối đúng, 0 vi phạm, kết quả lưu và tác dụng phụ, cùng điều kiện dữ liệu thử cô lập? [Khả năng đo, SC-001–SC-005]
+- [ ] CHK010 Yêu cầu có tách kết quả thao tác lịch sử khỏi quyền hiện hành, và nêu rõ Core quyết định, ứng dụng/BFF xác minh bằng chứng theo Constitution, Buaa chỉ báo thành công sau xác minh? [Độ rõ, FR-010, AC-12, AC-15, AC-17, AC-22, SC-006]
+- [ ] CHK011 Yêu cầu có nêu lỗi N-01 và gửi lặp mà không thay đổi quyền/lượt, đồng thời tách ba mốc DUR-01…DUR-03 khỏi bài mất Core DB, với kỳ vọng bảo toàn kết quả đã lưu và mốc ≤ 5 phút cho từng bài đủ điều kiện? [Độ bao phủ, AC-18–AC-19, SC-004]
+- [ ] CHK012 Bộ nghiệm thu có ca thành công, từ chối đúng, 0 vi phạm, kết quả lưu và tác dụng phụ, cùng điều kiện dữ liệu thử cô lập? [Khả năng đo, SC-001–SC-006]
+- [ ] CHK013 Có đủ tiêu chí cho trường hợp lặp quyền nguồn, lặp ghế đích, thiếu ghế đích và ghế đích không ghép với quyền nguồn? Cách xử lý ghế đang thuộc một vé trong cùng đơn đã được chốt? [Độ bao phủ, FR-001, FR-005, AC-20–AC-21, OPEN-05/MAPPING]
