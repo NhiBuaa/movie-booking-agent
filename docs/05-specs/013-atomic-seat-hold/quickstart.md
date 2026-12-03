@@ -56,21 +56,21 @@ B-01 T021 nhận vector và đối chứng ở tầng giao dịch. B-01 T045 ch�
 
 ## V-12 — Ma trận migration Core
 
-Kiểm tại SHA tích hợp của owner B-01/Core trên PostgreSQL cô lập bằng manifest version/checksum, runner và artifact đóng gói thực. Lưu lịch sử/schema và số liệu đối chiếu discovery, revocation trước/sau. Với trường hợp nền chưa có một nhóm dữ liệu, xác nhận nhóm đó được tạo đúng từ migration có thẩm quyền. Mọi hàng đều phải kiểm 0 bản ghi migration trùng và 0 mất dữ liệu có trước.
+Kiểm tại SHA tích hợp của B-01/Core trên PostgreSQL cô lập bằng `services/cinema-core/src/db/migrate.ts`, manifest version/checksum và artifact đóng gói thực. Lưu lịch sử/schema và số liệu discovery, revocation trước/sau. M02–M04 là các baseline cũ được hỗ trợ khi đủ bằng chứng. Mỗi ca thiếu bằng chứng hoặc đã áp dở dùng tiêu chí dừng của M05. Với nền thiếu một nhóm, xác nhận nhóm đó được tạo đúng từ migration có thẩm quyền. Kiểm 0 bản ghi migration trùng và 0 mất dữ liệu có trước.
 
 | Ca | Nền hoặc thao tác | Kỳ vọng |
 | --- | --- | --- |
 | M01 | DB trống | Một lịch sử duy nhất theo 0001 → 0002 → 0003 → 0004 → Booking. |
-| M02 | DB D-01 có 0001–0003 và `schema_migrations(id, applied_at)` | Xác minh dấu hiệu baseline, bảo toàn ID/timestamp gốc và dữ liệu discovery. Ghi checksum theo manifest đã xác minh rồi chỉ áp 0004 và các bước còn thiếu. |
-| M03 | DB có 0004 từ runner cũ, chưa có ledger tương ứng | Chứng minh đủ schema/cột/ràng buộc/chỉ mục và trạng thái revocation theo baseline owner. Tiếp nhận 0004 đúng một lần dưới khóa, giữ nguyên dữ liệu, áp các bước thiếu theo thứ tự. |
-| M04 | DB có cả hai nhóm, nếu owner xác nhận đó là trạng thái có thể vận hành | Xác minh riêng từng nhóm trước khi tiếp nhận. Chỉ áp phần còn thiếu. Nếu owner loại trừ trạng thái này, ghi căn cứ và kiểm từ chối nền hỗn hợp không được xác nhận. |
-| M05 | Ledger/schema/checksum lệch, ID trùng hoặc 0004 áp dở | Dừng trước DDL Booking và traffic. Ghi nguyên nhân truy vết được, giữ nguyên dữ liệu và lịch sử đã commit. |
+| M02 | DB D-01 có 0001–0003 và `schema_migrations(id, applied_at)` | Đối chiếu nguồn và schema/dữ liệu, giữ ID/timestamp gốc và dữ liệu discovery. Nâng ledger tại chỗ, gắn version/checksum theo manifest đã xác minh rồi chỉ áp 0004 và các bước còn thiếu. |
+| M03 | DB chỉ có 0004 từ runner cũ, chưa có ledger tương ứng | Chứng minh nguồn đã áp dụng, schema/cột/ràng buộc/chỉ mục và dữ liệu revocation/sequence/sync đúng A-05. Ghi nhận 0004 đúng một lần dưới khóa, giữ dữ liệu và phân biệt thời điểm áp dụng gốc với thời điểm tiếp nhận. Chỉ áp các bước thiếu theo thứ tự. |
+| M04 | DB có cả 0001–0003 và 0004 cũ | Xác minh độc lập từng nhóm theo M02/M03. Giữ lịch sử D-01, tiếp nhận 0004 một lần và chỉ áp phần thiếu. Nếu một trong hai nhóm chưa xác minh đủ thì dừng theo M05. |
+| M05 | Thiếu bằng chứng, ledger/schema/checksum lệch, ID trùng hoặc 0004 áp dở | Dừng trước DDL Booking và khi chưa mở traffic. Ghi nguyên nhân truy vết được, giữ nguyên dữ liệu và lịch sử đã commit. |
 | M06 | Hai tiến trình migration cạnh tranh trên cùng DB | Một khóa chung và một connection giữ khóa. Bên đến sau đọc lại ledger dưới khóa, 0 DDL hoặc bản ghi lặp. |
 | M07 | Ngắt trước commit trong migration | DDL/DML có thể rollback và bản ghi ledger cùng hoàn nguyên cho bước lỗi, giữ nguyên bước đã commit. |
 | M08 | Chạy lại sau rollback hoặc mất phản hồi commit | Xác minh ledger/schema dưới khóa, chạy đúng phần còn thiếu. Nếu chưa xác định được trạng thái, dừng để phục hồi theo quy trình có quyền. |
 | M09 | Chạy lại sau thành công | No-op. Lịch sử, checksum và dữ liệu giữ nguyên. |
-| M10 | Build image production | Kiểm đủ SQL 0001–0004 và Booking ở đường manifest thực đọc, đúng checksum và thứ tự. |
-| M11 | Compose migration dev, prod và Core startup | Cả ba dùng cùng runner/ledger. Đối chiếu đường gọi trong image và hành vi với DB vừa nâng cấp. Core chỉ mở sau khi migration hoàn tất hoặc đã xác minh nền đúng. |
+| M10 | Build image production | Kiểm đủ bytes/hash của 0001–0004 và Booking trong `dist/db/migrations/` theo manifest của `dist/db/migrate.js`. |
+| M11 | Compose migration dev, prod và Core startup | Dev gọi `src/db/migrate.ts`, prod gọi `dist/db/migrate.js`, startup dùng cùng runner/ledger trước khi mở HTTP. Kiểm đường gọi trong artifact, lần gọi lặp sau one-shot và chặn startup khi thiếu SQL hoặc DB chưa xác minh được. Xác nhận các caller cũ đã dừng trước cắt đổi. |
 | M12 | So dữ liệu trước/sau trên từng trạng thái có dữ liệu | Giữ discovery và trạng thái/sequence/phiên bị thu hồi của Identity tại Core. Xác minh kết quả đọc liên quan sau nâng cấp. |
 | M13 | Kiểm lịch sử và bất biến sau M01–M12 | Mỗi version ghi đúng một lần, checksum đúng, 0 mất dữ liệu có trước và giữ phân quyền DB từng service. |
 | M14 | Tách dữ liệu thử | Seed D-01 chỉ dùng trong DB thử có quyền riêng và tắt ở production. Fixture Web/D-01 không đi vào dữ liệu Booking thật. |
