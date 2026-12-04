@@ -810,6 +810,11 @@
   gap: 14px;
 }
 
+.breadcrumb + .authGateCard,
+.statusBanner + .authGateCard {
+  margin-top: var(--spacing-20, 20px);
+}
+
 .authGateTitle {
   margin: 0;
   font-size: 20px;

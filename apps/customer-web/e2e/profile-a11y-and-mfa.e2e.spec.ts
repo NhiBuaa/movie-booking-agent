@@ -366,6 +366,13 @@ test.describe('T034 Profile S27, /help Q163, Dual-OTP Paste, Password Modal Esca
     await page.getByTestId('logout-current-btn').click();
     await expect(page.getByTestId('profile-unauthenticated')).toBeVisible();
     await page.waitForFunction(() => window.scrollY <= 5, { timeout: 3000 });
+    const gateGap = await page.getByTestId('profile-unauthenticated').evaluate((root) => {
+      const card = root.querySelector('section[aria-label="Yêu cầu đăng nhập"]');
+      const breadcrumb = card?.previousElementSibling;
+      if (!card || !breadcrumb) return -1;
+      return card.getBoundingClientRect().top - breadcrumb.getBoundingClientRect().bottom;
+    });
+    expect(gateGap).toBeGreaterThanOrEqual(16);
   });
 
   test('verifies opt-in T031-harness dual-OTP clipboard paste -> commit email change UI & 44x44 targets', async ({
