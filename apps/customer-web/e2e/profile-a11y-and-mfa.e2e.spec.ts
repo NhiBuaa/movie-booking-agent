@@ -238,11 +238,68 @@ test.describe('T034 Profile S27, /help Q163, Dual-OTP Paste, Password Modal Esca
       fullPage: true,
     });
 
-    // 3. Modal ChangePasswordModal: Escape dismisses modal & returns focus to trigger button
+    // 3. Verify logout button layout/label, cinema select chevron spacing, save toast style/copy, and Escape focus return
+    const logoutBtn = page.getByTestId('logout-current-btn');
+    await expect(logoutBtn).toHaveText('Đăng xuất');
+    const [logoutSvgBox, logoutSpanBox] = await Promise.all([
+      logoutBtn.locator('svg').boundingBox(),
+      logoutBtn.locator('span').boundingBox(),
+    ]);
+    expect(logoutSvgBox).not.toBeNull();
+    expect(logoutSpanBox).not.toBeNull();
+    const svgMidY = logoutSvgBox!.y + logoutSvgBox!.height / 2;
+    const spanMidY = logoutSpanBox!.y + logoutSpanBox!.height / 2;
+    expect(Math.abs(svgMidY - spanMidY)).toBeLessThan(6);
+
+    const cinemaSelectPadRight = await page
+      .locator('#pref-cinema-select')
+      .evaluate((el) => parseFloat(getComputedStyle(el).paddingRight));
+    expect(cinemaSelectPadRight).toBeGreaterThanOrEqual(40);
+
+    await page.locator('#profile-name-input').fill('Khách Hàng Đã Cập Nhật');
+    await page.getByTestId('save-personal-btn').click();
+    const toast = page.getByTestId('profile-toast');
+    await expect(toast).toHaveText('Đã lưu thông tin hồ sơ.');
+    const toastStyle = await toast.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return { bg: cs.backgroundColor, border: cs.borderColor };
+    });
+    expect(toastStyle.bg).not.toBe('rgb(26, 26, 26)');
+    expect(toastStyle.border).not.toBe('rgb(218, 41, 28)');
+
     const openPwBtn = page.getByTestId('open-change-password-btn');
     await openPwBtn.click();
     const modal = page.getByTestId('change-password-modal');
     await expect(modal).toBeVisible();
+    await modal.locator('#modal-current-password').fill('correct horse battery staple');
+    await modal.locator('#modal-new-password').fill('short');
+    await modal.locator('#modal-confirm-password').fill('short');
+    await modal.getByTestId('change-password-submit-btn').click();
+    const modalErr = modal.getByTestId('change-password-error');
+    await expect(modalErr).toBeVisible();
+    const [errSvgBox, errSpanBox] = await Promise.all([
+      modalErr.locator('svg').boundingBox(),
+      modalErr.locator('span').boundingBox(),
+    ]);
+    expect(errSvgBox).not.toBeNull();
+    expect(errSpanBox).not.toBeNull();
+    expect(errSpanBox!.x).toBeGreaterThan(errSvgBox!.x + errSvgBox!.width - 1);
+
+    // Tab switch (`visibilitychange`) must preserve modal & typed password inputs in RAM
+    await modal.locator('#modal-new-password').fill('DraftStrong#Keep2026!');
+    await modal.locator('#modal-confirm-password').fill('DraftStrong#Keep2026!');
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.waitForTimeout(300);
+    await expect(modal).toBeVisible();
+    await expect(modal.locator('#modal-current-password')).toHaveValue('correct horse battery staple');
+    await expect(modal.locator('#modal-new-password')).toHaveValue('DraftStrong#Keep2026!');
+    await expect(modal.locator('#modal-confirm-password')).toHaveValue('DraftStrong#Keep2026!');
+
     await page.keyboard.press('Escape');
     await expect(modal).toHaveCount(0);
     const focusedTestId = await page.evaluate(() => document.activeElement?.getAttribute('data-testid'));
@@ -280,7 +337,7 @@ test.describe('T034 Profile S27, /help Q163, Dual-OTP Paste, Password Modal Esca
       document.documentElement.style.fontSize = '';
     });
 
-    // 6. Password Change -> revokes sessions & redirects to /auth/login
+    // 6. Password Change -> revokes sessions, redirects to /auth/login?notice=password-changed, & shows success banner; logout scrolls back to top
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.getByTestId('open-change-password-btn').click();
     const openModal = page.getByTestId('change-password-modal');
@@ -291,8 +348,24 @@ test.describe('T034 Profile S27, /help Q163, Dual-OTP Paste, Password Modal Esca
     await openModal.locator('#modal-confirm-password').fill(newStrongPwd);
     await openModal.getByTestId('change-password-submit-btn').click();
 
-    await page.waitForURL(/\/auth\/login/);
+    await page.waitForURL(/\/auth\/login\?notice=password-changed/);
+    await expect(page.getByTestId('login-password-changed-notice')).toContainText(/Đã đổi mật khẩu thành công/i);
     expect(await stack.countActiveSessions('verified.customer@test.cinora.local')).toBe(0);
+
+    // Log back in with new password, scroll to bottom on /profile, click Logout, verify page scrolls back to top cleanly
+    await page.getByLabel(/Email hoặc Số điện thoại/i).fill('verified.customer@test.cinora.local');
+    await page.getByLabel(/^Mật khẩu$/i).fill(newStrongPwd);
+    await page.getByRole('button', { name: /Đăng Nhập Vào Cinoragent/i }).click();
+    await page.waitForURL(`${stack.webBaseUrl}/`);
+    await page.goto(`${stack.webBaseUrl}/profile`);
+    await expect(page.getByTestId('logout-current-btn')).toBeVisible();
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+    const scrollBeforeLogout = await page.evaluate(() => window.scrollY);
+    expect(scrollBeforeLogout).toBeGreaterThan(100);
+    await page.getByTestId('logout-current-btn').click();
+    await expect(page.getByTestId('profile-unauthenticated')).toBeVisible();
+    await page.waitForFunction(() => window.scrollY <= 5, { timeout: 3000 });
   });
 
   test('verifies opt-in T031-harness dual-OTP clipboard paste -> commit email change UI & 44x44 targets', async ({

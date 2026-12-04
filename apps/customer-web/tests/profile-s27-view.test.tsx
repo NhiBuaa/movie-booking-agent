@@ -1,5 +1,5 @@
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
   AccountStatus,
   ProfileErrorCode,
@@ -10,14 +10,17 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { authClient } from '../src/lib/auth-client.ts';
 import { ProfileClientError, profileClient } from '../src/lib/profile-client.ts';
+import { AuthSessionProvider } from '../src/features/auth/components/AuthSessionProvider.tsx';
 import { ProfileView } from '../src/features/profile/components/ProfileView.tsx';
 import { HelpCenterView } from '../src/features/help/components/HelpCenterView.tsx';
 import { CINE_PREFERENCES_STORAGE_KEY } from '../src/features/profile/model/profile-types.ts';
 
+const replaceMock = vi.fn();
+
 vi.mock('next/navigation', () => ({
   useRouter: () => ({
     push: vi.fn(),
-    replace: vi.fn(),
+    replace: replaceMock,
     refresh: vi.fn(),
   }),
   usePathname: () => '/profile',
@@ -233,5 +236,110 @@ describe('T016 Profile S27 View, FR-001 Fail-Closed, SP-05/06/M1/Q3, Help Q163',
     expect(screen.getByText(/khôi phục hộp thư qua nhà cung cấp email/i)).toBeInTheDocument();
     expect(screen.getByText(/không đổi tay email bằng mã QR, mã đơn hàng hay bằng chứng thanh toán/i)).toBeInTheDocument();
     expect(screen.queryByText(/1900 8899|khôi phục thủ công/i)).toBeNull();
+  });
+
+  it('preserves ChangePasswordModal typed inputs across visibilitychange tab refresh, scrolls to top on logout, and redirects with password-changed notice', async () => {
+    replaceMock.mockReset();
+    const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const matchMediaOrig = window.matchMedia;
+    window.matchMedia = vi.fn().mockReturnValue({ matches: false }) as unknown as typeof window.matchMedia;
+
+    try {
+      let currentSessionActive = true;
+      vi.spyOn(authClient, 'getSession').mockImplementation(async () =>
+        currentSessionActive
+          ? {
+              user: { ...activeSnapshot.user },
+              session: { ...activeSnapshot.session },
+            }
+          : null
+      );
+      vi.spyOn(authClient, 'touchSession').mockImplementation(async () => ({
+        user: { ...activeSnapshot.user },
+        session: { ...activeSnapshot.session },
+      }));
+      vi.spyOn(profileClient, 'getProfile').mockResolvedValue(makeProfileResponse());
+      vi.spyOn(profileClient, 'updateProfile').mockResolvedValueOnce({
+        profile: makeProfileResponse({ version: 3, name: 'Nguyễn Gia Huy Updated' }),
+        phoneNumberChanged: false,
+      });
+
+      render(
+        <AuthSessionProvider>
+          <ProfileView />
+        </AuthSessionProvider>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId('logout-current-btn')).toHaveTextContent('Đăng xuất');
+      });
+
+      // Verify updated shorter save toast text
+      fireEvent.change(screen.getByLabelText(/Họ và tên/i), { target: { value: 'Nguyễn Gia Huy Updated' } });
+      fireEvent.click(screen.getByTestId('save-personal-btn'));
+      expect(await screen.findByTestId('profile-toast')).toHaveTextContent('Đã lưu thông tin hồ sơ.');
+
+      // Open ChangePasswordModal and type draft passwords
+      fireEvent.click(screen.getByTestId('open-change-password-btn'));
+      const modal = await screen.findByTestId('change-password-modal');
+      const curInput = modal.querySelector('#modal-current-password') as HTMLInputElement;
+      const newInput = modal.querySelector('#modal-new-password') as HTMLInputElement;
+      const confInput = modal.querySelector('#modal-confirm-password') as HTMLInputElement;
+      fireEvent.change(curInput, { target: { value: 'OldPass#Strong2026!' } });
+      fireEvent.change(newInput, { target: { value: 'NewDraft#Password2026!' } });
+      fireEvent.change(confInput, { target: { value: 'NewDraft#Password2026!' } });
+
+      // Simulate switching away and returning to browser tab (`visibilitychange` triggers `store.refresh()` with a new snapshot reference)
+      await act(async () => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+        document.dispatchEvent(new Event('visibilitychange'));
+        await new Promise((r) => setTimeout(r, 20));
+      });
+
+      expect(screen.getByTestId('change-password-modal')).toBeInTheDocument();
+      expect((document.querySelector('#modal-current-password') as HTMLInputElement).value).toBe('OldPass#Strong2026!');
+      expect((document.querySelector('#modal-new-password') as HTMLInputElement).value).toBe('NewDraft#Password2026!');
+      expect((document.querySelector('#modal-confirm-password') as HTMLInputElement).value).toBe(
+        'NewDraft#Password2026!'
+      );
+
+      // Completing password change redirects with ?notice=password-changed
+      vi.spyOn(profileClient, 'changePassword').mockResolvedValueOnce({
+        changed: true,
+        currentSessionRevoked: true,
+        redirectTo: '/auth/login',
+      });
+      currentSessionActive = false;
+      fireEvent.click(screen.getByTestId('change-password-submit-btn'));
+
+      await waitFor(() => {
+        expect(replaceMock).toHaveBeenCalledWith('/auth/login?notice=password-changed');
+      });
+
+      // Logging out from authenticated state scrolls smoothly back to top
+      cleanup();
+      scrollToSpy.mockClear();
+      currentSessionActive = true;
+      vi.spyOn(authClient, 'logoutCurrent').mockImplementationOnce(async () => {
+        currentSessionActive = false;
+        return { state: 'ENDED' };
+      });
+      render(
+        <AuthSessionProvider>
+          <ProfileView />
+        </AuthSessionProvider>
+      );
+      await waitFor(() => {
+        expect(screen.getByTestId('logout-current-btn')).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByTestId('logout-current-btn'));
+      await waitFor(() => {
+        expect(screen.getByTestId('profile-unauthenticated')).toBeInTheDocument();
+      });
+      expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' });
+    } finally {
+      window.matchMedia = matchMediaOrig;
+      scrollToSpy.mockRestore();
+    }
   });
 });

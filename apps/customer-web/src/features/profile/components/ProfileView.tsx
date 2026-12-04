@@ -10,6 +10,7 @@ import {
   ArrowRight,
   Bell,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Crown,
   Gift,
@@ -104,6 +105,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
   // Reserved hook state for Phase 4 ChangePassword modal & Phase 5 EmailChange panel
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
   const changePasswordBtnRef = useRef<HTMLButtonElement | null>(null);
+  const loadedIdentityRef = useRef<string | null>(null);
+  const profileStatusRef = useRef(profileStatus);
+  profileStatusRef.current = profileStatus;
+  const hadAuthenticatedSessionRef = useRef(false);
 
   const [cinePrefs, setCinePrefs] = useState<CinePreferencesState>(() => loadCinePreferences());
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -151,8 +156,33 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
   }, [syncFormFromProfile]);
 
   useEffect(() => {
+    if (status === 'authenticated' || status === 'pending_logout') {
+      hadAuthenticatedSessionRef.current = true;
+      return;
+    }
+    if (status === 'unauthenticated' && hadAuthenticatedSessionRef.current) {
+      hadAuthenticatedSessionRef.current = false;
+      if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+        try {
+          const reduceMotion =
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          window.scrollTo({
+            top: 0,
+            behavior: reduceMotion ? 'auto' : 'smooth',
+          });
+        } catch {
+          // Ignore unimplemented scrollTo in restricted test environments
+        }
+      }
+    }
+  }, [status]);
+
+  useEffect(() => {
     if (pendingLogout || status !== 'authenticated' || !snapshot) {
+      loadedIdentityRef.current = null;
       setProfile(null);
+      profileStatusRef.current = status === 'loading' ? 'loading' : 'idle';
       setProfileStatus(status === 'loading' ? 'loading' : 'idle');
       setProfileError(null);
       setFormError(null);
@@ -161,7 +191,22 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
       return;
     }
 
+    const identityKey = `${snapshot.user.id}|${snapshot.user.email}|${String(snapshot.user.emailVerified)}|${snapshot.user.accountStatus}|${snapshot.session.id}`;
+    const isSameIdentity = loadedIdentityRef.current === identityKey;
+
+    // Background tab-refocus session refresh returns a new snapshot object for the SAME active identity/session.
+    // Keep the loaded profile & open modals/inputs intact instead of unmounting behind the loading skeleton.
+    if (isSameIdentity && profileStatusRef.current === 'loaded') {
+      return;
+    }
+
+    loadedIdentityRef.current = identityKey;
+    if (!isSameIdentity) {
+      setIsChangePasswordOpen(false);
+    }
+
     let cancelled = false;
+    profileStatusRef.current = 'loading';
     setProfileStatus('loading');
     setProfileError(null);
 
@@ -170,11 +215,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
       .then((res) => {
         if (cancelled) return;
         syncFormFromProfile(res);
+        profileStatusRef.current = 'loaded';
         setProfileStatus('loaded');
       })
       .catch((err) => {
         if (cancelled) return;
+        loadedIdentityRef.current = null;
         setProfile(null);
+        profileStatusRef.current = 'error';
         setProfileStatus('error');
         if (err instanceof ProfileClientError) {
           setProfileError({ code: err.code, message: err.message });
@@ -330,7 +378,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
       const updated = await profileClient.updateProfile(prepared.data);
       syncFormFromProfile(updated.profile);
       await refresh();
-      showToast('Đã lưu thông tin hồ sơ lên dịch vụ Identity.');
+      showToast('Đã lưu thông tin hồ sơ.');
     } catch (err) {
       if (err instanceof ProfileClientError) {
         if (err.code === ProfileErrorCode.PROFILE_CONFLICT && err.latestProfile) {
@@ -564,7 +612,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
         <div id="a02-verification-banner-slot" data-testid="a02-verification-banner-slot" className={styles.bannerSlot}>
           {!profile.emailVerified && profile.accountStatus === AccountStatus.ACTIVE && (
             <div
-              className={`${styles.statusBanner} ${styles.statusBannerWarning}`}
+              className={`${styles.statusBanner} ${styles.statusBannerWarning} ${styles.statusBannerVertical}`}
               data-testid="profile-email-unverified-banner"
             >
               <strong>
@@ -934,8 +982,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
                 onClick={handleLogoutCurrent}
                 disabled={isLoggingOut}
               >
-                <LogOut size={13} style={{ marginRight: 6, verticalAlign: 'text-bottom' }} aria-hidden="true" />
-                {isLoggingOut ? 'Đang đăng xuất thiết bị...' : 'Đăng xuất thiết bị hiện tại'}
+                <LogOut size={14} aria-hidden="true" />
+                <span>{isLoggingOut ? 'Đang đăng xuất...' : 'Đăng xuất'}</span>
               </button>
             </div>
           </div>
@@ -961,18 +1009,21 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
               <label htmlFor="pref-cinema-select" className={styles.prefGroupHeading}>
                 1. Rạp chiếu phim ưa thích
               </label>
-              <select
-                id="pref-cinema-select"
-                className={styles.cinemaSelect}
-                value={cinePrefs.favoriteCinema}
-                onChange={(e) => setCinePrefs((prev) => ({ ...prev, favoriteCinema: e.target.value }))}
-              >
-                {CINEMA_OPTIONS.map((cinema) => (
-                  <option key={cinema} value={cinema}>
-                    {cinema}
-                  </option>
-                ))}
-              </select>
+              <div className={styles.selectWrapper}>
+                <select
+                  id="pref-cinema-select"
+                  className={styles.cinemaSelect}
+                  value={cinePrefs.favoriteCinema}
+                  onChange={(e) => setCinePrefs((prev) => ({ ...prev, favoriteCinema: e.target.value }))}
+                >
+                  {CINEMA_OPTIONS.map((cinema) => (
+                    <option key={cinema} value={cinema}>
+                      {cinema}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown size={16} className={styles.selectChevron} aria-hidden="true" />
+              </div>
             </div>
 
             <div className={styles.prefGroup}>
@@ -1109,7 +1160,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
         isOpen={isChangePasswordOpen}
         onClose={() => setIsChangePasswordOpen(false)}
         onSubmitChangePassword={changePassword}
-        onSuccessRedirect={() => router.replace('/auth/login')}
+        onSuccessRedirect={() => router.replace('/auth/login?notice=password-changed')}
         returnFocusRef={changePasswordBtnRef}
       />
 

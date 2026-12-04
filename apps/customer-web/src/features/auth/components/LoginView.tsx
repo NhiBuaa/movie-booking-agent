@@ -3,7 +3,7 @@
 import React, { Suspense, useEffect, useId, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { AlertCircle, Eye, Info, RefreshCw, ShieldCheck } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Eye, Info, RefreshCw, ShieldCheck } from 'lucide-react';
 import {
   parseLoginIdentifier,
   type IdentitySignInResponse,
@@ -19,12 +19,22 @@ import { useOptionalAuthSession } from '../model/session-context.ts';
 import { AuthStageFrame, useInAuthTabsShell } from './AuthTabsShell.tsx';
 import styles from '../styles/auth.module.css';
 
-function NextPathResolver({ onResolved }: { onResolved: (path: string) => void }) {
+function LoginQueryParamsResolver({
+  onResolvedNext,
+  onResolvedPasswordChanged,
+}: {
+  onResolvedNext: (path: string) => void;
+  onResolvedPasswordChanged: (show: boolean) => void;
+}) {
   const searchParams = useSearchParams();
   const nextParam = searchParams.get('next');
+  const noticeParam = searchParams.get('notice');
   React.useEffect(() => {
-    onResolved(resolveSafePostLoginPath(nextParam, '/'));
-  }, [nextParam, onResolved]);
+    onResolvedNext(resolveSafePostLoginPath(nextParam, '/'));
+  }, [nextParam, onResolvedNext]);
+  React.useEffect(() => {
+    onResolvedPasswordChanged(noticeParam === 'password-changed');
+  }, [noticeParam, onResolvedPasswordChanged]);
   return null;
 }
 
@@ -48,6 +58,7 @@ export const LoginView: React.FC = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [ssoNotice, setSsoNotice] = useState<string | null>(null);
+  const [passwordChangedNotice, setPasswordChangedNotice] = useState(false);
   const [safeRedirectPath, setSafeRedirectPath] = useState('/');
 
   // R1 MFA step states
@@ -103,6 +114,7 @@ export const LoginView: React.FC = () => {
 
     setErrorMessage(null);
     setSsoNotice(null);
+    setPasswordChangedNotice(false);
     setIsLoading(true);
     try {
       const credentials = {
@@ -246,7 +258,10 @@ export const LoginView: React.FC = () => {
   const content = activeMfaChallenge ? (
     <>
       <Suspense fallback={null}>
-        <NextPathResolver onResolved={setSafeRedirectPath} />
+        <LoginQueryParamsResolver
+          onResolvedNext={setSafeRedirectPath}
+          onResolvedPasswordChanged={setPasswordChangedNotice}
+        />
       </Suspense>
 
       <div data-testid="login-mfa-step">
@@ -348,10 +363,25 @@ export const LoginView: React.FC = () => {
   ) : (
     <>
       <Suspense fallback={null}>
-        <NextPathResolver onResolved={setSafeRedirectPath} />
+        <LoginQueryParamsResolver
+          onResolvedNext={setSafeRedirectPath}
+          onResolvedPasswordChanged={setPasswordChangedNotice}
+        />
       </Suspense>
 
       <h1 className={styles.srOnly}>Đăng nhập tài khoản</h1>
+
+      {passwordChangedNotice && !errorMessage && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="login-password-changed-notice"
+          className={styles.successNotice}
+        >
+          <CheckCircle2 size={16} color="#86efac" aria-hidden="true" style={{ flexShrink: 0, marginTop: 2 }} />
+          <span>Đã đổi mật khẩu thành công. Toàn bộ phiên cũ đã được thu hồi, vui lòng đăng nhập lại.</span>
+        </div>
+      )}
 
       {/* Social SSO Buttons (Visual placeholder preserved per scope without fake sign-in) */}
       <div className={styles.socialButtonsRow}>

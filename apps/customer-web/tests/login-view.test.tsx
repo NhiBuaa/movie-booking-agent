@@ -257,4 +257,22 @@ describe('T016 LoginView behavior and validation', () => {
       });
     });
   });
+
+  it('displays password-changed confirmation banner when notice=password-changed and clears it on next submit', async () => {
+    currentSearchParams = new URLSearchParams('notice=password-changed');
+    vi.spyOn(authClient, 'signInIdentifier').mockRejectedValueOnce(
+      new AuthClientError(AuthErrorCode.INVALID_CREDENTIALS, 'Sai thông tin', 401)
+    );
+
+    render(<LoginView />);
+    const notice = await screen.findByTestId('login-password-changed-notice');
+    expect(notice).toHaveTextContent(/Đã đổi mật khẩu thành công/i);
+
+    fireEvent.change(screen.getByLabelText(/Email hoặc Số điện thoại/i), { target: { value: 'member@cinora.vn' } });
+    fireEvent.change(screen.getByLabelText(/^Mật khẩu$/i), { target: { value: 'wrong-pass-attempt' } });
+    fireEvent.click(screen.getByRole('button', { name: /Đăng Nhập Vào Cinoragent/i }));
+
+    await screen.findByTestId('login-error-alert');
+    expect(screen.queryByTestId('login-password-changed-notice')).toBeNull();
+  });
 });

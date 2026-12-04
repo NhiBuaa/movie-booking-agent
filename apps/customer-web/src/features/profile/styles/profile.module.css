@@ -398,6 +398,10 @@
   width: 100%;
   min-height: 44px;
   padding: 10px 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   background-color: #141414;
   border: 1px solid #404040;
   color: #e5e5e5;
@@ -405,6 +409,10 @@
   font-weight: 600;
   cursor: pointer;
   transition: color 150ms ease-out, border-color 150ms ease-out, background-color 150ms ease-out;
+}
+
+.logoutBtn > svg {
+  flex-shrink: 0;
 }
 
 .logoutBtn:hover {
@@ -479,6 +487,11 @@
   margin: 0;
 }
 
+.selectWrapper {
+  position: relative;
+  width: 100%;
+}
+
 .cinemaSelect {
   width: 100%;
   max-width: 100%;
@@ -488,9 +501,21 @@
   border: 1px solid #303030;
   color: #ffffff;
   font-size: 13px;
-  padding: 0 12px;
+  padding: 0 42px 0 12px;
+  appearance: none;
+  -webkit-appearance: none;
+  font-family: inherit;
   cursor: pointer;
   transition: border-color 150ms ease-out;
+}
+
+.selectChevron {
+  position: absolute;
+  right: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #b0b0b0;
+  pointer-events: none;
 }
 
 .cinemaSelect:focus {
@@ -654,9 +679,9 @@
   bottom: 24px;
   right: 24px;
   max-width: calc(100vw - 32px);
-  background-color: #1a1a1a;
-  border: 1px solid #da291c;
-  color: #ffffff;
+  background-color: var(--color-success-bg, #0d281e);
+  border: 1px solid var(--color-success, #2e7d5b);
+  color: #f0fdf4;
   padding: 12px 20px;
   font-size: 13px;
   font-weight: 600;
@@ -664,7 +689,7 @@
   align-items: center;
   gap: 10px;
   z-index: 200;
-  animation: slideUp 150ms ease-out;
+  animation: slideUp 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 @keyframes slideUp {
@@ -858,7 +883,19 @@
   font-size: 13px;
   line-height: 1.5;
   display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.statusBanner > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.statusBannerVertical {
   flex-direction: column;
+  align-items: stretch;
   gap: 6px;
 }
 
