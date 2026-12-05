@@ -1,8 +1,8 @@
-# Specification Quality Checklist — B-01 Lập đơn đặt vé
+# Specification Quality Checklist — Đơn đặt vé (B-01 và B-08)
 
 - **Mục đích** Tự rà chất lượng đặc tả trước tái review độc lập và bước plan.
 - **Ngày** 2026-12-02
-- **Đặc tả** [B-01 v0.1.0](../spec.md) và [nguồn đối chiếu](../sources.md)
+- **Đặc tả** [Đặc tả chung 010](../spec.md) (baseline B-01 v0.1.0 và dự thảo B-08 bản sửa 2) và [nguồn đối chiếu](../sources.md)
 
 ## Content Quality
 
@@ -28,6 +28,15 @@
 - [x] Hành trình vé cơ bản nghiệm thu riêng; combo và voucher có ca riêng và ca giao nhau.
 - [x] SC-01–06 có căn cứ xác định kết quả cần nghiệm thu, kể cả trạng thái lưu trong ca cạnh tranh/lặp.
 - [x] Các lựa chọn API, schema, giao dịch và cách triển khai giữ ở mốc plan.
+
+## B-08 — Bỏ lượt giữ ghế chưa thanh toán
+
+- [x] Phạm vi B-08 và bản sửa 2 chờ duyệt được ghi riêng với baseline B-01 v0.1.0 đã duyệt. US4 ghi P1 với căn cứ ở hành trình chỉ vé AC-07 và giới hạn một hold hiệu lực theo FR-04. [Phạm vi](../spec.md#feature-specification--đơn-đặt-vé-b-01-và-b-08) · [US4](../spec.md#us4--bỏ-lượt-giữ-ghế-chưa-thanh-toán-b-08-p1)
+- [x] Core yêu cầu xác nhận khớp đối tượng. Cùng chủ dùng xác nhận của A cho B bị từ chối và giữ nguyên quyền ghế, lượt voucher, hạn gốc và hồ sơ thanh toán của B. Gửi lại đúng lệnh bỏ A trả kết quả gốc. [FR-06/17, AC-39/42](../spec.md#us4--bỏ-lượt-giữ-ghế-chưa-thanh-toán-b-08-p1)
+- [x] Xác nhận đúng hold và phiên bản, quyền chủ đơn và ngoại lệ tài khoản chờ đóng có kết quả quan sát được. [US4, FR-01/17, AC-37/38](../spec.md#us4--bỏ-lượt-giữ-ghế-chưa-thanh-toán-b-08-p1)
+- [x] Điều kiện khóa và mở lại cho khoản dương và 0đ, hai thứ tự với B-05 và hai thứ tự với lệnh sửa đều có ca kiểm. [FR-11/16, AC-28/29/33/36/40](../spec.md#các-ca-sửa-bỏ-và-bắt-đầu-mua-cạnh-tranh)
+- [x] Các ca đã bỏ, hết hạn trước dọn nền, sai chủ, gửi lặp và mất phản hồi kiểm trạng thái, quyền ghế/lượt, hạn và lịch sử thanh toán. [AC-37–40](../spec.md#us4--bỏ-lượt-giữ-ghế-chưa-thanh-toán-b-08-p1)
+- [x] SC-07 nêu ngưỡng và mẫu số cho Buaa, kế thừa mục tiêu đã duyệt. AC-41 nêu cách trở về kênh trực tiếp và tra kết quả đang dang dở. [AC-41, SC-07](../spec.md#measurable-outcomes)
 
 ## Ghi chú
 
