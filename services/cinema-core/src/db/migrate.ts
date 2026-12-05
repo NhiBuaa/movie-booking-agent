@@ -12,6 +12,7 @@ const legacyEvidenceSchema = z.strictObject({
     id: z.string().min(1),
     checksum: z.string().regex(/^[0-9a-f]{64}$/),
     source: z.string().trim().min(1),
+    appliedAt: z.iso.datetime({ offset: true }).optional(),
   })),
 });
 
