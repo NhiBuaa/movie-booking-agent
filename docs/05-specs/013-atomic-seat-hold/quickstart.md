@@ -79,12 +79,13 @@ Kiểm tại SHA tích hợp của B-01/Core trên PostgreSQL cô lập bằng `
 
 | Đầu vào hoặc thứ tự | Kết quả phải quan sát |
 | --- | --- |
-| Cả hai allow, đúng action và cùng subject/SID/epoch | Phiên đủ quyền ở projection khỏe tạo đúng một kết quả khi đủ điều kiện. Trace xác nhận hai quyết định cùng deadline ngoài business transaction. |
+| Cả hai allow, đúng action và cùng subject/SID/epoch | Phiên đủ quyền ở projection khỏe tạo đúng một kết quả khi đủ điều kiện. Trace xác nhận hai cuộc gọi có chung deadline ngoài business transaction và Core giữ hạn hiệu lực riêng từng quyết định theo [D04](research.md#d04--hiệu-lực-của-live-authorization). |
 | HOLD allow + ORDER deny, rồi HOLD deny + ORDER allow | Cả hai chiều đều chặn ghi và trả 403 theo từ chối entitlement hợp lệ. Đảo thứ tự phản hồi để kiểm precedence. |
 | Thiếu một quyết định, sai action/subject/SID/epoch, sai cặp HTTP/code hoặc Identity unavailable | Với assertion hợp lệ và chưa biết thu hồi, trả 503. Thử từng lỗi khi quyết định kia allow, kèm sai owner để kiểm 503 trước 403. 0 ghi nghiệp vụ. |
 | Assertion sai hoặc thu hồi đã biết, kèm lỗi thấp hơn | Assertion sai trả 401 INVALID_AUTH_CLAIM. Thu hồi đã biết khi assertion hợp lệ trả 401 SESSION_REVOKED. Kiểm precedence khi fixture đồng thời gây lỗi live/owner. |
 | Projection suy giảm trong khi live endpoint truy cập được | 503, 0 đọc riêng hoặc ghi mới. Thử suy giảm trước live checks và sau live allow trong lúc chờ khóa. Kiểm 0 fallback qua token/cache/live reply. |
-| Bằng chứng live hết hạn lúc chờ khóa hoặc assertion hết hạn | Nếu chỉ bằng chứng live hết thì thiếu căn cứ (503), assertion hết hạn theo 401 invalid. Không tạo hold, đơn, quyền ghế hay outcome thành công. Lần thử tiếp lấy quyền mới ngoài transaction, cùng operation ID. |
+| `validForMs` bị thiếu hoặc sai, một quyết định hết hạn khi phản hồi tới muộn, sau chờ khóa hoặc ngay trước COMMIT | Dùng hai hạn khác nhau và thử để từng action hết hạn trước. Hạn tính từ lúc gửi, kể cả độ trễ mạng. Thiếu hoặc hết hiệu lực là 503 theo precedence. Hoàn nguyên mọi ghi thử. Lần thử tiếp lấy lại cả hai quyết định ngoài transaction, cùng operation ID. |
+| Assertion hết hạn | Trả 401 invalid theo precedence và hoàn nguyên mọi ghi thử. |
 | Thu hồi hiệu lực Core trước ghi, rồi ghi bền trước thu hồi | Trường hợp đầu 401 và 0 ghi nghiệp vụ. Trường hợp sau bảo toàn kết quả và hạn gốc. Đối chứng thu hồi ngoài phạm vi, mất phản hồi và tra lại bằng phiên mới đúng quyền. So dữ liệu Core và audit theo hợp đồng. |
 | Lookup/replay chỉ đọc, đối chứng sai chủ và resume có ghi | Phiên hiện hành đúng chủ nhận trạng thái/kết quả mà không gọi cặp CREATE live. Sai chủ hoặc thiếu quyền bị chặn. Resume có ghi phải gọi lại cả hai và giữ scope/fence. |
 
