@@ -9,6 +9,7 @@ import {
 } from '../../discovery/model/selection-client.ts';
 import panelStyles from '../../discovery/styles/discovery-panels.module.css';
 import type { DaySchedule, ShowtimeSlot, CinemaShowtimeGroup } from '../model/types.ts';
+import { recordShowtimeSelectionHandoff } from '../../booking/model/booking-session.ts';
 import styles from '../styles/showtime-selector.module.css';
 
 interface ShowtimeSelectorProps {
@@ -316,6 +317,7 @@ const ShowtimeSlotCard: React.FC<ShowtimeSlotCardProps> = ({
         setErrorMsg(outcome.message);
         return;
       }
+      recordShowtimeSelectionHandoff(slot.id);
       router.push(outcome.href);
     } finally {
       setChecking(false);

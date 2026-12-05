@@ -3,6 +3,7 @@ import type pg from 'pg';
 import {
   evaluateCoreGuardPrecedence,
   InternalCoreSessionAssertionClaimsSchema,
+  isCoreWriteAction,
   type CoreTransactionAction,
   type CoreWriteAction,
   type InternalCoreSessionAssertionClaims,
@@ -20,8 +21,11 @@ export interface IdentityAuthorizeActionClient {
     sid: string;
     sessionEpoch: number;
     action: CoreWriteAction;
-  }): Promise<{ reachable: true; httpStatus: number; rawResponse: unknown } | { reachable: false }>;
+  }, signal?: AbortSignal): Promise<{ reachable: true; httpStatus: number; rawResponse: unknown } | { reachable: false }>;
 }
+
+export const CORE_IDENTITY_AUTHORIZE_TIMEOUT_MS = 1500;
+const BOOKING_LIVE_DECISION_TRIAL_MARGIN_MS = 25;
 
 export function createHttpIdentityAuthorizeClient(options: {
   identityInternalBaseUrl: string;
@@ -32,10 +36,10 @@ export function createHttpIdentityAuthorizeClient(options: {
   fetchImpl?: typeof fetch;
 }): IdentityAuthorizeActionClient {
   const baseUrl = options.identityInternalBaseUrl.replace(/\/+$/, '');
-  const timeoutMs = options.timeoutMs ?? 1500;
+  const timeoutMs = options.timeoutMs ?? CORE_IDENTITY_AUTHORIZE_TIMEOUT_MS;
 
   return {
-    async authorizeAction(input) {
+    async authorizeAction(input, signal) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
@@ -47,7 +51,7 @@ export function createHttpIdentityAuthorizeClient(options: {
         });
         const res = await fetchImpl(`${baseUrl}/api/v1/internal/auth/authorize-core-action`, {
           method: 'POST',
-          signal: controller.signal,
+          signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
           headers: {
             'content-type': 'application/json',
             'x-internal-service-key': options.internalServiceKey,
@@ -65,6 +69,9 @@ export function createHttpIdentityAuthorizeClient(options: {
     },
   };
 }
+
+const CORE_ASSERTION_UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export function verifyCoreAssertionJwtLocal(params: {
   jwt: string | null | undefined;
@@ -98,6 +105,12 @@ export function verifyCoreAssertionJwtLocal(params: {
     if (!parsed.success) return { valid: false };
 
     const claims = parsed.data;
+    if (
+      !CORE_ASSERTION_UUID_REGEX.test(claims.sub) ||
+      !CORE_ASSERTION_UUID_REGEX.test(claims.sid)
+    ) {
+      return { valid: false };
+    }
     const nowSec = params.nowUtcSeconds ?? Math.floor(Date.now() / 1000);
     if (
       claims.iss !== params.expectedIssuer ||
@@ -115,8 +128,13 @@ export function verifyCoreAssertionJwtLocal(params: {
   }
 }
 
+export interface CoreLiveDecisionEvidence {
+  action: CoreWriteAction;
+  deadline: number;
+}
+
 export type CoreFreshnessGuardDecision =
-  | { allowed: true; claims: InternalCoreSessionAssertionClaims }
+  | { allowed: true; claims: InternalCoreSessionAssertionClaims; liveEvidence?: CoreLiveDecisionEvidence }
   | {
       allowed: false;
       httpStatus: 401 | 403 | 503;
@@ -134,6 +152,22 @@ export class SessionFreshnessGuard {
   private readonly config: CinemaCoreConfig;
   private readonly authorizeClient: IdentityAuthorizeActionClient;
   private readonly isStartupSynced: () => boolean;
+
+  get coreConfig(): CinemaCoreConfig {
+    return this.config;
+  }
+
+  verifyAssertionJwt(
+    jwt: string | null | undefined,
+    nowUtcSeconds?: number
+  ): { valid: true; claims: InternalCoreSessionAssertionClaims } | { valid: false } {
+    return verifyCoreAssertionJwtLocal({
+      jwt,
+      signingSecret: this.config.coreAssertionSigningSecret,
+      expectedIssuer: this.config.coreAssertionIssuer,
+      nowUtcSeconds,
+    });
+  }
 
   constructor(options: {
     pool: pg.Pool;
@@ -157,6 +191,8 @@ export class SessionFreshnessGuard {
     action: CoreTransactionAction;
     resourceOwnerUserId: string;
     nowUtcSeconds?: number;
+    signal?: AbortSignal;
+    liveEvidenceNotAfter?: number;
   }): Promise<CoreFreshnessGuardDecision> {
     const localSig = verifyCoreAssertionJwtLocal({
       jwt: params.assertionJwt,
@@ -196,6 +232,7 @@ export class SessionFreshnessGuard {
       Boolean(row?.heartbeat_fresh) &&
       !row?.behind_watermark;
 
+    let sentAt: number | undefined;
     let identityAuthorizeCall:
       | { reachable: true; httpStatus: number; rawResponse: unknown }
       | { reachable: false }
@@ -204,20 +241,21 @@ export class SessionFreshnessGuard {
     if (
       !localRevoked &&
       localFreshnessHealthy &&
-      (params.action === 'CREATE_HOLD' ||
-        params.action === 'CREATE_ORDER' ||
-        params.action === 'CREATE_PAYMENT_INTENT')
+      isCoreWriteAction(params.action) &&
+      !params.signal?.aborted
     ) {
+      sentAt = performance.now();
       identityAuthorizeCall = await this.authorizeClient.authorizeAction({
         sub: claims.sub,
         sid: claims.sid,
         sessionEpoch: claims.sessionEpoch,
         action: params.action,
-      });
+      }, params.signal);
     }
 
     const decision = evaluateCoreGuardPrecedence({
       claimsValid: true,
+      includeLiveDecision: params.liveEvidenceNotAfter !== undefined,
       localRevoked,
       localFreshnessHealthy,
       action: params.action,
@@ -227,13 +265,85 @@ export class SessionFreshnessGuard {
     });
 
     if (decision.allowed) {
-      return { allowed: true, claims };
+      if (params.liveEvidenceNotAfter === undefined) return { allowed: true, claims };
+      const live = decision.liveDecision;
+      if (this.config.nodeEnv !== 'production' && sentAt !== undefined && live?.validForMs !== undefined) {
+        const deadline = Math.min(
+          params.liveEvidenceNotAfter, sentAt + live.validForMs - BOOKING_LIVE_DECISION_TRIAL_MARGIN_MS
+        );
+        if (performance.now() < deadline) {
+          return { allowed: true, claims, liveEvidence: { action: live.action, deadline } };
+        }
+      }
+      return { allowed: false, httpStatus: 503, code: 'AUTH_VERIFICATION_DEGRADED' };
     }
     return {
       allowed: false,
       httpStatus: decision.status,
       code: decision.code,
     };
+  }
+
+  private async queryFreshSessionStateTx(
+    tx: DbQueryExecutor,
+    claims: InternalCoreSessionAssertionClaims,
+    checkExpiry: boolean
+  ): Promise<
+    | { ok: true; dbNow: Date }
+    | {
+        ok: false;
+        httpStatus: 401 | 503;
+        code: 'INVALID_AUTH_CLAIM' | 'SESSION_REVOKED' | 'AUTH_VERIFICATION_DEGRADED';
+      }
+  > {
+    const recheck = await tx.query<{
+      db_now: Date;
+      db_epoch_sec: string;
+      epoch_revoked: boolean;
+      sid_revoked: boolean;
+      sync_healthy: boolean;
+      heartbeat_fresh: boolean;
+      behind_watermark: boolean;
+    }>(
+      `SELECT
+         clock_timestamp() AS db_now,
+         EXTRACT(EPOCH FROM clock_timestamp())::double precision::text AS db_epoch_sec,
+         COALESCE((SELECT $2::integer < min_valid_session_epoch FROM core_identity_revocations WHERE user_id = $1::uuid), FALSE) AS epoch_revoked,
+         EXISTS(SELECT 1 FROM core_identity_session_revocations WHERE session_id = $3::uuid) AS sid_revoked,
+         COALESCE((SELECT sync_health = 'HEALTHY' FROM core_revocation_sync_state WHERE singleton_id = 1), FALSE) AS sync_healthy,
+         COALESCE((SELECT (clock_timestamp() - last_stream_heartbeat_at) <= make_interval(secs => $4::integer) FROM core_revocation_sync_state WHERE singleton_id = 1), FALSE) AS heartbeat_fresh,
+         COALESCE((SELECT target_source_watermark > last_applied_source_seq FROM core_revocation_sync_state WHERE singleton_id = 1), TRUE) AS behind_watermark`,
+      [claims.sub, claims.sessionEpoch, claims.sid, this.config.heartbeatStaleSeconds]
+    );
+    const r = recheck.rows[0];
+    if (checkExpiry && Number(r?.db_epoch_sec ?? 0) >= claims.exp) {
+      return { ok: false, httpStatus: 401, code: 'INVALID_AUTH_CLAIM' };
+    }
+    if (r?.epoch_revoked || r?.sid_revoked) {
+      return { ok: false, httpStatus: 401, code: 'SESSION_REVOKED' };
+    }
+    if (!this.isStartupSynced() || !r?.sync_healthy || !r?.heartbeat_fresh || r?.behind_watermark) {
+      return { ok: false, httpStatus: 503, code: 'AUTH_VERIFICATION_DEGRADED' };
+    }
+    return { ok: true, dbNow: r.db_now };
+  }
+
+  /**
+   * Single-roundtrip DB clock + assertion expiry + session freshness check for callers
+   * that already hold `acquireUserRevocationAdvisoryLock(tx, claims.sub)` in the current tx.
+   */
+  async assertFreshSessionAndReadClockInLockedTx(
+    tx: DbQueryExecutor,
+    claims: InternalCoreSessionAssertionClaims
+  ): Promise<
+    | { ok: true; dbNow: Date }
+    | {
+        ok: false;
+        httpStatus: 401 | 503;
+        code: 'INVALID_AUTH_CLAIM' | 'SESSION_REVOKED' | 'AUTH_VERIFICATION_DEGRADED';
+      }
+  > {
+    return await this.queryFreshSessionStateTx(tx, claims, true);
   }
 
   /**
@@ -250,27 +360,13 @@ export class SessionFreshnessGuard {
   > {
     await acquireUserRevocationAdvisoryLock(tx, claims.sub);
 
-    const recheck = await tx.query<{
-      epoch_revoked: boolean;
-      sid_revoked: boolean;
-      sync_healthy: boolean;
-      heartbeat_fresh: boolean;
-      behind_watermark: boolean;
-    }>(
-      `SELECT
-         COALESCE((SELECT $2::integer < min_valid_session_epoch FROM core_identity_revocations WHERE user_id = $1::uuid), FALSE) AS epoch_revoked,
-         EXISTS(SELECT 1 FROM core_identity_session_revocations WHERE session_id = $3::uuid) AS sid_revoked,
-         COALESCE((SELECT sync_health = 'HEALTHY' FROM core_revocation_sync_state WHERE singleton_id = 1), FALSE) AS sync_healthy,
-         COALESCE((SELECT (clock_timestamp() - last_stream_heartbeat_at) <= make_interval(secs => $4::integer) FROM core_revocation_sync_state WHERE singleton_id = 1), FALSE) AS heartbeat_fresh,
-         COALESCE((SELECT target_source_watermark > last_applied_source_seq FROM core_revocation_sync_state WHERE singleton_id = 1), TRUE) AS behind_watermark`,
-      [claims.sub, claims.sessionEpoch, claims.sid, this.config.heartbeatStaleSeconds]
-    );
-    const r = recheck.rows[0];
-    if (r?.epoch_revoked || r?.sid_revoked) {
-      return { ok: false, httpStatus: 401, code: 'SESSION_REVOKED' };
-    }
-    if (!this.isStartupSynced() || !r?.sync_healthy || !r?.heartbeat_fresh || r?.behind_watermark) {
-      return { ok: false, httpStatus: 503, code: 'AUTH_VERIFICATION_DEGRADED' };
+    const state = await this.queryFreshSessionStateTx(tx, claims, false);
+    if (!state.ok) {
+      return state as {
+        ok: false;
+        httpStatus: 401 | 503;
+        code: 'SESSION_REVOKED' | 'AUTH_VERIFICATION_DEGRADED';
+      };
     }
     return { ok: true };
   }

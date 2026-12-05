@@ -4,6 +4,7 @@ import { headers } from 'next/headers';
 import { notFound } from 'next/navigation';
 import { normalizeSeatRouteQueryValue } from '@platform/contracts';
 import { SeatSelectionView } from '@/features/booking/components/SeatSelectionView';
+import { isBookingCoreFeatureEnabled } from '@/server/booking-core-client.ts';
 import { VerifiedSelectionGateView } from '@/features/discovery/components/VerifiedSelectionGateView.tsx';
 import { requiresOwnerBackedSeatSelection, resolveDiscoveryScope } from '@/server/discovery-client.ts';
 import { loadSeatBoundaryData } from '@/server/discovery-public.ts';
@@ -11,7 +12,8 @@ import { loadSeatBoundaryData } from '@/server/discovery-public.ts';
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Xác minh suất chiếu trước chọn ghế | Cinora',
+  title: 'Chọn ghế theo suất chiếu | CINORAGENT',
+  description: 'Chọn ghế xem phim phòng chiếu IMAX Laser, giữ chỗ 300 giây trực tiếp từ Cinema Core API.',
 };
 
 interface ShowtimeSeatsPageProps {
@@ -37,7 +39,13 @@ export default async function ShowtimeSeatsBoundaryPage({
   const requiresDiscovery = requiresOwnerBackedSeatSelection()
     || sp.expectedPrice !== undefined || sp.offerRevision !== undefined || sp.movieId !== undefined || sp.cinemaId !== undefined;
   if (!requiresDiscovery) {
-    return <SeatSelectionView initialMovieId={normalizeSeatRouteQueryValue('movie', sp.movie)} initialShowtimeId={showtimeId} />;
+    return (
+      <SeatSelectionView
+        initialMovieId={normalizeSeatRouteQueryValue('movie', sp.movie)}
+        initialShowtimeId={showtimeId}
+        coreBookingEnabled={isBookingCoreFeatureEnabled()}
+      />
+    );
   }
   const movieId = normalizeSeatRouteQueryValue('movieId', sp.movieId);
   const cinemaId = normalizeSeatRouteQueryValue('cinemaId', sp.cinemaId);

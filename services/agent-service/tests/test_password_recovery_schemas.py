@@ -14,6 +14,7 @@ if str(SERVICE_SRC) not in sys.path:
     sys.path.insert(0, str(SERVICE_SRC))
 
 from schemas.password_recovery import (  # noqa: E402
+    Action,
     InternalCoreAuthorizeActionRequest,
     InternalCoreAuthorizeActionResponse,
     InternalIdentityConfirmResponse,
@@ -163,3 +164,44 @@ def test_response_and_internal_models_validate_aliases() -> None:
         serverTime="2026-11-30T12:00:00.000Z",
     )
     assert ack_resp.last_acked_contiguous_seq == 12
+
+
+def test_core_authorize_models_support_revise_order_and_existing_actions() -> None:
+    expected_actions = {"CREATE_HOLD", "CREATE_ORDER", "CREATE_PAYMENT_INTENT", "REVISE_ORDER"}
+    assert {a.value for a in Action} == expected_actions
+
+    req = InternalCoreAuthorizeActionRequest(
+        sub="user-1",
+        sid="sess-1",
+        sessionEpoch=2,
+        action="REVISE_ORDER",
+    )
+    assert req.action == Action.revise_order
+
+    resp = InternalCoreAuthorizeActionResponse.model_validate(
+        {
+            "code": "ALLOWED",
+            "allowed": True,
+            "action": "REVISE_ORDER",
+            "sub": "user-1",
+            "sid": "sess-1",
+            "authorizedSessionEpoch": 2,
+            "accountStatus": "ACTIVE",
+            "emailVerified": True,
+        }
+    )
+    assert resp.root.action == Action.revise_order
+
+
+def test_booking_authorize_live_validity_matches_wire_constraints():
+    allowed = {
+        'code': 'ALLOWED', 'allowed': True, 'action': 'CREATE_HOLD',
+        'sub': 'fixture-user', 'sid': 'fixture-session', 'authorizedSessionEpoch': 1,
+        'accountStatus': 'ACTIVE', 'emailVerified': True,
+    }
+    assert InternalCoreAuthorizeActionResponse.model_validate(allowed).root.valid_for_ms is None
+    result = InternalCoreAuthorizeActionResponse.model_validate({**allowed, 'validForMs': 450})
+    assert result.root.valid_for_ms == 450
+    for invalid in (None, 0, 451, '450', 1.5):
+        with pytest.raises(ValidationError):
+            InternalCoreAuthorizeActionResponse.model_validate({**allowed, 'validForMs': invalid})

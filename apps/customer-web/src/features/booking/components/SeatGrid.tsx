@@ -176,11 +176,11 @@ export const SeatGrid: React.FC<SeatGridProps> = ({
           </div>
 
           {/* 3. Matrix of Seats */}
-          <div className={styles.matrixRows} role="grid" aria-label="Ma trận ghế phòng chiếu">
+          <div className={styles.matrixRows} role="region" aria-label="Ma trận ghế phòng chiếu">
             {rowKeys.map((rowKey) => {
               const rowSeats = rowsMap[rowKey];
               return (
-                <div key={rowKey} className={styles.seatRow} role="row">
+                <div key={rowKey} className={styles.seatRow} role="group" aria-label={`Hàng ghế ${rowKey}`}>
                   <div className={styles.rowLetter} aria-hidden="true">{rowKey}</div>
                   {renderSeatGroups(rowSeats)}
                   <div className={styles.rowLetter} aria-hidden="true">{rowKey}</div>

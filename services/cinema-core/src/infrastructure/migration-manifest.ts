@@ -2,7 +2,6 @@ export const cinemaCoreMigrationManifest = [
   {
     version: 1,
     id: '0001_public_showtimes.sql',
-    folder: '../db/migrations/',
     checksum: '910c7355cdba9f86d787444db1b784c185089565f523af317558dcfe34550310',
     schemaFingerprint: '60dbfa47d9740d9073034fcd2b886140475c91e5257a951b58755af75722de29',
     tables: ['cinemas', 'auditoriums', 'showtimes'],
@@ -10,7 +9,6 @@ export const cinemaCoreMigrationManifest = [
   {
     version: 2,
     id: '0002_search_work.sql',
-    folder: '../db/migrations/',
     checksum: '679d51274e2e7c080f63898668a1b8905d38cf1933288f5b8f624897ae188b85',
     schemaFingerprint: 'cca78f812a7268fc394be592cfcf09c89d9e04fefcc548b55e9053e7788d5131',
     tables: ['search_index_generations', 'search_index_obligations', 'search_keyword_coverage', 'search_vector_coverage'],
@@ -18,7 +16,6 @@ export const cinemaCoreMigrationManifest = [
   {
     version: 3,
     id: '0003_discovery_preferences.sql',
-    folder: '../db/migrations/',
     checksum: 'aa4d16f7d9533cea96a44166e0345bb4f0bbe75a230509d3a2459edbfba29a3f',
     schemaFingerprint: 'ab37a4c065c02e175c279f4910e70ec8d2874190d6201481d269acb7f22801fb',
     tables: ['account_discovery_controls', 'account_taste_profiles', 'discovery_signals', 'personalization_cleanups'],
@@ -26,12 +23,53 @@ export const cinemaCoreMigrationManifest = [
   {
     version: 4,
     id: '0004_identity_revocations.sql',
-    folder: './migrations/',
     checksum: 'deaf595b36e2a98098cb11192c1ce50e18795c8066a6a49377d436a62058cab6',
     schemaFingerprint: 'c7c0a69fa3e223e3e3b027dd11089244a03633e4fbdd0f9088fd17b9895292d6',
     tables: ['core_identity_revocations', 'core_applied_revocation_seqs', 'core_revocation_sync_state', 'core_identity_session_revocations'],
   },
+  {
+    version: 5,
+    id: '0005_booking_order_schema.sql',
+    checksum: '568bc5f0ff020991d70ecb2ec291e3b0f6c9d44204d2fc535f067292fd18c7f6',
+    schemaFingerprint: '85d4c05f146e75ccd92035ad7757ba85f9ee137453c9be207c02457978c2704d',
+    tables: [
+      'booking_seat_layouts',
+      'booking_layout_seats',
+      'booking_sweetbox_pairs',
+      'booking_showtimes',
+      'booking_ticket_pricing_rules',
+      'booking_discount_campaigns',
+      'booking_combos',
+      'booking_cinema_combos',
+      'booking_cinema_shifts',
+      'booking_seat_holds',
+      'booking_seat_hold_items',
+      'booking_showtime_seat_allocations',
+      'booking_quotes',
+      'booking_orders',
+      'booking_order_revisions',
+      'booking_order_priced_lines',
+      'booking_order_line_seats',
+      'booking_order_discounts',
+      'booking_vouchers',
+      'booking_order_voucher_reservations',
+      'booking_order_purchase_operations',
+      'booking_idempotency_records',
+      'booking_confirmation_bindings',
+      'booking_audit_events',
+      'booking_outbox_events',
+      'booking_diagnostics_events',
+    ],
+    routines: [
+      'booking_guard_immutable_hold_window',
+      'booking_guard_showtime_layout_immutable',
+      'booking_guard_ticket_allocation_immutable',
+      'booking_guard_idempotency_lifecycle',
+      'booking_guard_sweetbox_pair_seats',
+    ],
+  },
 ] as const;
 
 export const legacyLedgerFingerprint = '5db11b6f0d054c8ff03011b1bbcbd9a620970d9e606062ccf336aad151a30d4c';
-export const versionedLedgerFingerprint = 'd763e7192c6296daa5cd56a8081ca799a3533300ae280dc2213767b29e3221c7';
+export const versionedLedgerFingerprint = 'dbacf48b3686a14f485b5b8b4a634f99aa00e953b4b2887099cc32bc3ab344ac';
+export const previousVersionedLedgerFingerprint = 'd763e7192c6296daa5cd56a8081ca799a3533300ae280dc2213767b29e3221c7';

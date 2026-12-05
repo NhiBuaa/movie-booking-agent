@@ -17,7 +17,7 @@ theo ADR-0004. Thuật toán khóa, ngưỡng chuyển chế độ và cấu hì
 
 **Lớp truy cập database đã chọn:** Drizzle ORM và Drizzle Kit theo
 [ADR-0005](../../docs/06-decisions/0005-drizzle-orm-and-kit-for-cinema-core.md).
-Hiện đã cài `drizzle-orm` (`0.45.4`), `ioredis` (`6.1.0`) và migration [`0004_identity_revocations.sql`](src/infrastructure/migrations/0004_identity_revocations.sql) cho bảng thu hồi phiên `008` ([`src/infrastructure/revocations.schema.ts`](src/infrastructure/revocations.schema.ts)); toàn bộ schema nghiệp vụ Core (`seat_holds`, `orders`, `payment_attempts`, suất chiếu, vé) vẫn cần triển khai trước khi mở handler thật.
+Hiện đã cài `drizzle-orm` (`0.45.4`), `ioredis` (`6.1.0`) và migration [`0004_identity_revocations.sql`](src/db/migrations/0004_identity_revocations.sql) cho bảng thu hồi phiên `008` ([`src/infrastructure/revocations.schema.ts`](src/infrastructure/revocations.schema.ts)); toàn bộ schema nghiệp vụ Core (`seat_holds`, `orders`, `payment_attempts`, suất chiếu, vé) vẫn cần triển khai trước khi mở handler thật.
 
 **Nền tìm kiếm đã chọn:** Typesense OSS làm chỉ mục lexical/vector dẫn xuất theo
 [ADR-0030](../../docs/06-decisions/0030-typesense-for-movie-search-and-discovery.md), cập nhật từ luồng
@@ -121,7 +121,7 @@ email có mã nhạy cảm dùng Claim Check qua luồng riêng theo thiết k�
 
 [CONTEXT](../../CONTEXT.md) và [đối chiếu hiện trạng](../../docs/03-product/use-cases.md#7-hiện-trạng-và-chênh-lệch-so-với-mục-tiêu)
 phân biệt phần đã triển khai với yêu cầu mục tiêu. Trên nhánh `chore/sakuga-motion-alignment`, `services/cinema-core`
-mới triển khai lớp bảo vệ thu hồi phiên của Wave 1 `008-password-recovery` ([`0004_identity_revocations.sql`](src/infrastructure/migrations/0004_identity_revocations.sql),
+mới triển khai lớp bảo vệ thu hồi phiên của Wave 1 `008-password-recovery` ([`0004_identity_revocations.sql`](src/db/migrations/0004_identity_revocations.sql),
 [`RevocationSyncWorker`](src/auth/revocation-sync-worker.ts), [`IdentityRevocationConsumer`](src/auth/identity-revocation.consumer.ts),
 [`SessionFreshnessGuard`](src/auth/session-freshness.guard.ts), [`advisory-lock.ts`](src/auth/advisory-lock.ts) và suite
 `npm run test:cinema-core`); **3 handler ghi đặt vé/giữ ghế/thanh toán thật (`createHoldHandler`, `createOrderHandler`,

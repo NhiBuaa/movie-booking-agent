@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type pg from 'pg';
 import {
+  BOOKING_LIVE_DECISION_TRIAL_MAX_MS,
   InternalCoreAuthorizeActionRequestSchema,
   InternalCoreSessionAssertionClaimsSchema,
   type InternalCoreSessionAssertionClaims,
@@ -217,12 +218,18 @@ export function createAuthAssertionInternalControllers(params: {
         );
       }
 
-      const sessRes = await client.query<{ id: string; active: boolean }>(
-        `SELECT id, LEAST(expires_at, idle_expires_at, absolute_expires_at) > clock_timestamp() AS active
-         FROM sessions
-         WHERE id = $1::uuid AND user_id = $2::uuid
-         FOR SHARE`,
-        [sid, sub]
+      const sessRes = await client.query<{ id: string; active: boolean; valid_for_ms: number }>(
+        `WITH locked_session AS MATERIALIZED (
+           SELECT id, LEAST(expires_at, idle_expires_at, absolute_expires_at) AS expires_at
+           FROM sessions WHERE id = $1::uuid AND user_id = $2::uuid FOR SHARE
+         ), decision AS MATERIALIZED (
+           SELECT id, EXTRACT(EPOCH FROM (expires_at - clock_timestamp())) * 1000 AS remaining_ms
+           FROM locked_session
+         )
+         SELECT id, remaining_ms > 0 AS active,
+                FLOOR(GREATEST(0, LEAST(remaining_ms, $3::integer)))::integer AS valid_for_ms
+         FROM decision`,
+        [sid, sub, BOOKING_LIVE_DECISION_TRIAL_MAX_MS]
       );
       const sess = sessRes.rows[0];
 
@@ -280,6 +287,12 @@ export function createAuthAssertionInternalControllers(params: {
         );
       }
 
+      const includeBookingEvidence = params.baseConfig.nodeEnv !== 'production'
+        && (action === 'CREATE_HOLD' || action === 'CREATE_ORDER');
+      if (includeBookingEvidence && sess.valid_for_ms <= 0) {
+        return jsonResp({ code: 'AUTH_VERIFICATION_DEGRADED', allowed: false }, 503);
+      }
+
       return jsonResp(
         {
           code: 'ALLOWED',
@@ -290,6 +303,7 @@ export function createAuthAssertionInternalControllers(params: {
           authorizedSessionEpoch: user.session_epoch,
           accountStatus: 'ACTIVE',
           emailVerified: true,
+          ...(includeBookingEvidence ? { validForMs: sess.valid_for_ms } : {}),
         },
         200
       );

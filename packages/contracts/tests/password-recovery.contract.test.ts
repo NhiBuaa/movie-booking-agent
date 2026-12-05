@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildCanonicalNotificationDispatchString,
   buildEdgeProxySigningMessage,
+  CoreWriteActionSchema,
   detectForbiddenOtpOrUnkeyedHashExposure,
   EDGE_PROXY_SIGNATURE_HEADER,
   EDGE_PROXY_SIGNING_VERSION,
@@ -18,6 +19,8 @@ import {
   evaluateNotificationPayloadMacCheck,
   exportInternalServiceJsonSchemas,
   exportPasswordRecoveryJsonSchemas,
+  InternalCoreAuthorizeActionRequestSchema,
+  InternalCoreAuthorizeActionResponseSchema,
   isClaimCheckSourceInvalidation,
   isValidStrictIsoUtcTimestamp,
   normalizeAndValidateOtpCode,
@@ -421,5 +424,123 @@ describe('@platform/contracts — 008 Password Recovery schemas, JSON Schema exp
       expect(actual.nextSyncHealth, healthFixture.name).toBe(healthFixture.expectedSyncHealth);
       expect(actual.unmetConditions, healthFixture.name).toEqual([...healthFixture.expectedUnmet]);
     }
+  });
+
+  it('T006 — enforces REVISE_ORDER action, CANCEL_OWNED_HOLD emailVerified requirement, and regression for existing A-05 write actions', () => {
+    expect(CoreWriteActionSchema.options).toEqual([
+      'CREATE_HOLD',
+      'CREATE_ORDER',
+      'CREATE_PAYMENT_INTENT',
+      'REVISE_ORDER',
+    ]);
+
+    const reviseReq = InternalCoreAuthorizeActionRequestSchema.safeParse({
+      sub: 'user-a',
+      sid: 'sid-a1',
+      sessionEpoch: 2,
+      action: 'REVISE_ORDER',
+    });
+    expect(reviseReq.success).toBe(true);
+
+    const reviseResp = InternalCoreAuthorizeActionResponseSchema.safeParse({
+      code: 'ALLOWED',
+      allowed: true,
+      action: 'REVISE_ORDER',
+      sub: 'user-a',
+      sid: 'sid-a1',
+      authorizedSessionEpoch: 2,
+      accountStatus: 'ACTIVE',
+      emailVerified: true,
+    });
+    expect(reviseResp.success).toBe(true);
+
+    const verifiedClaims = {
+      iss: 'https://identity.internal',
+      aud: 'cinema-core' as const,
+      sub: 'user-a',
+      sid: 'sid-a1',
+      sessionEpoch: 2,
+      claimVersion: 1 as const,
+      accountStatus: 'ACTIVE' as const,
+      emailVerified: true,
+      iat: 1_764_400_000,
+      exp: 1_764_400_120,
+    };
+
+    // CANCEL_OWNED_HOLD (B-08): requires emailVerified even for owner & PENDING_CLOSURE
+    expect(
+      evaluateCoreAccountEntitlement(
+        { ...verifiedClaims, emailVerified: false },
+        'user-a',
+        'CANCEL_OWNED_HOLD'
+      )
+    ).toEqual({ allowed: false, status: 403, code: 'EMAIL_VERIFICATION_REQUIRED' });
+
+    expect(
+      evaluateCoreAccountEntitlement(
+        { ...verifiedClaims, accountStatus: 'PENDING_CLOSURE', emailVerified: false },
+        'user-a',
+        'CANCEL_OWNED_HOLD'
+      )
+    ).toEqual({ allowed: false, status: 403, code: 'EMAIL_VERIFICATION_REQUIRED' });
+
+    expect(
+      evaluateCoreAccountEntitlement(
+        { ...verifiedClaims, accountStatus: 'PENDING_CLOSURE', emailVerified: true },
+        'user-a',
+        'CANCEL_OWNED_HOLD'
+      )
+    ).toEqual({ allowed: true });
+
+    // REVISE_ORDER through live guard precedence: never falls back to claims
+    expect(
+      evaluateCoreGuardPrecedence({
+        claimsValid: true,
+        localRevoked: false,
+        localFreshnessHealthy: true,
+        action: 'REVISE_ORDER' as never,
+        claims: verifiedClaims,
+        resourceOwnerUserId: 'user-a',
+        identityAuthorizeCall: {
+          reachable: true,
+          httpStatus: 200,
+          rawResponse: {
+            code: 'ALLOWED',
+            allowed: true,
+            action: 'CREATE_ORDER',
+            sub: 'user-a',
+            sid: 'sid-a1',
+            authorizedSessionEpoch: 2,
+            accountStatus: 'ACTIVE',
+            emailVerified: true,
+          },
+        },
+      })
+    ).toEqual({ allowed: false, status: 503, code: 'AUTH_VERIFICATION_DEGRADED' });
+
+    expect(
+      evaluateCoreGuardPrecedence({
+        claimsValid: true,
+        localRevoked: false,
+        localFreshnessHealthy: true,
+        action: 'REVISE_ORDER' as never,
+        claims: verifiedClaims,
+        resourceOwnerUserId: 'user-a',
+        identityAuthorizeCall: {
+          reachable: true,
+          httpStatus: 200,
+          rawResponse: {
+            code: 'ALLOWED',
+            allowed: true,
+            action: 'REVISE_ORDER',
+            sub: 'user-a',
+            sid: 'sid-a1',
+            authorizedSessionEpoch: 2,
+            accountStatus: 'ACTIVE',
+            emailVerified: true,
+          },
+        },
+      })
+    ).toEqual({ allowed: true });
   });
 });
