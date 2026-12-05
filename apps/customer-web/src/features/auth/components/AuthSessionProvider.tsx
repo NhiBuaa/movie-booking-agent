@@ -167,6 +167,7 @@ export const AuthSessionProvider: React.FC<{ children: React.ReactNode }> = ({ c
       mfaRecoveryEligible: storeState.mfaRecoveryEligible,
       error: storeState.error,
       pendingLogout: storeState.pendingLogout,
+      reauthRequired: Boolean(storeState.reauthRequired),
       lastErrorMessage: storeState.error?.message ?? null,
       refresh: (): Promise<AuthSnapshot | null> => store.refresh(),
       signIn: (input: LoginIdentifierRequest | LoginEmailRequest): Promise<AuthSnapshot> => store.signIn(input),

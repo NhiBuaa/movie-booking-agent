@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import {
   AccountStatus,
+  AuthErrorCode,
   ProfileErrorCode,
   SessionMode,
   normalizePhoneNumber,
@@ -112,8 +113,18 @@ export interface ProfileViewProps {
 
 export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = false }) => {
   const router = useRouter();
-  const { status, snapshot, error, pendingLogout, lastErrorMessage, refresh, changePassword, logoutCurrent, retryLogout } =
-    useSessionSnapshot();
+  const {
+    status,
+    snapshot,
+    error,
+    pendingLogout,
+    reauthRequired,
+    lastErrorMessage,
+    refresh,
+    changePassword,
+    logoutCurrent,
+    retryLogout,
+  } = useSessionSnapshot();
 
   const [profileStatus, setProfileStatus] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle');
   const [profile, setProfile] = useState<CustomerProfileView | null>(null);
@@ -133,6 +144,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
   const changePasswordBtnRef = useRef<HTMLButtonElement | null>(null);
   const loadedIdentityRef = useRef<string | null>(null);
+  const profileRequestSeqRef = useRef(0);
   const profileStatusRef = useRef(profileStatus);
   profileStatusRef.current = profileStatus;
   const profileRef = useRef<CustomerProfileView | null>(profile);
@@ -152,6 +164,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
     currentPasswordInput,
   };
   const hadAuthenticatedSessionRef = useRef(false);
+  const lastGateKindRef = useRef<'unauthenticated' | 'pending_logout' | 'error' | null>(null);
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
 
   const [cinePrefs, setCinePrefs] = useState<CinePreferencesState>(() => loadCinePreferences());
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -179,6 +194,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
   }, []);
 
   const clearProtectedProfileState = useCallback(() => {
+    profileRequestSeqRef.current += 1;
     loadedIdentityRef.current = null;
     profileRef.current = null;
     setProfile(null);
@@ -192,34 +208,75 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
     setIsChangePasswordOpen(false);
   }, []);
 
-  const fetchAuthoritativeProfile = useCallback(async () => {
-    setProfileStatus('loading');
-    setProfileError(null);
-    try {
-      const res = await profileClient.getProfile();
-      syncFormFromProfile(res);
-      setProfileStatus('loaded');
-    } catch (err) {
-      setProfile(null);
+  const applyProfileLoadFailure = useCallback(
+    (err: unknown, triggerRefreshOnUnauth: boolean) => {
+      clearProtectedProfileState();
+      profileStatusRef.current = 'error';
       setProfileStatus('error');
       if (err instanceof ProfileClientError) {
         setProfileError({ code: err.code, message: err.message });
+        if (triggerRefreshOnUnauth && err.code === ProfileErrorCode.UNAUTHENTICATED) {
+          void refreshRef.current().catch(() => undefined);
+        }
       } else {
         setProfileError({
           code: ProfileErrorCode.SERVICE_UNAVAILABLE,
           message: 'Không thể tải dữ liệu hồ sơ từ máy chủ Identity.',
         });
       }
-    }
-  }, [syncFormFromProfile]);
+    },
+    [clearProtectedProfileState]
+  );
 
-  useEffect(() => {
-    if (status === 'authenticated' || status === 'pending_logout') {
-      hadAuthenticatedSessionRef.current = true;
+  const fetchAuthoritativeProfile = useCallback(async () => {
+    if (pendingLogout || status !== 'authenticated' || !snapshot) {
+      await refreshRef.current().catch(() => undefined);
       return;
     }
-    if (status === 'unauthenticated' && hadAuthenticatedSessionRef.current) {
-      hadAuthenticatedSessionRef.current = false;
+    const identityKey = `${snapshot.user.id}|${snapshot.user.email}|${String(snapshot.user.emailVerified)}|${snapshot.user.accountStatus}|${snapshot.session.id}`;
+    const reqId = ++profileRequestSeqRef.current;
+    loadedIdentityRef.current = identityKey;
+    profileStatusRef.current = 'loading';
+    setProfileStatus('loading');
+    setProfileError(null);
+    try {
+      const res = await profileClient.getProfile();
+      if (reqId !== profileRequestSeqRef.current || loadedIdentityRef.current !== identityKey) {
+        return;
+      }
+      syncFormFromProfile(res);
+      profileStatusRef.current = 'loaded';
+      setProfileStatus('loaded');
+    } catch (err) {
+      if (reqId !== profileRequestSeqRef.current || loadedIdentityRef.current !== identityKey) {
+        return;
+      }
+      applyProfileLoadFailure(err, true);
+    }
+  }, [pendingLogout, status, snapshot, syncFormFromProfile, applyProfileLoadFailure]);
+
+  useEffect(() => {
+    const gateKind: 'unauthenticated' | 'pending_logout' | 'error' | null = pendingLogout
+      ? 'pending_logout'
+      : status === 'unauthenticated'
+        ? 'unauthenticated'
+        : status === 'error' || (status === 'authenticated' && profileStatus === 'error')
+          ? 'error'
+          : null;
+
+    if (gateKind === null) {
+      if (status === 'authenticated' || status === 'pending_logout') {
+        hadAuthenticatedSessionRef.current = true;
+      }
+      lastGateKindRef.current = null;
+      return;
+    }
+
+    if (hadAuthenticatedSessionRef.current && lastGateKindRef.current !== gateKind) {
+      lastGateKindRef.current = gateKind;
+      if (gateKind === 'unauthenticated') {
+        hadAuthenticatedSessionRef.current = false;
+      }
       if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
         try {
           const reduceMotion =
@@ -234,7 +291,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
         }
       }
     }
-  }, [status]);
+  }, [pendingLogout, profileStatus, status]);
 
   useEffect(() => {
     if (pendingLogout || status !== 'authenticated' || !snapshot) {
@@ -250,12 +307,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
 
     if (isSameIdentity && profileStatusRef.current === 'loaded') {
       // Background tab-refocus / refresh revalidation for the SAME identity/session:
-      // keep open modals/draft inputs mounted and avoid overwriting dirty local edits.
+      // keep open modals/draft inputs mounted while in flight, avoid overwriting dirty local edits on success,
+      // and fail closed immediately (hiding private profile data) on 401, 503, network, or contract failures.
       let cancelled = false;
+      const reqId = ++profileRequestSeqRef.current;
       profileClient
         .getProfile()
         .then((res) => {
-          if (cancelled || !res || typeof res !== 'object') return;
+          if (cancelled || reqId !== profileRequestSeqRef.current) return;
+          if (!res || typeof res !== 'object') return;
           if (loadedIdentityRef.current !== identityKey) return;
           const baseline = profileRef.current;
           if (baseline && res.version < baseline.version) {
@@ -271,18 +331,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
           }
         })
         .catch((err) => {
-          if (cancelled) return;
-          if (err instanceof ProfileClientError && err.code === ProfileErrorCode.UNAUTHENTICATED) {
-            clearProtectedProfileState();
-            profileStatusRef.current = 'error';
-            setProfileStatus('error');
-            setProfileError({ code: err.code, message: err.message });
-            void refresh().catch(() => undefined);
-          }
+          if (cancelled || reqId !== profileRequestSeqRef.current) return;
+          if (loadedIdentityRef.current !== identityKey) return;
+          applyProfileLoadFailure(err, true);
         });
 
       return () => {
         cancelled = true;
+        profileRequestSeqRef.current += 1;
       };
     }
 
@@ -292,6 +348,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
     }
 
     let cancelled = false;
+    const reqId = ++profileRequestSeqRef.current;
     profileStatusRef.current = 'loading';
     setProfileStatus('loading');
     setProfileError(null);
@@ -299,30 +356,22 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
     profileClient
       .getProfile()
       .then((res) => {
-        if (cancelled) return;
+        if (cancelled || reqId !== profileRequestSeqRef.current) return;
+        if (loadedIdentityRef.current !== identityKey) return;
         syncFormFromProfile(res);
         profileStatusRef.current = 'loaded';
         setProfileStatus('loaded');
       })
       .catch((err) => {
-        if (cancelled) return;
-        clearProtectedProfileState();
-        profileStatusRef.current = 'error';
-        setProfileStatus('error');
-        if (err instanceof ProfileClientError) {
-          setProfileError({ code: err.code, message: err.message });
-        } else {
-          setProfileError({
-            code: ProfileErrorCode.SERVICE_UNAVAILABLE,
-            message: 'Không thể tải dữ liệu hồ sơ từ máy chủ Identity.',
-          });
-        }
+        if (cancelled || reqId !== profileRequestSeqRef.current) return;
+        applyProfileLoadFailure(err, false);
       });
 
     return () => {
       cancelled = true;
+      profileRequestSeqRef.current += 1;
     };
-  }, [pendingLogout, status, snapshot, syncFormFromProfile, clearProtectedProfileState, refresh]);
+  }, [pendingLogout, status, snapshot, syncFormFromProfile, clearProtectedProfileState, applyProfileLoadFailure]);
 
   const verificationIdentity = status === 'authenticated' && snapshot
     ? JSON.stringify([snapshot.user.id, snapshot.user.email, snapshot.session.id])
@@ -611,14 +660,22 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
   }
 
   if (status === 'error' || (status === 'authenticated' && profileStatus === 'error')) {
-    const isUnauthProfileErr = profileError?.code === ProfileErrorCode.UNAUTHENTICATED;
+    const isReauthLock = Boolean(reauthRequired);
+    const isUnauthProfileErr =
+      isReauthLock ||
+      profileError?.code === ProfileErrorCode.UNAUTHENTICATED ||
+      error?.code === AuthErrorCode.UNAUTHENTICATED;
     return (
       <div className={styles.pageWrapper} data-testid="profile-error">
         <div className={styles.container}>
           <div className={`${styles.statusBanner} ${styles.statusBannerError}`} role="alert">
             <AlertTriangle size={18} aria-hidden="true" />
             <div>
-              <strong>Không thể xác minh hồ sơ hoặc dịch vụ Identity tạm thời gián đoạn</strong>
+              <strong>
+                {isReauthLock
+                  ? 'Cần đăng nhập lại để xác minh phiên sau gián đoạn đổi mật khẩu'
+                  : 'Không thể xác minh hồ sơ hoặc dịch vụ Identity tạm thời gián đoạn'}
+              </strong>
               <p className={styles.contactLine}>
                 {profileError?.message ??
                   error?.message ??
@@ -628,17 +685,28 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
           </div>
           <div className={styles.authGateActions}>
             {isUnauthProfileErr ? (
-              <Link href="/auth/login?next=%2Fprofile" className={styles.primaryCtaLink}>
+              <Link
+                href="/auth/login?next=%2Fprofile"
+                className={styles.primaryCtaLink}
+                data-testid="profile-reauth-login-link"
+                onClick={() => {
+                  if (isReauthLock) {
+                    publishAuthTransitionNotice('PASSWORD_CHANGE_UNCERTAIN');
+                  }
+                }}
+              >
                 Đăng nhập lại
               </Link>
             ) : (
               <button
                 type="button"
                 className={styles.primaryCtaLink}
+                data-testid="retry-profile-btn"
                 onClick={() => {
-                  void refresh();
-                  if (status === 'authenticated') {
+                  if (status === 'authenticated' && snapshot && !pendingLogout) {
                     void fetchAuthoritativeProfile();
+                  } else {
+                    void refresh();
                   }
                 }}
               >

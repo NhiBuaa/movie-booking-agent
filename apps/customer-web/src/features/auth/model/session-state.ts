@@ -33,8 +33,30 @@ export function hasBrowserNavigatorLocks(): boolean {
 }
 export const AUTH_BROADCAST_CHANNEL = 'cinora.auth.sync.v1';
 export const PENDING_LOGOUT_STORAGE_KEY = 'cinora.auth.pendingLogout.v1';
+export const REAUTH_REQUIRED_STORAGE_KEY = 'cinora.auth.reauthLock.v1';
 export const CROSS_TAB_SIGNAL_STORAGE_KEY = 'cinora.auth.tabSignal.v1';
 export const SHARED_COORD_STORAGE_KEY = AUTH_SHARED_COORD_STORAGE_KEY;
+
+export function clearAuthReauthLock(storageOverride?: Pick<Storage, 'removeItem'> | null): void {
+  const target =
+    storageOverride !== undefined
+      ? storageOverride
+      : typeof window !== 'undefined'
+        ? (() => {
+            try {
+              return window.localStorage;
+            } catch {
+              return null;
+            }
+          })()
+        : null;
+  if (!target) return;
+  try {
+    target.removeItem(REAUTH_REQUIRED_STORAGE_KEY);
+  } catch {
+    // Ignore restricted storage contexts
+  }
+}
 export const TOUCH_THROTTLE_MS = 5 * 60 * 1000;
 
 export type AuthBroadcastKind = 'SIGNED_IN' | 'LOGGED_OUT' | 'PENDING_LOGOUT' | 'SESSION_UPDATED';
@@ -70,6 +92,7 @@ export interface WebSessionStoreState {
   mfaRecoveryEligible: boolean;
   error: AuthClientError | null;
   pendingLogout: boolean;
+  reauthRequired?: boolean;
   generation: number;
 }
 
@@ -87,7 +110,7 @@ export interface PasswordChangeLockResult {
   readonly outcome: PasswordChangeOutcome;
   readonly changed: boolean;
   readonly uncertainTimeout?: boolean;
-  readonly sessionCheckStatus?: 'REVOKED_OR_ABSENT' | 'UNAVAILABLE';
+  readonly sessionCheckStatus?: 'REVOKED_OR_ABSENT' | 'UNAVAILABLE' | 'STILL_ACTIVE';
 }
 
 export interface CreateWebSessionStoreOptions {
@@ -206,6 +229,7 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
 
   let seq = 0;
   let lastTouchAtMs = -Infinity;
+  let memoryReauthLocked = false;
   const listeners = new Set<(state: WebSessionStoreState) => void>();
 
   let state: WebSessionStoreState = {
@@ -215,6 +239,7 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
     mfaRecoveryEligible: false,
     error: null,
     pendingLogout: false,
+    reauthRequired: false,
     generation: 0,
   };
 
@@ -262,6 +287,30 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
       }
     } catch {
       // Storage may be unavailable in restricted contexts; in-memory pendingLogout still holds
+    }
+  }
+
+  function readReauthLock(): boolean {
+    if (memoryReauthLocked && !storage) return true;
+    if (!storage) return memoryReauthLocked;
+    try {
+      return storage.getItem(REAUTH_REQUIRED_STORAGE_KEY) === '1';
+    } catch {
+      return memoryReauthLocked;
+    }
+  }
+
+  function writeReauthLock(locked: boolean): void {
+    memoryReauthLocked = locked;
+    if (!storage) return;
+    try {
+      if (locked) {
+        storage.setItem(REAUTH_REQUIRED_STORAGE_KEY, '1');
+      } else {
+        storage.removeItem(REAUTH_REQUIRED_STORAGE_KEY);
+      }
+    } catch {
+      // In-memory lock still prevents refresh bypass for current tab when storage is unavailable
     }
   }
 
@@ -340,10 +389,31 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
         pendingMfa: null,
         mfaRecoveryEligible: false,
         pendingLogout: true,
+        reauthRequired: false,
         error: new AuthClientError(
           AuthErrorCode.LOGOUT_UNCONFIRMED,
           'Yêu cầu đăng xuất trước đó chưa được máy chủ xác nhận.',
           503
+        ),
+        generation: state.generation,
+      });
+      return null;
+    }
+
+    if (readReauthLock()) {
+      state.generation += 1;
+      lastTouchAtMs = -Infinity;
+      setState({
+        status: 'error',
+        snapshot: null,
+        pendingMfa: null,
+        mfaRecoveryEligible: false,
+        pendingLogout: false,
+        reauthRequired: true,
+        error: new AuthClientError(
+          AuthErrorCode.UNAUTHENTICATED,
+          'Yêu cầu đổi mật khẩu trước đó chưa rõ kết quả trên máy chủ (chưa xác nhận phiên đã được thu hồi). Dữ liệu riêng tư cục bộ đã được khóa; vui lòng đăng nhập lại để xác minh.',
+          401
         ),
         generation: state.generation,
       });
@@ -369,6 +439,23 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
         return null;
       }
 
+      if (readReauthLock()) {
+        setState({
+          status: 'error',
+          snapshot: null,
+          pendingMfa: null,
+          mfaRecoveryEligible: false,
+          pendingLogout: false,
+          reauthRequired: true,
+          error: new AuthClientError(
+            AuthErrorCode.UNAUTHENTICATED,
+            'Yêu cầu đổi mật khẩu trước đó chưa rõ kết quả trên máy chủ. Dữ liệu riêng tư cục bộ đã được khóa; vui lòng đăng nhập lại để xác minh.',
+            401
+          ),
+        });
+        return null;
+      }
+
       if (!nextSnapshot) {
         lastTouchAtMs = -Infinity;
         setState({
@@ -378,6 +465,7 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
           mfaRecoveryEligible: false,
           error: null,
           pendingLogout: false,
+          reauthRequired: false,
         });
         return null;
       }
@@ -389,6 +477,7 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
         mfaRecoveryEligible: false,
         error: null,
         pendingLogout: false,
+        reauthRequired: false,
       });
       return nextSnapshot;
     } catch (err) {
@@ -502,6 +591,7 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
       }
 
       writePendingMarker(false);
+      writeReauthLock(false);
       const latestCoord = readSharedCoord();
       writeSharedCoord({
         authEpoch: latestCoord.authEpoch + 1,
@@ -519,6 +609,7 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
           mfaRecoveryEligible: false,
           error: null,
           pendingLogout: false,
+          reauthRequired: false,
         });
       }
 
@@ -597,6 +688,7 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
         }
 
         writePendingMarker(false);
+        writeReauthLock(false);
         if (applied.nextSharedCoord) {
           writeSharedCoord(applied.nextSharedCoord);
         }
@@ -609,6 +701,7 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
           mfaRecoveryEligible: false,
           error: null,
           pendingLogout: false,
+          reauthRequired: false,
         });
 
         const broadcastKind = normalizeBroadcastFromMfaState(applied.state.lastBroadcast);
@@ -652,6 +745,7 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
             reconciled.resolution === 'ADOPTED_OTHER_TAB_COOKIE_SESSION'
           ) {
             writePendingMarker(false);
+            writeReauthLock(false);
             lastTouchAtMs = now();
             setState({
               status: 'authenticated',
@@ -660,6 +754,7 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
               mfaRecoveryEligible: false,
               error: null,
               pendingLogout: false,
+              reauthRequired: false,
             });
             if (reconciled.state.lastBroadcast) {
               emitBroadcast(reconciled.state.lastBroadcast);
@@ -710,6 +805,7 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
 
       try {
         await callChangePassword(input);
+        writeReauthLock(false);
         const latestCoord = readSharedCoord();
         writeSharedCoord({
           authEpoch: latestCoord.authEpoch + 1,
@@ -728,6 +824,7 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
             mfaRecoveryEligible: false,
             error: null,
             pendingLogout: false,
+            reauthRequired: false,
           });
         }
         emitBroadcast('LOGGED_OUT');
@@ -760,6 +857,7 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
 
         const latestCoord = readSharedCoord();
         if (sessionEndpointUnavailable) {
+          writeReauthLock(true);
           writeSharedCoord({
             authEpoch: latestCoord.authEpoch + 1,
             pendingLogout: false,
@@ -780,6 +878,7 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
                 503
               ),
               pendingLogout: false,
+              reauthRequired: true,
             });
           }
           emitBroadcast('LOGGED_OUT');
@@ -792,6 +891,7 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
         }
 
         if (sessionStillPresent === null) {
+          writeReauthLock(false);
           writeSharedCoord({
             authEpoch: latestCoord.authEpoch + 1,
             pendingLogout: false,
@@ -808,6 +908,7 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
               mfaRecoveryEligible: false,
               error: null,
               pendingLogout: false,
+              reauthRequired: false,
             });
           }
           emitBroadcast('LOGGED_OUT');
@@ -819,11 +920,34 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
           };
         }
 
-        // Session stayed intact (mutation likely never committed): bump coord epoch anyway per FR-016 guidance before re-auth/redirect
+        // FR-016: A still-active session observed after timeout does NOT prove pre-commit failure;
+        // lock local private data behind an explicit reauth gate (without claiming server revocation)
+        // and block background refresh bypass until explicit re-authentication or logout.
+        writeReauthLock(true);
         writeSharedCoord({
-          ...latestCoord,
           authEpoch: latestCoord.authEpoch + 1,
+          pendingLogout: false,
+          activeUserId: null,
+          lastTransition: 'LOGGED_OUT',
         });
+        writePendingMarker(false);
+        lastTouchAtMs = -Infinity;
+        if (opGen === state.generation) {
+          setState({
+            status: 'error',
+            snapshot: null,
+            pendingMfa: null,
+            mfaRecoveryEligible: false,
+            error: new AuthClientError(
+              AuthErrorCode.UNAUTHENTICATED,
+              'Hết thời gian chờ khi đổi mật khẩu nên chưa rõ kết quả trên máy chủ (chưa xác nhận phiên cũ đã được thu hồi). Dữ liệu riêng tư cục bộ đã được khóa; vui lòng đăng nhập lại để xác minh.',
+              401
+            ),
+            pendingLogout: false,
+            reauthRequired: true,
+          });
+        }
+        emitBroadcast('LOGGED_OUT');
         throw err;
       }
     });
@@ -896,6 +1020,7 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
             });
             emitBroadcast('SIGNED_IN');
           } else {
+            writeReauthLock(false);
             writeSharedCoord({
               authEpoch: endCoord.authEpoch + 1,
               pendingLogout: false,
@@ -909,6 +1034,7 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
               mfaRecoveryEligible: false,
               error: null,
               pendingLogout: false,
+              reauthRequired: false,
             });
             emitBroadcast('LOGGED_OUT');
           }
@@ -938,7 +1064,7 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
   }
 
   async function recordActivity(): Promise<void> {
-    if (state.status !== 'authenticated' || state.pendingLogout || readPendingMarker()) {
+    if (state.status !== 'authenticated' || state.pendingLogout || readPendingMarker() || readReauthLock()) {
       return;
     }
     if (!isForegroundVisible()) {

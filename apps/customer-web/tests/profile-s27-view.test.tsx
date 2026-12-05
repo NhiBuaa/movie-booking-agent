@@ -15,6 +15,7 @@ import {
   clearAuthTransitionNotice,
   consumeAuthTransitionNotice,
 } from '../src/features/auth/model/auth-transition-notice.ts';
+import { REAUTH_REQUIRED_STORAGE_KEY, clearAuthReauthLock } from '../src/features/auth/model/session-state.ts';
 import { ProfileView } from '../src/features/profile/components/ProfileView.tsx';
 import { HelpCenterView } from '../src/features/help/components/HelpCenterView.tsx';
 import { CINE_PREFERENCES_STORAGE_KEY } from '../src/features/profile/model/profile-types.ts';
@@ -77,6 +78,7 @@ describe('T016 Profile S27 View, FR-001 Fail-Closed, SP-05/06/M1/Q3, Help Q163',
     window.localStorage.clear();
     window.sessionStorage.clear();
     clearAuthTransitionNotice();
+    clearAuthReauthLock();
   });
 
   afterEach(() => {
@@ -85,7 +87,9 @@ describe('T016 Profile S27 View, FR-001 Fail-Closed, SP-05/06/M1/Q3, Help Q163',
     window.localStorage.clear();
     window.sessionStorage.clear();
     clearAuthTransitionNotice();
+    clearAuthReauthLock();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it('FR-001 fail-closed: hides all private profile UI when GET /api/profile returns 401 or 503 even if session snapshot exists', async () => {
@@ -490,5 +494,262 @@ describe('T016 Profile S27 View, FR-001 Fail-Closed, SP-05/06/M1/Q3, Help Q163',
       expect(replaceMock).toHaveBeenCalledWith('/auth/login');
     });
     expect(consumeAuthTransitionNotice()).toBe('PASSWORD_CHANGE_UNCERTAIN');
+  });
+
+  it('PR-30-R06: locks ProfileView private data behind an unbypassable reauth gate on timeout + active session, prevents auto-retry, and recovers only after re-login', async () => {
+    vi.spyOn(authClient, 'getSession').mockImplementation(async () => ({
+      user: { ...activeSnapshot.user },
+      session: { ...activeSnapshot.session },
+    }));
+    vi.spyOn(authClient, 'touchSession').mockResolvedValue(activeSnapshot);
+    vi.spyOn(profileClient, 'getProfile').mockResolvedValue(makeProfileResponse({ version: 2 }));
+    const changePwdSpy = vi.spyOn(profileClient, 'changePassword').mockRejectedValueOnce(
+      new ProfileClientError({
+        code: ProfileErrorCode.SERVICE_UNAVAILABLE,
+        message: 'Timeout waiting for password rotation',
+        status: 503,
+      })
+    );
+
+    const view = render(
+      <AuthSessionProvider>
+        <ProfileView />
+      </AuthSessionProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('personal-info-form')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('open-change-password-btn'));
+    const modal = await screen.findByTestId('change-password-modal');
+    fireEvent.change(modal.querySelector('#modal-current-password') as HTMLInputElement, {
+      target: { value: 'OldPass#Keep2026!' },
+    });
+    fireEvent.change(modal.querySelector('#modal-new-password') as HTMLInputElement, {
+      target: { value: 'NewStrong#Pass2026!' },
+    });
+    fireEvent.change(modal.querySelector('#modal-confirm-password') as HTMLInputElement, {
+      target: { value: 'NewStrong#Pass2026!' },
+    });
+    fireEvent.click(screen.getByTestId('change-password-submit-btn'));
+
+    // ProfileView immediately locks private data behind reauth gate, hides form/modal, and NEVER claims server revocation
+    await waitFor(() => {
+      expect(screen.getByTestId('profile-error')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('personal-info-form')).toBeNull();
+    expect(screen.queryByTestId('change-password-modal')).toBeNull();
+    expect(screen.queryByText('Nguyễn Gia Huy')).toBeNull();
+    expect(screen.queryByText(/customer\.s27@test\.cinora\.local/i)).toBeNull();
+    expect(screen.queryByTestId('retry-profile-btn')).toBeNull();
+    const reauthLink = screen.getByTestId('profile-reauth-login-link');
+    expect(reauthLink).toHaveAttribute('href', '/auth/login?next=%2Fprofile');
+    expect(screen.getByTestId('profile-error')).toHaveTextContent(/chưa xác nhận phiên cũ đã được thu hồi/i);
+    expect(window.localStorage.getItem(REAUTH_REQUIRED_STORAGE_KEY)).toBe('1');
+    expect(changePwdSpy).toHaveBeenCalledTimes(1);
+
+    // Tab refocus (`visibilitychange`) while ambiguous cookie persists MUST NOT bypass reauth gate or auto-retry
+    await act(async () => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(screen.getByTestId('profile-error')).toBeInTheDocument();
+    expect(screen.queryByTestId('personal-info-form')).toBeNull();
+    expect(changePwdSpy).toHaveBeenCalledTimes(1);
+
+    // Reloading `/profile` while reauth lock persists MUST STILL keep private data locked
+    view.unmount();
+    render(
+      <AuthSessionProvider>
+        <ProfileView />
+      </AuthSessionProvider>
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('profile-error')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('personal-info-form')).toBeNull();
+
+    // Clicking reauth login CTA records UNCERTAIN notice (NEVER CONFIRMED)
+    fireEvent.click(screen.getByTestId('profile-reauth-login-link'));
+    expect(consumeAuthTransitionNotice()).toBe('PASSWORD_CHANGE_UNCERTAIN');
+  });
+
+  it('PR-30-R07: fails closed on background 503, network error, and invalid response contract without infinite loops, recovers on retry, and drops late responses from invalidated identities', async () => {
+    vi.spyOn(authClient, 'getSession').mockImplementation(async () => ({
+      user: { ...activeSnapshot.user },
+      session: { ...activeSnapshot.session },
+    }));
+    vi.spyOn(authClient, 'touchSession').mockResolvedValue(activeSnapshot);
+
+    const v2 = makeProfileResponse({ version: 2, name: 'Nguyễn Gia Huy' });
+    let profileFetchMode: 'ok_v2' | 'http_503' | 'network_err' | 'invalid_contract' = 'ok_v2';
+    let profileFetchCount = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input) === '/api/profile') {
+          profileFetchCount += 1;
+          if (profileFetchMode === 'http_503') {
+            return new Response(
+              JSON.stringify({ code: ProfileErrorCode.SERVICE_UNAVAILABLE, message: 'Identity temporarily down' }),
+              { status: 503, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          if (profileFetchMode === 'network_err') {
+            throw new TypeError('Failed to fetch');
+          }
+          if (profileFetchMode === 'invalid_contract') {
+            return new Response(JSON.stringify({ unexpected: 'shape' }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return new Response(JSON.stringify(v2), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({}), { status: 404 });
+      })
+    );
+
+    render(
+      <AuthSessionProvider>
+        <ProfileView />
+      </AuthSessionProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('personal-info-form')).toBeInTheDocument();
+    });
+    expect(profileFetchCount).toBe(1);
+
+    // 1. Background 503 -> hides all private profile UI immediately and stops (no infinite refresh loop)
+    profileFetchMode = 'http_503';
+    await act(async () => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('profile-error')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('personal-info-form')).toBeNull();
+    expect(screen.queryByText('Nguyễn Gia Huy')).toBeNull();
+    expect(profileFetchCount).toBe(2);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(profileFetchCount).toBe(2);
+
+    // 2. Explicit retry succeeds -> recovers cleanly in a single authoritative fetch
+    profileFetchMode = 'ok_v2';
+    fireEvent.click(screen.getByTestId('retry-profile-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('personal-info-form')).toBeInTheDocument();
+    });
+    expect(profileFetchCount).toBe(3);
+
+    // 3. Background network error -> fails closed
+    profileFetchMode = 'network_err';
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('profile-error')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('personal-info-form')).toBeNull();
+
+    // Recover cleanly again
+    profileFetchMode = 'ok_v2';
+    fireEvent.click(screen.getByTestId('retry-profile-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('personal-info-form')).toBeInTheDocument();
+    });
+
+    // 4. Invalid response contract -> fails closed
+    profileFetchMode = 'invalid_contract';
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('profile-error')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('personal-info-form')).toBeNull();
+
+    // 5. Late response from an invalidated identity CANNOT restore protected data
+    cleanup();
+    const userB: AuthSnapshot = {
+      user: {
+        ...activeSnapshot.user,
+        id: '01955000-0000-7000-8000-000000000399',
+        email: 'user.b@test.cinora.local',
+        name: 'Khách Hàng B',
+      },
+      session: {
+        ...activeSnapshot.session,
+        id: '01955000-0000-7000-8000-000000000499',
+      },
+    };
+    const delayedAResolver = Promise.withResolvers<CustomerProfileView>();
+    vi.spyOn(profileClient, 'getProfile')
+      .mockResolvedValueOnce(makeProfileResponse({ version: 2, name: 'Tài Khoản A Ban Đầu' }))
+      .mockImplementationOnce(() => delayedAResolver.promise)
+      .mockResolvedValueOnce(
+        makeProfileResponse({
+          userId: userB.user.id,
+          email: userB.user.email,
+          name: 'Khách Hàng B',
+          version: 1,
+          session: userB.session,
+        })
+      );
+
+    let currentAuthSnap: AuthSnapshot | null = activeSnapshot;
+    vi.spyOn(authClient, 'getSession').mockImplementation(async () =>
+      currentAuthSnap
+        ? { user: { ...currentAuthSnap.user }, session: { ...currentAuthSnap.session } }
+        : null
+    );
+
+    render(
+      <AuthSessionProvider>
+        <ProfileView />
+      </AuthSessionProvider>
+    );
+
+    await waitFor(() => {
+      expect((screen.getByLabelText(/Họ và tên/i) as HTMLInputElement).value).toBe('Tài Khoản A Ban Đầu');
+    });
+
+    // Start slow background revalidation for Account A
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await new Promise((r) => setTimeout(r, 15));
+    });
+
+    // Switch active session to Account B BEFORE Account A's background response settles
+    currentAuthSnap = userB;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await new Promise((r) => setTimeout(r, 25));
+    });
+
+    await waitFor(() => {
+      expect((screen.getByLabelText(/Họ và tên/i) as HTMLInputElement).value).toBe('Khách Hàng B');
+    });
+
+    // Now resolve Account A's late response -> MUST be discarded and never overwrite Account B
+    await act(async () => {
+      delayedAResolver.resolve(makeProfileResponse({ version: 99, name: 'Dữ Liệu Muộn Tài Khoản A' }));
+      await new Promise((r) => setTimeout(r, 25));
+    });
+
+    expect((screen.getByLabelText(/Họ và tên/i) as HTMLInputElement).value).toBe('Khách Hàng B');
+    expect(screen.queryByText(/Dữ Liệu Muộn Tài Khoản A/i)).toBeNull();
+    expect(screen.queryByText(/customer\.s27@test\.cinora\.local/i)).toBeNull();
   });
 });

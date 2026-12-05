@@ -23,6 +23,8 @@ import {
 import { ChangePasswordModal } from '../src/features/profile/components/ChangePasswordModal.tsx';
 import {
   AUTH_LOCK_NAME,
+  REAUTH_REQUIRED_STORAGE_KEY,
+  clearAuthReauthLock,
   createWebSessionStore,
   type AuthBroadcastEvent,
 } from '../src/features/auth/model/session-state.ts';
@@ -117,6 +119,7 @@ describe('T022 Web MFA AUTH_LOCK_NAME Serialization, cinora.auth.coord.v1 & Chan
     window.localStorage.clear();
     window.sessionStorage.clear();
     clearAuthTransitionNotice();
+    clearAuthReauthLock();
   });
 
   afterEach(() => {
@@ -125,6 +128,7 @@ describe('T022 Web MFA AUTH_LOCK_NAME Serialization, cinora.auth.coord.v1 & Chan
     window.localStorage.clear();
     window.sessionStorage.clear();
     clearAuthTransitionNotice();
+    clearAuthReauthLock();
   });
 
   it('releases AUTH_LOCK_NAME while user inputs MFA code and detects sibling-tab login via cinora.auth.coord.v1 without BroadcastChannel', async () => {
@@ -499,34 +503,29 @@ describe('T022 Web MFA AUTH_LOCK_NAME Serialization, cinora.auth.coord.v1 & Chan
     expect(coordUnavail.lastTransition).not.toBe('PASSWORD_CHANGED');
     expect(coordUnavail.activeUserId).toBeNull();
 
-    // 3. Timeout + active session intact -> clears modal secrets, shows error inside modal, never calls onSuccessRedirect
+    // 3. Timeout + active session intact -> locks private session behind explicit reauth gate (cannot bypass via refresh),
+    // clears modal secrets, never claims server revocation, never auto-retries, and unlocks only on explicit re-auth
     const sharedPresent = createSharedStorage();
     const onRedirectPresent = vi.fn();
     const onRedirectFail = vi.fn();
+    const changePwdPresentSpy = vi.fn().mockRejectedValueOnce(
+      new ProfileClientError({
+        code: ProfileErrorCode.SERVICE_UNAVAILABLE,
+        message: 'Upstream timeout',
+        status: 503,
+      })
+    );
+    const presentSnap = makeSnapshot('12', 'p12');
     const storePresent = createWebSessionStore({
       storage: sharedPresent,
       lockManager: createSpyLockManager(),
       client: {
-        getSession: async () => makeSnapshot('12', 'p12'),
-        signInEmail: vi.fn(),
-        changePassword: vi
-          .fn()
-          .mockRejectedValueOnce(
-            new ProfileClientError({
-              code: ProfileErrorCode.SERVICE_UNAVAILABLE,
-              message: 'Upstream timeout',
-              status: 503,
-            })
-          )
-          .mockRejectedValueOnce(
-            new ProfileClientError({
-              code: ProfileErrorCode.REAUTH_RATE_LIMITED,
-              message: 'Sai mật khẩu hiện tại.',
-              status: 401,
-            })
-          ),
+        getSession: async () => presentSnap,
+        signInIdentifierStep: async () => presentSnap,
+        signInEmail: async () => presentSnap,
+        changePassword: changePwdPresentSpy,
         logoutCurrent: async () => ({ state: LogoutState.ENDED }),
-        touchSession: async () => makeSnapshot('12', 'p12'),
+        touchSession: async () => presentSnap,
       },
     });
     await storePresent.initialize();
@@ -553,14 +552,62 @@ describe('T022 Web MFA AUTH_LOCK_NAME Serialization, cinora.auth.coord.v1 & Chan
     expect(newInput.value).toBe('');
     expect(confInput.value).toBe('');
     expect(onRedirectPresent).not.toHaveBeenCalled();
+    expect(changePwdPresentSpy).toHaveBeenCalledTimes(1);
 
-    // 4. Confirmed failure (e.g. invalid current password / 401) does NOT display success or redirect
+    // Local store state MUST be locked behind explicit reauth gate despite still-active server session
+    expect(storePresent.getState().status).toBe('error');
+    expect(storePresent.getState().snapshot).toBeNull();
+    expect(storePresent.getState().reauthRequired).toBe(true);
+    expect(sharedPresent.getItem(REAUTH_REQUIRED_STORAGE_KEY)).toBe('1');
+    const coordPresent = JSON.parse(sharedPresent.getItem(AUTH_SHARED_COORD_STORAGE_KEY)!);
+    expect(coordPresent.lastTransition).not.toBe('PASSWORD_CHANGED');
+    expect(coordPresent.activeUserId).toBeNull();
+
+    // Background refresh MUST NOT bypass reauth gate while ambiguous cookie persists
+    const bypassed = await storePresent.refresh();
+    expect(bypassed).toBeNull();
+    expect(storePresent.getState().status).toBe('error');
+    expect(storePresent.getState().snapshot).toBeNull();
+    expect(storePresent.getState().reauthRequired).toBe(true);
+
+    // Explicit re-authentication via A-03 clears reauth lock and unlocks cleanly without replaying password change
+    await storePresent.signInStep({
+      identifier: 'mfa12@test.cinora.local',
+      password: 'NewSecret#2026_123',
+      rememberMe: false,
+    });
+    expect(storePresent.getState().status).toBe('authenticated');
+    expect(storePresent.getState().reauthRequired).toBe(false);
+    expect(sharedPresent.getItem(REAUTH_REQUIRED_STORAGE_KEY)).toBeNull();
+    expect(changePwdPresentSpy).toHaveBeenCalledTimes(1);
+
+    // 4. Definitive pre-commit failure (e.g. invalid current password / 401) keeps session authenticated without lock or redirect
     cleanup();
+    const sharedFail = createSharedStorage();
+    const storeFail = createWebSessionStore({
+      storage: sharedFail,
+      lockManager: createSpyLockManager(),
+      client: {
+        getSession: async () => makeSnapshot('13', 'f13'),
+        signInEmail: vi.fn(),
+        changePassword: async () => {
+          throw new ProfileClientError({
+            code: ProfileErrorCode.REAUTH_RATE_LIMITED,
+            message: 'Sai mật khẩu hiện tại.',
+            status: 401,
+          });
+        },
+        logoutCurrent: async () => ({ state: LogoutState.ENDED }),
+        touchSession: async () => makeSnapshot('13', 'f13'),
+      },
+    });
+    await storeFail.initialize();
+
     render(
       <ChangePasswordModal
         isOpen={true}
         onClose={vi.fn()}
-        onSubmitChangePassword={(req) => storePresent.changePassword(req)}
+        onSubmitChangePassword={(req) => storeFail.changePassword(req)}
         onSuccessRedirect={onRedirectFail}
       />
     );
@@ -571,6 +618,8 @@ describe('T022 Web MFA AUTH_LOCK_NAME Serialization, cinora.auth.coord.v1 & Chan
 
     expect(await screen.findByTestId('change-password-error')).toBeInTheDocument();
     expect(onRedirectFail).not.toHaveBeenCalled();
+    expect(storeFail.getState().status).toBe('authenticated');
+    expect(storeFail.getState().reauthRequired).toBe(false);
 
     // 5. Transition notice helper is strictly single-use and ignores expired payloads
     publishAuthTransitionNotice('PASSWORD_CHANGED_CONFIRMED', undefined, 10_000);

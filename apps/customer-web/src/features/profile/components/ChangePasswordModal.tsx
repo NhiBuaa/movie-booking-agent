@@ -52,7 +52,13 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
   };
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setErrorMessage(null);
+      return;
+    }
     setCurrentPassword('');
     setNewPassword('');
     setConfirmPassword('');

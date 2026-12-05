@@ -36,6 +36,7 @@ export interface AuthSessionState {
   mfaRecoveryEligible: boolean;
   error: AuthClientError | null;
   pendingLogout: boolean;
+  reauthRequired?: boolean;
   lastErrorMessage: string | null;
   refresh: () => Promise<AuthSnapshot | null>;
   signIn: (input: LoginIdentifierRequest | LoginEmailRequest) => Promise<AuthSnapshot>;
@@ -77,12 +78,27 @@ export function useSessionSnapshot(): AuthSessionState {
     };
   }, [standaloneStore]);
 
+  const standaloneActions = useMemo(() => {
+    if (!standaloneStore) return null;
+    return {
+      refresh: () => standaloneStore.refresh(),
+      signIn: (input: LoginIdentifierRequest | LoginEmailRequest) => standaloneStore.signIn(input),
+      signInStep: (input: LoginIdentifierRequest | LoginEmailRequest) => standaloneStore.signInStep(input),
+      verifyMfa: (input: VerifyMfaRequest) => standaloneStore.verifyMfa(input),
+      changePassword: (input: ChangeCustomerPasswordRequest) => standaloneStore.changePassword(input),
+      clearMfaChallenge: () => standaloneStore.clearMfaChallenge(),
+      logoutCurrent: () => standaloneStore.logoutCurrent(),
+      retryLogout: () => standaloneStore.retryLogout(),
+      recordActivity: () => standaloneStore.recordActivity(),
+    };
+  }, [standaloneStore]);
+
   if (ctx) {
     return ctx;
   }
 
-  const store = standaloneStore!;
-  const current = standaloneState ?? store.getState();
+  const current = standaloneState ?? standaloneStore!.getState();
+  const actions = standaloneActions!;
 
   return {
     status: current.status,
@@ -91,16 +107,17 @@ export function useSessionSnapshot(): AuthSessionState {
     mfaRecoveryEligible: current.mfaRecoveryEligible,
     error: current.error,
     pendingLogout: current.pendingLogout,
+    reauthRequired: Boolean(current.reauthRequired),
     lastErrorMessage: current.error?.message ?? null,
-    refresh: () => store.refresh(),
-    signIn: (input) => store.signIn(input),
-    signInStep: (input) => store.signInStep(input),
-    verifyMfa: (input) => store.verifyMfa(input),
-    changePassword: (input) => store.changePassword(input),
-    clearMfaChallenge: () => store.clearMfaChallenge(),
-    logoutCurrent: () => store.logoutCurrent(),
-    retryLogout: () => store.retryLogout(),
-    recordActivity: () => store.recordActivity(),
+    refresh: actions.refresh,
+    signIn: actions.signIn,
+    signInStep: actions.signInStep,
+    verifyMfa: actions.verifyMfa,
+    changePassword: actions.changePassword,
+    clearMfaChallenge: actions.clearMfaChallenge,
+    logoutCurrent: actions.logoutCurrent,
+    retryLogout: actions.retryLogout,
+    recordActivity: actions.recordActivity,
   };
 }
 

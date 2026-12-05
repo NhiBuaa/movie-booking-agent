@@ -19,6 +19,7 @@ import {
   consumeAuthTransitionNotice,
   type AuthTransitionNoticeKind,
 } from '../model/auth-transition-notice.ts';
+import { clearAuthReauthLock } from '../model/session-state.ts';
 import { mapLoginErrorToVietnamese, resolveSafePostLoginPath } from '../model/login-utils.ts';
 import { useOptionalAuthSession } from '../model/session-context.ts';
 import { AuthStageFrame, useInAuthTabsShell } from './AuthTabsShell.tsx';
@@ -152,6 +153,7 @@ export const LoginView: React.FC = () => {
           setMfaCode('');
           return;
         }
+        clearAuthReauthLock();
         router.replace(safeRedirectPath);
       }
     } catch (err) {
@@ -200,6 +202,7 @@ export const LoginView: React.FC = () => {
           method: mfaMethod,
           code: trimmed,
         });
+        clearAuthReauthLock();
         setLocalMfaChallenge(null);
         router.replace(safeRedirectPath);
       }
@@ -234,6 +237,7 @@ export const LoginView: React.FC = () => {
           action: 'RECOVER_SESSION',
           challengeId: activeMfaChallenge.challengeId,
         });
+        clearAuthReauthLock();
         setLocalMfaChallenge(null);
         router.replace(safeRedirectPath);
       }
