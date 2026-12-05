@@ -7,10 +7,14 @@ import {
   type AuthSnapshot,
   type CustomerProfileView,
 } from '@platform/contracts';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { authClient } from '../src/lib/auth-client.ts';
 import { ProfileClientError, profileClient } from '../src/lib/profile-client.ts';
 import { AuthSessionProvider } from '../src/features/auth/components/AuthSessionProvider.tsx';
+import {
+  clearAuthTransitionNotice,
+  consumeAuthTransitionNotice,
+} from '../src/features/auth/model/auth-transition-notice.ts';
 import { ProfileView } from '../src/features/profile/components/ProfileView.tsx';
 import { HelpCenterView } from '../src/features/help/components/HelpCenterView.tsx';
 import { CINE_PREFERENCES_STORAGE_KEY } from '../src/features/profile/model/profile-types.ts';
@@ -69,9 +73,18 @@ function makeProfileResponse(overrides: Partial<CustomerProfileView> = {}): Cust
 }
 
 describe('T016 Profile S27 View, FR-001 Fail-Closed, SP-05/06/M1/Q3, Help Q163', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    clearAuthTransitionNotice();
+  });
+
   afterEach(() => {
     cleanup();
     window.localStorage.removeItem(CINE_PREFERENCES_STORAGE_KEY);
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    clearAuthTransitionNotice();
     vi.restoreAllMocks();
   });
 
@@ -303,7 +316,7 @@ describe('T016 Profile S27 View, FR-001 Fail-Closed, SP-05/06/M1/Q3, Help Q163',
         'NewDraft#Password2026!'
       );
 
-      // Completing password change redirects with ?notice=password-changed
+      // Completing confirmed password change redirects cleanly to `/auth/login` with single-use CONFIRMED notice
       vi.spyOn(profileClient, 'changePassword').mockResolvedValueOnce({
         changed: true,
         currentSessionRevoked: true,
@@ -313,8 +326,9 @@ describe('T016 Profile S27 View, FR-001 Fail-Closed, SP-05/06/M1/Q3, Help Q163',
       fireEvent.click(screen.getByTestId('change-password-submit-btn'));
 
       await waitFor(() => {
-        expect(replaceMock).toHaveBeenCalledWith('/auth/login?notice=password-changed');
+        expect(replaceMock).toHaveBeenCalledWith('/auth/login');
       });
+      expect(consumeAuthTransitionNotice()).toBe('PASSWORD_CHANGED_CONFIRMED');
 
       // Logging out from authenticated state scrolls smoothly back to top
       cleanup();
@@ -341,5 +355,140 @@ describe('T016 Profile S27 View, FR-001 Fail-Closed, SP-05/06/M1/Q3, Help Q163',
       window.matchMedia = matchMediaOrig;
       scrollToSpy.mockRestore();
     }
+  });
+
+  it('PR-30-R06 & PR-30-R07: publishes UNCERTAIN notice on timeout+null, refreshes clean profile from sibling tab without closing modal, preserves dirty form with conflict banner, and clears state on 401/account change', async () => {
+    replaceMock.mockReset();
+
+    let sessionSnap: AuthSnapshot | null = activeSnapshot;
+    vi.spyOn(authClient, 'getSession').mockImplementation(async () =>
+      sessionSnap
+        ? {
+            user: { ...sessionSnap.user },
+            session: { ...sessionSnap.session },
+          }
+        : null
+    );
+    vi.spyOn(authClient, 'touchSession').mockImplementation(async () => ({
+      user: { ...activeSnapshot.user },
+      session: { ...activeSnapshot.session },
+    }));
+
+    const getProfileSpy = vi
+      .spyOn(profileClient, 'getProfile')
+      // 1. Initial load: v2
+      .mockResolvedValueOnce(makeProfileResponse({ version: 2, name: 'Nguyễn Gia Huy' }))
+      // 2. Background revalidation on refocus while clean: updated from sibling tab to v3
+      .mockResolvedValueOnce(makeProfileResponse({ version: 3, name: 'Tên Mới Từ Tab Khác' }))
+      // 3. Background revalidation on refocus while form is dirty: updated to v4
+      .mockResolvedValueOnce(makeProfileResponse({ version: 4, name: 'Tên Server V4' }))
+      // 4. Subsequent revalidation hits 401 UNAUTHENTICATED
+      .mockRejectedValueOnce(
+        new ProfileClientError({
+          code: ProfileErrorCode.UNAUTHENTICATED,
+          message: 'Phiên đã bị thu hồi.',
+          status: 401,
+        })
+      );
+
+    render(
+      <AuthSessionProvider>
+        <ProfileView />
+      </AuthSessionProvider>
+    );
+
+    await waitFor(() => {
+      expect((screen.getByLabelText(/Họ và tên/i) as HTMLInputElement).value).toBe('Nguyễn Gia Huy');
+    });
+
+    // Open ChangePasswordModal & fill inputs before refocusing
+    fireEvent.click(screen.getByTestId('open-change-password-btn'));
+    const modal = await screen.findByTestId('change-password-modal');
+    fireEvent.change(modal.querySelector('#modal-current-password') as HTMLInputElement, {
+      target: { value: 'OldPass#Keep2026!' },
+    });
+    fireEvent.change(modal.querySelector('#modal-new-password') as HTMLInputElement, {
+      target: { value: 'DraftNew#Keep2026!' },
+    });
+
+    // Trigger visibilitychange: form is clean -> revalidates to v3 while keeping modal & inputs intact!
+    await act(async () => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      await new Promise((r) => setTimeout(r, 25));
+    });
+
+    await waitFor(() => {
+      expect(getProfileSpy).toHaveBeenCalledTimes(2);
+      expect((screen.getByLabelText(/Họ và tên/i) as HTMLInputElement).value).toBe('Tên Mới Từ Tab Khác');
+    });
+    expect(screen.getByTestId('change-password-modal')).toBeInTheDocument();
+    expect((document.querySelector('#modal-current-password') as HTMLInputElement).value).toBe('OldPass#Keep2026!');
+    expect((document.querySelector('#modal-new-password') as HTMLInputElement).value).toBe('DraftNew#Keep2026!');
+
+    // Close modal with Escape & type dirty unsaved name
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.change(screen.getByLabelText(/Họ và tên/i), { target: { value: 'Đang Sửa Dở Cục Bộ' } });
+
+    // Refocus when dirty & server moved to v4 -> dirty input preserved, conflict banner surfaced!
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await new Promise((r) => setTimeout(r, 25));
+    });
+
+    await waitFor(() => {
+      expect(getProfileSpy).toHaveBeenCalledTimes(3);
+      expect(screen.getByTestId('profile-conflict-banner')).toHaveTextContent('v4');
+    });
+    expect((screen.getByLabelText(/Họ và tên/i) as HTMLInputElement).value).toBe('Đang Sửa Dở Cục Bộ');
+
+    // Refocus hits 401 -> clears all private profile data
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await new Promise((r) => setTimeout(r, 25));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('profile-error')).toBeInTheDocument();
+      expect(screen.queryByTestId('personal-info-form')).toBeNull();
+    });
+
+    // Test timeout+null password change from ProfileView -> navigates to `/auth/login` with UNCERTAIN notice (NOT CONFIRMED)
+    cleanup();
+    clearAuthTransitionNotice();
+    sessionSnap = activeSnapshot;
+    vi.spyOn(profileClient, 'getProfile').mockResolvedValueOnce(makeProfileResponse({ version: 2 }));
+    vi.spyOn(profileClient, 'changePassword').mockRejectedValueOnce(
+      new ProfileClientError({
+        code: ProfileErrorCode.SERVICE_UNAVAILABLE,
+        message: 'Timeout',
+        status: 503,
+      })
+    );
+    render(
+      <AuthSessionProvider>
+        <ProfileView />
+      </AuthSessionProvider>
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('open-change-password-btn')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('open-change-password-btn'));
+    const m2 = await screen.findByTestId('change-password-modal');
+    fireEvent.change(m2.querySelector('#modal-current-password') as HTMLInputElement, {
+      target: { value: 'OldPass#Keep2026!' },
+    });
+    fireEvent.change(m2.querySelector('#modal-new-password') as HTMLInputElement, {
+      target: { value: 'NewStrong#Pass2026!' },
+    });
+    fireEvent.change(m2.querySelector('#modal-confirm-password') as HTMLInputElement, {
+      target: { value: 'NewStrong#Pass2026!' },
+    });
+    sessionSnap = null;
+    fireEvent.click(screen.getByTestId('change-password-submit-btn'));
+
+    await waitFor(() => {
+      expect(replaceMock).toHaveBeenCalledWith('/auth/login');
+    });
+    expect(consumeAuthTransitionNotice()).toBe('PASSWORD_CHANGE_UNCERTAIN');
   });
 });

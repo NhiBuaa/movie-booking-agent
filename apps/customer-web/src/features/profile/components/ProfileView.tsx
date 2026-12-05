@@ -34,6 +34,7 @@ import {
 import { PersonalizationControls } from '../../discovery/components/PersonalizationControls.tsx';
 import { sendDiscoverySignalIfActive } from '../../discovery/model/personalization-context.ts';
 import { authClient } from '../../../lib/auth-client.ts';
+import { publishAuthTransitionNotice } from '../../auth/model/auth-transition-notice.ts';
 import { useSessionSnapshot } from '../../auth/model/session-context.ts';
 import {
   ProfileClientError,
@@ -79,6 +80,32 @@ export function isPhoneInputChanged(phoneInput: string, storedPhone: string | nu
   }
 }
 
+export interface PersonalFormDraftValues {
+  readonly nameInput: string;
+  readonly phoneInput: string;
+  readonly dobInput: string;
+  readonly genderInput: ProfileGender | null;
+  readonly currentPasswordInput: string;
+}
+
+/**
+ * Returns true when local editable personal-info fields differ from the baseline profile
+ * loaded on this tab so background revalidation never overwrites in-progress user edits.
+ */
+export function isPersonalFormDirty(
+  draft: PersonalFormDraftValues,
+  baseline: CustomerProfileView | null
+): boolean {
+  if (!baseline) return false;
+  return (
+    draft.nameInput !== baseline.name ||
+    draft.phoneInput !== (baseline.phoneNumber ?? '') ||
+    draft.dobInput !== formatIsoDateToVnDmy(baseline.dateOfBirth) ||
+    draft.genderInput !== baseline.gender ||
+    draft.currentPasswordInput !== ''
+  );
+}
+
 export interface ProfileViewProps {
   emailChangeEnabled?: boolean;
 }
@@ -108,6 +135,22 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
   const loadedIdentityRef = useRef<string | null>(null);
   const profileStatusRef = useRef(profileStatus);
   profileStatusRef.current = profileStatus;
+  const profileRef = useRef<CustomerProfileView | null>(profile);
+  profileRef.current = profile;
+  const formDraftRef = useRef<PersonalFormDraftValues>({
+    nameInput,
+    phoneInput,
+    dobInput,
+    genderInput,
+    currentPasswordInput,
+  });
+  formDraftRef.current = {
+    nameInput,
+    phoneInput,
+    dobInput,
+    genderInput,
+    currentPasswordInput,
+  };
   const hadAuthenticatedSessionRef = useRef(false);
 
   const [cinePrefs, setCinePrefs] = useState<CinePreferencesState>(() => loadCinePreferences());
@@ -124,6 +167,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
   }, []);
 
   const syncFormFromProfile = useCallback((nextProfile: CustomerProfileView) => {
+    profileRef.current = nextProfile;
     setProfile(nextProfile);
     setNameInput(nextProfile.name);
     setPhoneInput(nextProfile.phoneNumber ?? '');
@@ -132,6 +176,20 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
     setCurrentPasswordInput('');
     setFormError(null);
     setConflictProfile(null);
+  }, []);
+
+  const clearProtectedProfileState = useCallback(() => {
+    loadedIdentityRef.current = null;
+    profileRef.current = null;
+    setProfile(null);
+    setNameInput('');
+    setPhoneInput('');
+    setDobInput('');
+    setGenderInput(null);
+    setCurrentPasswordInput('');
+    setFormError(null);
+    setConflictProfile(null);
+    setIsChangePasswordOpen(false);
   }, []);
 
   const fetchAuthoritativeProfile = useCallback(async () => {
@@ -180,24 +238,52 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
 
   useEffect(() => {
     if (pendingLogout || status !== 'authenticated' || !snapshot) {
-      loadedIdentityRef.current = null;
-      setProfile(null);
+      clearProtectedProfileState();
       profileStatusRef.current = status === 'loading' ? 'loading' : 'idle';
       setProfileStatus(status === 'loading' ? 'loading' : 'idle');
       setProfileError(null);
-      setFormError(null);
-      setConflictProfile(null);
-      setIsChangePasswordOpen(false);
       return;
     }
 
     const identityKey = `${snapshot.user.id}|${snapshot.user.email}|${String(snapshot.user.emailVerified)}|${snapshot.user.accountStatus}|${snapshot.session.id}`;
     const isSameIdentity = loadedIdentityRef.current === identityKey;
 
-    // Background tab-refocus session refresh returns a new snapshot object for the SAME active identity/session.
-    // Keep the loaded profile & open modals/inputs intact instead of unmounting behind the loading skeleton.
     if (isSameIdentity && profileStatusRef.current === 'loaded') {
-      return;
+      // Background tab-refocus / refresh revalidation for the SAME identity/session:
+      // keep open modals/draft inputs mounted and avoid overwriting dirty local edits.
+      let cancelled = false;
+      profileClient
+        .getProfile()
+        .then((res) => {
+          if (cancelled || !res || typeof res !== 'object') return;
+          if (loadedIdentityRef.current !== identityKey) return;
+          const baseline = profileRef.current;
+          if (baseline && res.version < baseline.version) {
+            return;
+          }
+          if (!isPersonalFormDirty(formDraftRef.current, baseline)) {
+            syncFormFromProfile(res);
+          } else if (baseline && res.version !== baseline.version) {
+            setConflictProfile(res);
+          } else {
+            profileRef.current = res;
+            setProfile(res);
+          }
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          if (err instanceof ProfileClientError && err.code === ProfileErrorCode.UNAUTHENTICATED) {
+            clearProtectedProfileState();
+            profileStatusRef.current = 'error';
+            setProfileStatus('error');
+            setProfileError({ code: err.code, message: err.message });
+            void refresh().catch(() => undefined);
+          }
+        });
+
+      return () => {
+        cancelled = true;
+      };
     }
 
     loadedIdentityRef.current = identityKey;
@@ -220,8 +306,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
       })
       .catch((err) => {
         if (cancelled) return;
-        loadedIdentityRef.current = null;
-        setProfile(null);
+        clearProtectedProfileState();
         profileStatusRef.current = 'error';
         setProfileStatus('error');
         if (err instanceof ProfileClientError) {
@@ -237,7 +322,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
     return () => {
       cancelled = true;
     };
-  }, [pendingLogout, status, snapshot, syncFormFromProfile]);
+  }, [pendingLogout, status, snapshot, syncFormFromProfile, clearProtectedProfileState, refresh]);
 
   const verificationIdentity = status === 'authenticated' && snapshot
     ? JSON.stringify([snapshot.user.id, snapshot.user.email, snapshot.session.id])
@@ -1155,12 +1240,19 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ emailChangeEnabled = f
         </div>
       </div>
 
-      {/* Password Change Modal (T026) */}
+      {/* Password Change Modal (T026 / FR-016) */}
       <ChangePasswordModal
         isOpen={isChangePasswordOpen}
         onClose={() => setIsChangePasswordOpen(false)}
         onSubmitChangePassword={changePassword}
-        onSuccessRedirect={() => router.replace('/auth/login?notice=password-changed')}
+        onSuccessRedirect={(outcome) => {
+          const isConfirmed =
+            outcome?.outcome === 'CONFIRMED' || (Boolean(outcome?.changed) && !outcome?.uncertainTimeout);
+          publishAuthTransitionNotice(
+            isConfirmed ? 'PASSWORD_CHANGED_CONFIRMED' : 'PASSWORD_CHANGE_UNCERTAIN'
+          );
+          router.replace('/auth/login');
+        }}
         returnFocusRef={changePasswordBtnRef}
       />
 

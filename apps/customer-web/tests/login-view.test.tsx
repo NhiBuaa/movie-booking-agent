@@ -5,6 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthClientError, authClient } from '../src/lib/auth-client.ts';
 import { AuthMotionScope } from '../src/features/auth/components/AuthMotionScope.tsx';
 import { LoginView } from '../src/features/auth/components/LoginView.tsx';
+import {
+  clearAuthTransitionNotice,
+  publishAuthTransitionNotice,
+} from '../src/features/auth/model/auth-transition-notice.ts';
 import { mapLoginErrorToVietnamese, resolveSafePostLoginPath } from '../src/features/auth/model/login-utils.ts';
 
 const pushMock = vi.fn();
@@ -42,11 +46,15 @@ describe('T016 LoginView behavior and validation', () => {
     pushMock.mockReset();
     replaceMock.mockReset();
     currentSearchParams = new URLSearchParams();
+    window.sessionStorage.clear();
+    clearAuthTransitionNotice();
   });
 
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    window.sessionStorage.clear();
+    clearAuthTransitionNotice();
   });
 
   it('starts with empty identifier/password, unchecked rememberMe, neutral password placeholder, and honest Google/Apple controls matching Figma S31', () => {
@@ -258,21 +266,51 @@ describe('T016 LoginView behavior and validation', () => {
     });
   });
 
-  it('displays password-changed confirmation banner when notice=password-changed and clears it on next submit', async () => {
+  it('PR-30-R06: shows confirmed notice only for one-time confirmed transition, shows uncertain notice for timeout, ignores forged ?notice query, and never replays after refresh/submit', async () => {
+    // 1. Arbitrary ?notice=password-changed URL query MUST NOT show confirmed success banner
     currentSearchParams = new URLSearchParams('notice=password-changed');
+    render(<LoginView />);
+    expect(screen.queryByTestId('login-password-changed-notice')).toBeNull();
+    expect(screen.queryByTestId('login-password-change-uncertain-notice')).toBeNull();
+    cleanup();
+    currentSearchParams = new URLSearchParams();
+
+    // 2. Confirmed password change transition displays green confirmation once, clears on submit, and does NOT replay on refresh/remount
+    publishAuthTransitionNotice('PASSWORD_CHANGED_CONFIRMED');
     vi.spyOn(authClient, 'signInIdentifier').mockRejectedValueOnce(
       new AuthClientError(AuthErrorCode.INVALID_CREDENTIALS, 'Sai thông tin', 401)
     );
 
-    render(<LoginView />);
+    const firstRender = render(<LoginView />);
     const notice = await screen.findByTestId('login-password-changed-notice');
     expect(notice).toHaveTextContent(/Đã đổi mật khẩu thành công/i);
+    expect(screen.queryByTestId('login-password-change-uncertain-notice')).toBeNull();
+
+    // Simulated refresh / remount MUST NOT replay confirmed banner
+    firstRender.unmount();
+    render(<LoginView />);
+    expect(screen.queryByTestId('login-password-changed-notice')).toBeNull();
+    cleanup();
+
+    // Subsequent login attempt also clears banner
+    publishAuthTransitionNotice('PASSWORD_CHANGED_CONFIRMED');
+    render(<LoginView />);
+    expect(await screen.findByTestId('login-password-changed-notice')).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText(/Email hoặc Số điện thoại/i), { target: { value: 'member@cinora.vn' } });
     fireEvent.change(screen.getByLabelText(/^Mật khẩu$/i), { target: { value: 'wrong-pass-attempt' } });
     fireEvent.click(screen.getByRole('button', { name: /Đăng Nhập Vào Cinoragent/i }));
 
     await screen.findByTestId('login-error-alert');
+    expect(screen.queryByTestId('login-password-changed-notice')).toBeNull();
+    cleanup();
+
+    // 3. Uncertain timeout transition displays neutral/warning guidance and NEVER confirmed-success copy
+    publishAuthTransitionNotice('PASSWORD_CHANGE_UNCERTAIN');
+    render(<LoginView />);
+    const uncertainNotice = await screen.findByTestId('login-password-change-uncertain-notice');
+    expect(uncertainNotice).toHaveTextContent(/chưa thể xác nhận kết quả/i);
+    expect(uncertainNotice).not.toHaveTextContent(/Đã đổi mật khẩu thành công/i);
     expect(screen.queryByTestId('login-password-changed-notice')).toBeNull();
   });
 });

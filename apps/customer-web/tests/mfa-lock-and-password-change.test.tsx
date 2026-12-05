@@ -15,6 +15,11 @@ import { AuthClientError, authClient } from '../src/lib/auth-client.ts';
 import { ProfileClientError, profileClient } from '../src/lib/profile-client.ts';
 import { AuthSessionProvider } from '../src/features/auth/components/AuthSessionProvider.tsx';
 import { LoginView } from '../src/features/auth/components/LoginView.tsx';
+import {
+  clearAuthTransitionNotice,
+  consumeAuthTransitionNotice,
+  publishAuthTransitionNotice,
+} from '../src/features/auth/model/auth-transition-notice.ts';
 import { ChangePasswordModal } from '../src/features/profile/components/ChangePasswordModal.tsx';
 import {
   AUTH_LOCK_NAME,
@@ -110,12 +115,16 @@ describe('T022 Web MFA AUTH_LOCK_NAME Serialization, cinora.auth.coord.v1 & Chan
   beforeEach(() => {
     replaceMock.mockReset();
     window.localStorage.clear();
+    window.sessionStorage.clear();
+    clearAuthTransitionNotice();
   });
 
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
     window.localStorage.clear();
+    window.sessionStorage.clear();
+    clearAuthTransitionNotice();
   });
 
   it('releases AUTH_LOCK_NAME while user inputs MFA code and detects sibling-tab login via cinora.auth.coord.v1 without BroadcastChannel', async () => {
@@ -376,6 +385,14 @@ describe('T022 Web MFA AUTH_LOCK_NAME Serialization, cinora.auth.coord.v1 & Chan
     await waitFor(() => {
       expect(onSuccessRedirect).toHaveBeenCalledTimes(1);
     });
+    expect(onSuccessRedirect).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outcome: 'UNCERTAIN_TIMEOUT',
+        changed: false,
+        uncertainTimeout: true,
+        sessionCheckStatus: 'REVOKED_OR_ABSENT',
+      })
+    );
     const coordAfterTimeout = JSON.parse(sharedStorage.getItem(AUTH_SHARED_COORD_STORAGE_KEY)!);
     expect(coordAfterTimeout.authEpoch).toBeGreaterThanOrEqual(1);
     expect(coordAfterTimeout.lastTransition).toBe('PASSWORD_CHANGED');
@@ -398,5 +415,168 @@ describe('T022 Web MFA AUTH_LOCK_NAME Serialization, cinora.auth.coord.v1 & Chan
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onClose).toHaveBeenCalled();
     expect(document.activeElement).toBe(screen.getByTestId('trigger-btn'));
+  });
+
+  it('PR-30-R06: distinguishes confirmed 2xx vs uncertain timeout (getSession null or 503 unavailable) vs active session or 401/422 failure', async () => {
+    // 1. Confirmed 2xx password change -> outcome: 'CONFIRMED', changed: true, local state cleared, AUTH_LOCK_NAME acquired
+    const sharedConfirmed = createSharedStorage();
+    const lockConfirmed = createSpyLockManager();
+    const confirmedBroadcasts: AuthBroadcastEvent[] = [];
+    const storeConfirmed = createWebSessionStore({
+      storage: sharedConfirmed,
+      lockManager: lockConfirmed,
+      onBroadcast: (ev) => confirmedBroadcasts.push(ev),
+      client: {
+        getSession: async () => makeSnapshot('10', 'c10'),
+        signInEmail: vi.fn(),
+        changePassword: async () => ({
+          changed: true,
+          currentSessionRevoked: true,
+          redirectTo: '/auth/login',
+        }),
+        logoutCurrent: async () => ({ state: LogoutState.ENDED }),
+        touchSession: async () => makeSnapshot('10', 'c10'),
+      },
+    });
+    await storeConfirmed.initialize();
+    const confirmedRes = await storeConfirmed.changePassword({
+      currentPassword: 'Current#Password2026!',
+      newPassword: 'Confirmed#Password2026!',
+      confirmPassword: 'Confirmed#Password2026!',
+    });
+    expect(confirmedRes).toMatchObject({
+      outcome: 'CONFIRMED',
+      changed: true,
+      uncertainTimeout: false,
+    });
+    expect(storeConfirmed.getState().status).toBe('unauthenticated');
+    expect(storeConfirmed.getState().snapshot).toBeNull();
+    expect(lockConfirmed.acquired).toContain(AUTH_LOCK_NAME);
+    expect(confirmedBroadcasts.some((ev) => ev.kind === 'LOGGED_OUT')).toBe(true);
+
+    // 2. Timeout + unavailable getSession() (503) -> does NOT claim confirmed success or PASSWORD_CHANGED, locks local data
+    const sharedUnavail = createSharedStorage();
+    const lockUnavail = createSpyLockManager();
+    const unavailBroadcasts: AuthBroadcastEvent[] = [];
+    const storeUnavail = createWebSessionStore({
+      storage: sharedUnavail,
+      lockManager: lockUnavail,
+      onBroadcast: (ev) => unavailBroadcasts.push(ev),
+      client: {
+        getSession: vi
+          .fn()
+          .mockResolvedValueOnce(makeSnapshot('11', 'u11'))
+          .mockRejectedValueOnce(new AuthClientError(AuthErrorCode.AUTH_UNAVAILABLE, 'Session down', 503)),
+        signInEmail: vi.fn(),
+        changePassword: async () => {
+          throw new ProfileClientError({
+            code: ProfileErrorCode.SERVICE_UNAVAILABLE,
+            message: 'Gateway timeout',
+            status: 503,
+          });
+        },
+        logoutCurrent: async () => ({ state: LogoutState.ENDED }),
+        touchSession: async () => makeSnapshot('11', 'u11'),
+      },
+    });
+    await storeUnavail.initialize();
+    const unavailOutcome = await storeUnavail.changePassword({
+      currentPassword: 'Current#Password2026!',
+      newPassword: 'Uncertain#Password2026!',
+      confirmPassword: 'Uncertain#Password2026!',
+    });
+    expect(unavailOutcome).toMatchObject({
+      outcome: 'UNCERTAIN_TIMEOUT',
+      changed: false,
+      uncertainTimeout: true,
+      sessionCheckStatus: 'UNAVAILABLE',
+    });
+    expect(storeUnavail.getState().status).toBe('error');
+    expect(storeUnavail.getState().snapshot).toBeNull();
+    expect(lockUnavail.acquired).toContain(AUTH_LOCK_NAME);
+    expect(unavailBroadcasts.some((ev) => ev.kind === 'LOGGED_OUT')).toBe(true);
+    const coordUnavail = JSON.parse(sharedUnavail.getItem(AUTH_SHARED_COORD_STORAGE_KEY)!);
+    expect(coordUnavail.lastTransition).not.toBe('PASSWORD_CHANGED');
+    expect(coordUnavail.activeUserId).toBeNull();
+
+    // 3. Timeout + active session intact -> clears modal secrets, shows error inside modal, never calls onSuccessRedirect
+    const sharedPresent = createSharedStorage();
+    const onRedirectPresent = vi.fn();
+    const onRedirectFail = vi.fn();
+    const storePresent = createWebSessionStore({
+      storage: sharedPresent,
+      lockManager: createSpyLockManager(),
+      client: {
+        getSession: async () => makeSnapshot('12', 'p12'),
+        signInEmail: vi.fn(),
+        changePassword: vi
+          .fn()
+          .mockRejectedValueOnce(
+            new ProfileClientError({
+              code: ProfileErrorCode.SERVICE_UNAVAILABLE,
+              message: 'Upstream timeout',
+              status: 503,
+            })
+          )
+          .mockRejectedValueOnce(
+            new ProfileClientError({
+              code: ProfileErrorCode.REAUTH_RATE_LIMITED,
+              message: 'Sai mật khẩu hiện tại.',
+              status: 401,
+            })
+          ),
+        logoutCurrent: async () => ({ state: LogoutState.ENDED }),
+        touchSession: async () => makeSnapshot('12', 'p12'),
+      },
+    });
+    await storePresent.initialize();
+
+    render(
+      <ChangePasswordModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onSubmitChangePassword={(req) => storePresent.changePassword(req)}
+        onSuccessRedirect={onRedirectPresent}
+      />
+    );
+    const currInput = screen.getByLabelText(/Mật khẩu hiện tại/i) as HTMLInputElement;
+    const newInput = screen.getByLabelText(/^Mật khẩu mới/i) as HTMLInputElement;
+    const confInput = screen.getByLabelText(/^Xác nhận mật khẩu mới/i) as HTMLInputElement;
+
+    fireEvent.change(currInput, { target: { value: 'OldSecret#2026_123' } });
+    fireEvent.change(newInput, { target: { value: 'NewSecret#2026_123' } });
+    fireEvent.change(confInput, { target: { value: 'NewSecret#2026_123' } });
+    fireEvent.click(screen.getByTestId('change-password-submit-btn'));
+
+    expect(await screen.findByTestId('change-password-error')).toHaveTextContent(/hết thời gian chờ|mất kết nối/i);
+    expect(currInput.value).toBe('');
+    expect(newInput.value).toBe('');
+    expect(confInput.value).toBe('');
+    expect(onRedirectPresent).not.toHaveBeenCalled();
+
+    // 4. Confirmed failure (e.g. invalid current password / 401) does NOT display success or redirect
+    cleanup();
+    render(
+      <ChangePasswordModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onSubmitChangePassword={(req) => storePresent.changePassword(req)}
+        onSuccessRedirect={onRedirectFail}
+      />
+    );
+    fireEvent.change(screen.getByLabelText(/Mật khẩu hiện tại/i), { target: { value: 'WrongCurrent#2026' } });
+    fireEvent.change(screen.getByLabelText(/^Mật khẩu mới/i), { target: { value: 'NewSecret#2026_123' } });
+    fireEvent.change(screen.getByLabelText(/^Xác nhận mật khẩu mới/i), { target: { value: 'NewSecret#2026_123' } });
+    fireEvent.click(screen.getByTestId('change-password-submit-btn'));
+
+    expect(await screen.findByTestId('change-password-error')).toBeInTheDocument();
+    expect(onRedirectFail).not.toHaveBeenCalled();
+
+    // 5. Transition notice helper is strictly single-use and ignores expired payloads
+    publishAuthTransitionNotice('PASSWORD_CHANGED_CONFIRMED', undefined, 10_000);
+    expect(consumeAuthTransitionNotice(undefined, 10_000 + 61_000)).toBeNull();
+    publishAuthTransitionNotice('PASSWORD_CHANGE_UNCERTAIN', undefined, 10_000);
+    expect(consumeAuthTransitionNotice(undefined, 10_500)).toBe('PASSWORD_CHANGE_UNCERTAIN');
+    expect(consumeAuthTransitionNotice(undefined, 10_600)).toBeNull();
   });
 });

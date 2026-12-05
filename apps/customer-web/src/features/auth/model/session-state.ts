@@ -81,9 +81,13 @@ export type AuthVerifyMfaResult =
   | { readonly status: 'AUTHENTICATED'; readonly snapshot: AuthSnapshot; readonly shouldRedirect: boolean }
   | { readonly status: 'RECOVERY_ELIGIBLE'; readonly challengeId: string };
 
+export type PasswordChangeOutcome = 'CONFIRMED' | 'UNCERTAIN_TIMEOUT';
+
 export interface PasswordChangeLockResult {
+  readonly outcome: PasswordChangeOutcome;
   readonly changed: boolean;
   readonly uncertainTimeout?: boolean;
+  readonly sessionCheckStatus?: 'REVOKED_OR_ABSENT' | 'UNAVAILABLE';
 }
 
 export interface CreateWebSessionStoreOptions {
@@ -727,7 +731,12 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
           });
         }
         emitBroadcast('LOGGED_OUT');
-        return { changed: true };
+        return {
+          outcome: 'CONFIRMED',
+          changed: true,
+          uncertainTimeout: false,
+          sessionCheckStatus: 'REVOKED_OR_ABSENT',
+        };
       } catch (err) {
         const isUncertainTimeout =
           err instanceof ProfileClientError
@@ -739,15 +748,49 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
         }
 
         // FR-016: On timeout/uncertain 503 after password change, check getSession() ONCE inside AUTH_LOCK_NAME
-        // and bump sharedCoord.authEpoch cleanly without assuming 401 blindly means failure.
+        // and bump sharedCoord.authEpoch without ever claiming confirmed success unless server returned 2xx.
         let sessionStillPresent: AuthSnapshot | null = null;
+        let sessionEndpointUnavailable = false;
         try {
           sessionStillPresent = await client.getSession();
         } catch {
+          sessionEndpointUnavailable = true;
           sessionStillPresent = null;
         }
 
         const latestCoord = readSharedCoord();
+        if (sessionEndpointUnavailable) {
+          writeSharedCoord({
+            authEpoch: latestCoord.authEpoch + 1,
+            pendingLogout: false,
+            activeUserId: null,
+            lastTransition: 'LOGGED_OUT',
+          });
+          writePendingMarker(false);
+          lastTouchAtMs = -Infinity;
+          if (opGen === state.generation) {
+            setState({
+              status: 'error',
+              snapshot: null,
+              pendingMfa: null,
+              mfaRecoveryEligible: false,
+              error: new AuthClientError(
+                AuthErrorCode.AUTH_UNAVAILABLE,
+                'Chưa thể xác minh trạng thái phiên sau khi hết thời gian chờ đổi mật khẩu.',
+                503
+              ),
+              pendingLogout: false,
+            });
+          }
+          emitBroadcast('LOGGED_OUT');
+          return {
+            outcome: 'UNCERTAIN_TIMEOUT',
+            changed: false,
+            uncertainTimeout: true,
+            sessionCheckStatus: 'UNAVAILABLE',
+          };
+        }
+
         if (sessionStillPresent === null) {
           writeSharedCoord({
             authEpoch: latestCoord.authEpoch + 1,
@@ -768,7 +811,12 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
             });
           }
           emitBroadcast('LOGGED_OUT');
-          return { changed: true, uncertainTimeout: true };
+          return {
+            outcome: 'UNCERTAIN_TIMEOUT',
+            changed: false,
+            uncertainTimeout: true,
+            sessionCheckStatus: 'REVOKED_OR_ABSENT',
+          };
         }
 
         // Session stayed intact (mutation likely never committed): bump coord epoch anyway per FR-016 guidance before re-auth/redirect

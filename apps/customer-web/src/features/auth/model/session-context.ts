@@ -16,6 +16,7 @@ import {
   type AuthSignInStepResult,
   type AuthVerifyMfaResult,
   type PasswordChangeLockResult,
+  type PasswordChangeOutcome,
   type WebSessionStoreState,
 } from './session-state.ts';
 import type { ConfirmCacheFenceStoreAdapter } from '../utils/session-cache-fence.ts';
@@ -103,4 +104,10 @@ export function useSessionSnapshot(): AuthSessionState {
   };
 }
 
-export type { AuthSignInStepResult, AuthVerifyMfaResult, LogoutCurrentResult, PasswordChangeLockResult };
+export type {
+  AuthSignInStepResult,
+  AuthVerifyMfaResult,
+  LogoutCurrentResult,
+  PasswordChangeLockResult,
+  PasswordChangeOutcome,
+};

@@ -15,7 +15,7 @@ export interface ChangePasswordModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSubmitChangePassword: (input: ChangeCustomerPasswordRequest) => Promise<PasswordChangeLockResult>;
-  onSuccessRedirect: () => void;
+  onSuccessRedirect: (outcome?: PasswordChangeLockResult) => void;
   returnFocusRef?: React.RefObject<HTMLButtonElement | null>;
 }
 
@@ -107,9 +107,14 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
-      if (outcome.changed) {
+      if (
+        outcome.outcome === 'CONFIRMED' ||
+        outcome.outcome === 'UNCERTAIN_TIMEOUT' ||
+        outcome.changed ||
+        outcome.uncertainTimeout
+      ) {
         onClose();
-        onSuccessRedirect();
+        onSuccessRedirect(outcome);
       }
     } catch (err) {
       if (err instanceof ProfileClientError) {

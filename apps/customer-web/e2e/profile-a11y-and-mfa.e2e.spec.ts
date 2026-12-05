@@ -337,7 +337,7 @@ test.describe('T034 Profile S27, /help Q163, Dual-OTP Paste, Password Modal Esca
       document.documentElement.style.fontSize = '';
     });
 
-    // 6. Password Change -> revokes sessions, redirects to /auth/login?notice=password-changed, & shows success banner; logout scrolls back to top
+    // 6. Password Change -> revokes sessions, redirects to `/auth/login`, shows one-time success banner, does NOT replay on refresh, & ignores raw ?notice query
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.getByTestId('open-change-password-btn').click();
     const openModal = page.getByTestId('change-password-modal');
@@ -348,9 +348,16 @@ test.describe('T034 Profile S27, /help Q163, Dual-OTP Paste, Password Modal Esca
     await openModal.locator('#modal-confirm-password').fill(newStrongPwd);
     await openModal.getByTestId('change-password-submit-btn').click();
 
-    await page.waitForURL(/\/auth\/login\?notice=password-changed/);
+    await page.waitForURL(/\/auth\/login$/);
     await expect(page.getByTestId('login-password-changed-notice')).toContainText(/Đã đổi mật khẩu thành công/i);
     expect(await stack.countActiveSessions('verified.customer@test.cinora.local')).toBe(0);
+
+    // Reload MUST NOT replay single-use transition notice; raw ?notice=password-changed MUST NOT forge banner
+    await page.reload();
+    await expect(page.getByTestId('login-password-changed-notice')).toHaveCount(0);
+    await page.goto(`${stack.webBaseUrl}/auth/login?notice=password-changed`);
+    await expect(page.getByTestId('login-password-changed-notice')).toHaveCount(0);
+    await page.goto(`${stack.webBaseUrl}/auth/login`);
 
     // Log back in with new password, scroll to bottom on /profile, click Logout, verify page scrolls back to top cleanly
     await page.getByLabel(/Email hoặc Số điện thoại/i).fill('verified.customer@test.cinora.local');

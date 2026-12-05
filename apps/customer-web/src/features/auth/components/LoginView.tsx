@@ -3,7 +3,7 @@
 import React, { Suspense, useEffect, useId, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { AlertCircle, CheckCircle2, Eye, Info, RefreshCw, ShieldCheck } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CheckCircle2, Eye, Info, RefreshCw, ShieldCheck } from 'lucide-react';
 import {
   parseLoginIdentifier,
   type IdentitySignInResponse,
@@ -14,27 +14,22 @@ import {
   createSakugaCheckboxController,
   type SakugaCheckboxController,
 } from '../../../components/motion/sakuga-checkbox.ts';
+import {
+  clearAuthTransitionNotice,
+  consumeAuthTransitionNotice,
+  type AuthTransitionNoticeKind,
+} from '../model/auth-transition-notice.ts';
 import { mapLoginErrorToVietnamese, resolveSafePostLoginPath } from '../model/login-utils.ts';
 import { useOptionalAuthSession } from '../model/session-context.ts';
 import { AuthStageFrame, useInAuthTabsShell } from './AuthTabsShell.tsx';
 import styles from '../styles/auth.module.css';
 
-function LoginQueryParamsResolver({
-  onResolvedNext,
-  onResolvedPasswordChanged,
-}: {
-  onResolvedNext: (path: string) => void;
-  onResolvedPasswordChanged: (show: boolean) => void;
-}) {
+function NextPathResolver({ onResolved }: { onResolved: (path: string) => void }) {
   const searchParams = useSearchParams();
   const nextParam = searchParams.get('next');
-  const noticeParam = searchParams.get('notice');
   React.useEffect(() => {
-    onResolvedNext(resolveSafePostLoginPath(nextParam, '/'));
-  }, [nextParam, onResolvedNext]);
-  React.useEffect(() => {
-    onResolvedPasswordChanged(noticeParam === 'password-changed');
-  }, [noticeParam, onResolvedPasswordChanged]);
+    onResolved(resolveSafePostLoginPath(nextParam, '/'));
+  }, [nextParam, onResolved]);
   return null;
 }
 
@@ -58,7 +53,7 @@ export const LoginView: React.FC = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [ssoNotice, setSsoNotice] = useState<string | null>(null);
-  const [passwordChangedNotice, setPasswordChangedNotice] = useState(false);
+  const [transitionNotice, setTransitionNotice] = useState<AuthTransitionNoticeKind | null>(null);
   const [safeRedirectPath, setSafeRedirectPath] = useState('/');
 
   // R1 MFA step states
@@ -69,6 +64,13 @@ export const LoginView: React.FC = () => {
 
   const activeMfaChallenge = authSession?.pendingMfa ?? localMfaChallenge;
   const recoveryEligible = Boolean(authSession ? authSession.mfaRecoveryEligible : localRecoveryEligible);
+
+  useEffect(() => {
+    const consumed = consumeAuthTransitionNotice();
+    if (consumed) {
+      setTransitionNotice(consumed);
+    }
+  }, []);
 
   useEffect(() => {
     const canvas = checkboxCanvasRef.current;
@@ -114,7 +116,8 @@ export const LoginView: React.FC = () => {
 
     setErrorMessage(null);
     setSsoNotice(null);
-    setPasswordChangedNotice(false);
+    setTransitionNotice(null);
+    clearAuthTransitionNotice();
     setIsLoading(true);
     try {
       const credentials = {
@@ -258,10 +261,7 @@ export const LoginView: React.FC = () => {
   const content = activeMfaChallenge ? (
     <>
       <Suspense fallback={null}>
-        <LoginQueryParamsResolver
-          onResolvedNext={setSafeRedirectPath}
-          onResolvedPasswordChanged={setPasswordChangedNotice}
-        />
+        <NextPathResolver onResolved={setSafeRedirectPath} />
       </Suspense>
 
       <div data-testid="login-mfa-step">
@@ -363,15 +363,12 @@ export const LoginView: React.FC = () => {
   ) : (
     <>
       <Suspense fallback={null}>
-        <LoginQueryParamsResolver
-          onResolvedNext={setSafeRedirectPath}
-          onResolvedPasswordChanged={setPasswordChangedNotice}
-        />
+        <NextPathResolver onResolved={setSafeRedirectPath} />
       </Suspense>
 
       <h1 className={styles.srOnly}>Đăng nhập tài khoản</h1>
 
-      {passwordChangedNotice && !errorMessage && (
+      {transitionNotice === 'PASSWORD_CHANGED_CONFIRMED' && !errorMessage && (
         <div
           role="status"
           aria-live="polite"
@@ -380,6 +377,21 @@ export const LoginView: React.FC = () => {
         >
           <CheckCircle2 size={16} color="#86efac" aria-hidden="true" style={{ flexShrink: 0, marginTop: 2 }} />
           <span>Đã đổi mật khẩu thành công. Toàn bộ phiên cũ đã được thu hồi, vui lòng đăng nhập lại.</span>
+        </div>
+      )}
+
+      {transitionNotice === 'PASSWORD_CHANGE_UNCERTAIN' && !errorMessage && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="login-password-change-uncertain-notice"
+          className={styles.warningNotice}
+        >
+          <AlertTriangle size={16} color="#fbbf24" aria-hidden="true" style={{ flexShrink: 0, marginTop: 2 }} />
+          <span>
+            Yêu cầu đổi mật khẩu bị gián đoạn hoặc hết thời gian chờ nên chưa thể xác nhận kết quả. Dữ liệu phiên cục
+            bộ đã được khóa; vui lòng đăng nhập lại bằng mật khẩu mới hoặc mật khẩu hiện tại để kiểm tra.
+          </span>
         </div>
       )}
 
