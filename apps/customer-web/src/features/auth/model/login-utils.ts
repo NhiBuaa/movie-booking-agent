@@ -43,11 +43,13 @@ export function resolveSafePostLoginPath(nextParam: string | null | undefined, f
   return candidate;
 }
 
-export function mapLoginErrorToVietnamese(error: unknown): string {
+export function mapLoginErrorToVietnamese(error: unknown, options: { isMfaStep?: boolean } = {}): string {
   if (error instanceof AuthClientError) {
     switch (error.code) {
       case AuthErrorCode.INVALID_CREDENTIALS:
-        return 'Email, số điện thoại hoặc mật khẩu không đúng.';
+        return options.isMfaStep
+          ? 'Mã xác thực hai lớp không đúng hoặc phiên thử thách đã hết hạn.'
+          : 'Email, số điện thoại hoặc mật khẩu không đúng.';
       case AuthErrorCode.AUTH_RATE_LIMITED: {
         if (error.retryAfterSeconds && error.retryAfterSeconds > 0) {
           const waitText =

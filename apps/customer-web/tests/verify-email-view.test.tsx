@@ -11,12 +11,14 @@ import {
   VERIFICATION_UNAUTHENTICATED_SUCCESS_MESSAGE,
   VERIFICATION_USER_MISMATCH_MESSAGE,
   type AuthSnapshot,
+  type CustomerProfileView,
   type DiscoveryCinemaDetailDto,
   type PublicShowtimeSnippet,
   type SeatMapDto,
   type SeatStateDto,
 } from '@platform/contracts';
 import { AuthSessionContext, type AuthSessionState } from '../src/features/auth/model/session-context.ts';
+import { profileClient } from '../src/lib/profile-client.ts';
 import { VerifyEmailView } from '../src/features/auth/components/VerifyEmailView.tsx';
 import { ProfileView } from '../src/features/profile/components/ProfileView.tsx';
 import { SeatSelectionView } from '../src/features/booking/components/SeatSelectionView.tsx';
@@ -38,6 +40,8 @@ function buildAuthContextValue(overrides: Partial<AuthSessionState> = {}): AuthS
   return {
     status: 'unauthenticated',
     snapshot: null,
+    pendingMfa: null,
+    mfaRecoveryEligible: false,
     error: null,
     pendingLogout: false,
     lastErrorMessage: null,
@@ -45,6 +49,16 @@ function buildAuthContextValue(overrides: Partial<AuthSessionState> = {}): AuthS
     signIn: vi.fn(async () => {
       throw new Error('Not mocked');
     }),
+    signInStep: vi.fn(async () => {
+      throw new Error('Not mocked');
+    }),
+    verifyMfa: vi.fn(async () => {
+      throw new Error('Not mocked');
+    }),
+    changePassword: vi.fn(async () => {
+      throw new Error('Not mocked');
+    }),
+    clearMfaChallenge: vi.fn(),
     logoutCurrent: vi.fn(async () => ({ state: LogoutState.ENDED })),
     retryLogout: vi.fn(async () => ({ state: LogoutState.ENDED })),
     recordActivity: vi.fn(async () => undefined),
@@ -545,7 +559,34 @@ describe('A-02 Customer Web Views (VerifyEmailView, ProfileView A-02, SeatSelect
     expect(screen.queryByTestId('verify-email-success')).toBeNull();
   });
 
+function makeUnverifiedProfile(snapshot: AuthSnapshot): CustomerProfileView {
+  return {
+    userId: snapshot.user.id,
+    email: snapshot.user.email,
+    emailVerified: snapshot.user.emailVerified,
+    name: snapshot.user.name,
+    phoneNumber: null,
+    dateOfBirth: null,
+    gender: null,
+    accountStatus: snapshot.user.accountStatus,
+    version: 1,
+    passwordUpdatedAt: null,
+    passwordCompromised: false,
+    observedAt: '2026-12-01T10:00:00.000Z',
+    emailChangeRevision: 1,
+    session: {
+      id: snapshot.session.id,
+      mode: snapshot.session.mode,
+      expiresAt: snapshot.session.expiresAt,
+      absoluteExpiresAt: snapshot.session.absoluteExpiresAt,
+    },
+    pendingEmailChange: null,
+  };
+}
+
   it('ProfileView displays live send verification CTA and verify link for unverified ACTIVE user', async () => {
+    const snapshot = makeUnverifiedSnapshot();
+    vi.spyOn(profileClient, 'getProfile').mockResolvedValueOnce(makeUnverifiedProfile(snapshot));
     vi.stubGlobal(
       'fetch',
       vi.fn(async () =>
@@ -565,14 +606,14 @@ describe('A-02 Customer Web Views (VerifyEmailView, ProfileView A-02, SeatSelect
       <AuthSessionContext.Provider
         value={buildAuthContextValue({
           status: 'authenticated',
-          snapshot: makeUnverifiedSnapshot(),
+          snapshot,
         })}
       >
         <ProfileView />
       </AuthSessionContext.Provider>
     );
 
-    const banner = screen.getByTestId('profile-email-unverified-banner');
+    const banner = await screen.findByTestId('profile-email-unverified-banner');
     expect(banner).toBeInTheDocument();
     expect(banner).not.toHaveAttribute('role', 'status');
     expect(screen.getByTestId('profile-verify-email-link')).toHaveAttribute(
@@ -594,6 +635,9 @@ describe('A-02 Customer Web Views (VerifyEmailView, ProfileView A-02, SeatSelect
       ...previous,
       user: { ...previous.user, email: 'new.address@example.com' },
     };
+    vi.spyOn(profileClient, 'getProfile')
+      .mockResolvedValueOnce(makeUnverifiedProfile(previous))
+      .mockResolvedValueOnce(makeUnverifiedProfile(next));
     const response = Promise.withResolvers<Response>();
     const sendVerification = vi.fn<typeof fetch>(() => response.promise);
     const fetchMock = vi.fn<typeof fetch>((input, init) =>
@@ -609,11 +653,14 @@ describe('A-02 Customer Web Views (VerifyEmailView, ProfileView A-02, SeatSelect
     );
 
     const { rerender } = render(draw(previous));
-    fireEvent.click(screen.getByTestId('profile-send-verification-btn'));
+    const prevBtn = await screen.findByTestId('profile-send-verification-btn');
+    fireEvent.click(prevBtn);
     expect(screen.getByTestId('profile-send-verification-btn')).toBeDisabled();
 
     rerender(draw(next));
-    expect(screen.getByTestId('profile-send-verification-btn')).toBeEnabled();
+    await waitFor(() => {
+      expect(screen.getByTestId('profile-send-verification-btn')).toBeEnabled();
+    });
     expect(sendVerification).toHaveBeenCalledOnce();
     expect(sendVerification.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
     await act(async () => {
@@ -783,7 +830,9 @@ describe('A-02 Customer Web Views (VerifyEmailView, ProfileView A-02, SeatSelect
     const held = await screen.findByRole('button', { name: /Ghế C4,/i });
     expect(held).toBeDisabled();
     expect(held).toHaveAttribute('aria-pressed', 'false');
-    expect(JSON.parse(window.sessionStorage.getItem(draft1)!)).toEqual({ seatIds: [] });
+    await waitFor(() => {
+      expect(JSON.parse(window.sessionStorage.getItem(draft1)!)).toEqual({ seatIds: [] });
+    });
   });
 
   it('validates both seat routes before passing query inputs to the view', async () => {

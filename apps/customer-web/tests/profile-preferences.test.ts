@@ -1,56 +1,76 @@
-import test from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import * as profileTypes from '../src/features/profile/model/profile-types.ts';
 import {
-  DEFAULT_PERSONAL_INFO,
-  DEFAULT_CINE_PREFERENCES,
+  CINE_PREFERENCES_STORAGE_KEY,
   CINEMA_OPTIONS,
-  GENRE_OPTIONS,
-  SHOWTIME_SLOT_OPTIONS,
+  DEFAULT_CINE_PREFERENCES,
   FORMAT_OPTIONS,
+  GENRE_OPTIONS,
   SEAT_POSITION_OPTIONS,
+  SHOWTIME_SLOT_OPTIONS,
+  loadCinePreferences,
+  resetCinePreferences,
+  saveCinePreferences,
+  type StorageLike,
 } from '../src/features/profile/model/profile-types.ts';
 
-test('S27 Profile: Personal information defaults integrity', () => {
-  const info = DEFAULT_PERSONAL_INFO;
-  assert.equal(info.fullName, 'Nguyễn Minh An');
-  assert.equal(info.phone, '0908 123 890');
-  assert.ok(info.isPhoneVerified);
-  assert.equal(info.email, 'nhibuaa@cinora.vn');
-  assert.equal(info.gender, 'male');
-  assert.ok(info.twoFactorAuth);
-  assert.equal(info.passwordLastChangedDays, 45);
-});
+function createMemoryStorage(): StorageLike {
+  const map = new Map<string, string>();
+  return {
+    getItem(key) {
+      return map.get(key) ?? null;
+    },
+    setItem(key, value) {
+      map.set(key, value);
+    },
+    removeItem(key) {
+      map.delete(key);
+    },
+  };
+}
 
-test('S27 CinePreferences: Defaults match Figma specs for Buaa AI context', () => {
-  const prefs = DEFAULT_CINE_PREFERENCES;
-  assert.equal(prefs.defaultCinemaId, 'cgv-dong-khoi');
-  assert.ok(prefs.autoPreferredCinema);
+describe('Customer Profile S27 Local CinePreferences Storage (A-04 clean)', () => {
+  it('removes mock PII fixtures (DEFAULT_PERSONAL_INFO) while preserving 4 preference option groups', () => {
+    assert.equal('DEFAULT_PERSONAL_INFO' in profileTypes, false);
+    assert.ok(CINEMA_OPTIONS.length >= 4);
+    assert.ok(GENRE_OPTIONS.length >= 4);
+    assert.ok(SHOWTIME_SLOT_OPTIONS.length === 4);
+    assert.ok(FORMAT_OPTIONS.length >= 3);
+    assert.ok(SEAT_POSITION_OPTIONS.length === 3);
+    assert.equal(DEFAULT_CINE_PREFERENCES.updatedAtIso, null);
+  });
 
-  // Default preferred genres: Tâm lý, Tình cảm (tam-ly), Sci-fi (sci-fi), Hành động (hanh-dong)
-  assert.ok(prefs.preferredGenres.includes('tam-ly'));
-  assert.ok(prefs.preferredGenres.includes('sci-fi'));
-  assert.ok(prefs.preferredGenres.includes('hanh-dong'));
-  assert.equal(prefs.preferredGenres.length, 3);
+  it('persists, reloads, and resets CinePreferences locally in browser storage without claiming backend AI sync', () => {
+    const store = createMemoryStorage();
+    const initial = loadCinePreferences(store);
+    assert.deepEqual(initial, DEFAULT_CINE_PREFERENCES);
 
-  // Default showtime: Evening (slot-evening)
-  assert.ok(prefs.preferredShowtimeSlots.includes('slot-evening'));
+    const fixedNow = new Date('2026-12-01T10:15:00.000Z');
+    const saved = saveCinePreferences(
+      {
+        favoriteCinema: 'BHD Star Bitexco',
+        favoriteGenres: ['Kinh dị', 'Tài liệu'],
+        preferredSlots: ['late'],
+        preferredFormats: ['4DX'],
+        seatPosition: 'aisle',
+        updatedAtIso: null,
+      },
+      store,
+      fixedNow
+    );
 
-  // Default formats: IMAX Laser (imax-laser) and Standard 2D (standard-2d)
-  assert.ok(prefs.preferredFormats.includes('imax-laser'));
-  assert.ok(prefs.preferredFormats.includes('standard-2d'));
+    assert.equal(saved.updatedAtIso, '2026-12-01T10:15:00.000Z');
+    const reloaded = loadCinePreferences(store);
+    assert.deepEqual(reloaded, saved);
 
-  // Default seat habit: center_vip
-  assert.equal(prefs.preferredSeatPosition, 'center_vip');
+    // Corrupt storage falls back cleanly to defaults
+    store.setItem(CINE_PREFERENCES_STORAGE_KEY, '{not-valid-json');
+    assert.deepEqual(loadCinePreferences(store), DEFAULT_CINE_PREFERENCES);
 
-  // AI Learning and Reminders
-  assert.ok(prefs.learnFromTicketHistory);
-  assert.ok(prefs.showtimeReminders);
-});
-
-test('S27 Options: Coverage for Cinemas, Genres, Formats, and Seats', () => {
-  assert.equal(CINEMA_OPTIONS.length, 5, 'Must have 5 partner cinemas');
-  assert.equal(GENRE_OPTIONS.length, 8, 'Must have 8 movie genres in 4-column grid');
-  assert.equal(SHOWTIME_SLOT_OPTIONS.length, 4, 'Must have 4 time slots');
-  assert.equal(FORMAT_OPTIONS.length, 4, 'Must have 4 theater formats');
-  assert.equal(SEAT_POSITION_OPTIONS.length, 3, 'Must have 3 seat preference zones (Front, Center VIP, Rear)');
+    saveCinePreferences(saved, store, fixedNow);
+    const reset = resetCinePreferences(store);
+    assert.deepEqual(reset, DEFAULT_CINE_PREFERENCES);
+    assert.equal(store.getItem(CINE_PREFERENCES_STORAGE_KEY), null);
+  });
 });

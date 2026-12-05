@@ -1,8 +1,10 @@
 import { AuthErrorCode, LogoutCurrentResultSchema, LogoutState } from '@platform/contracts';
 import type pg from 'pg';
+import { writeMandatorySourceAuditEvent } from '../audit-relay.ts';
 import type { IdentityConfig } from '../config.ts';
 import type { IdentityRouteContext } from '../server.ts';
 import { verifySignedSessionCookieToken } from '../session-policy.ts';
+import { emitRevocationEventsInTx } from './revocations-internal.ts';
 import { generateUUIDv7 } from '../utils/uuid.ts';
 
 function jsonResponse(body: unknown, status: number, setCookies: string[] = []): Response {
@@ -32,7 +34,7 @@ function isAllowedEmptyBody(buffer: Buffer): boolean {
   }
 }
 
-function buildExpiredAuthCookies(useSecureCookies: boolean): string[] {
+export function buildExpiredAuthCookies(useSecureCookies: boolean): string[] {
   const prefix = useSecureCookies ? '__Secure-' : '';
   const secureFlag = useSecureCookies ? '; Secure' : '';
   const baseAttrs = `; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly${secureFlag}; SameSite=Lax`;
@@ -68,15 +70,14 @@ function isStillActiveAtTime(row: SessionPostconditionRow, nowMs: number): boole
 }
 
 /**
- * Authoritative single-session revocation endpoint (006 + 008):
- * - Deletes the session matching the signed cookie token with `RETURNING id, user_id`.
- * - ONLY when `rowCount === 1`, atomically inside the SAME ACID tx bumps `last_seq`, writes
- *   `outbox_events (SESSION_SID_REVOKED)` and `password_recovery_audit_outbox_events (SESSION_LOGOUT_COMPLETED)`.
- * - Returns `503 LOGOUT_UNCONFIRMED` without clearing client cookies if DB/watermark fails.
+ * Authoritative single-session revocation endpoint (T023 single ACID TX):
+ * - Unlocked pointer read -> TX Layer 1 users FOR SHARE -> Layer 9 DELETE RETURNING -> postcondition check ->
+ *   Layer 10 SESSION_SID_REVOKED outbox + AUD-03 audit_outbox_events & password_recovery_audit_outbox_events.
+ * - Returns 503 `LOGOUT_UNCONFIRMED` with 0 expired cookies on any DB failure.
  */
 export function createLogoutCurrentHandler(deps: LogoutCurrentHandlerDeps) {
   const { config, pool } = deps;
-  const now = deps.now ?? (() => new Date());
+  const now = deps.now;
   const useSecureCookies = config.baseUrl.startsWith('https://');
 
   return async (ctx: IdentityRouteContext): Promise<Response> => {
@@ -102,120 +103,72 @@ export function createLogoutCurrentHandler(deps: LogoutCurrentHandlerDeps) {
       return jsonResponse(payload, 200);
     }
 
-    const requestId = ctx.request.headers.get('x-request-id')?.trim() || generateUUIDv7();
+    const resolvedNow = now ? now() : undefined;
+    const requestId = ctx.request.headers.get('x-request-id')?.trim() || generateUUIDv7(resolvedNow?.getTime());
+    let client: pg.PoolClient | undefined;
+    let ownsConnection = false;
 
-    // Step 1: Authoritative pre-read (exceptions NEVER swallowed; preserves fault contract)
-    try {
-      await pool.query<SessionPostconditionRow>(
-        'SELECT "id", "expires_at", "idle_expires_at", "absolute_expires_at" FROM "sessions" WHERE "token" = $1 LIMIT 1',
-        [token]
-      );
-    } catch {
-      ctx.logStep('logout_read_failed', performance.now() - started, AuthErrorCode.LOGOUT_UNCONFIRMED, 'error');
-      return jsonResponse(
-        { code: AuthErrorCode.LOGOUT_UNCONFIRMED, message: 'Unable to confirm session status on server.' },
-        503
-      );
-    }
-
-    // Step 2: Atomic delete + watermark bump + SESSION_SID_REVOKED + AUD-03 SESSION_LOGOUT_COMPLETED
-    let client: pg.PoolClient | null = null;
     try {
       if (typeof pool.connect === 'function') {
         client = await pool.connect();
-        await client.query('BEGIN');
+        ownsConnection = true;
+      } else {
+        client = {
+          query: ((...args: Parameters<pg.Pool['query']>) => pool.query(...args)) as pg.PoolClient['query'],
+          release: () => undefined,
+        } as pg.PoolClient;
       }
-      const dbExec = client ?? pool;
 
-      const deleted = await dbExec.query<{ id: string; user_id: string }>(
-        `DELETE FROM "sessions" WHERE "token" = $1::text RETURNING "id", "user_id"`,
+      const ptrRes = await client.query<{ id: string; user_id: string }>(
+        'SELECT "id", "user_id" FROM "sessions" WHERE "token" = $1 LIMIT 1',
         [token]
       );
+      const ptr = ptrRes.rows[0];
 
-      if ((deleted.rowCount ?? 0) === 1) {
-        const deletedRow = deleted.rows[0]!;
+      if (ownsConnection) {
+        await client.query('BEGIN');
+      }
 
-        const wmRes = await dbExec.query<{
-          last_seq: string;
-          now_iso: string;
-          retain_until_iso: string;
-        }>(
-          `UPDATE identity_revocation_watermarks
-           SET last_seq = last_seq + 1, updated_at = clock_timestamp()
-           WHERE scope = 'SESSION_REVOCATION'
-           RETURNING
-             last_seq::text,
-             to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS now_iso,
-             to_char((clock_timestamp() + interval '24 hours') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS retain_until_iso`
-        );
-        const wm = wmRes.rows[0];
-        if (!wm) {
-          throw new Error('SESSION_REVOCATION watermark row missing during logout-current.');
+      let txNow = resolvedNow ?? new Date();
+      let deletedSession: { id: string; user_id: string; absolute_expires_at: Date } | undefined;
+
+      if (ptr) {
+        if (ownsConnection) {
+          const userRes = await client.query<{ id: string; tx_now: Date }>(
+            `SELECT "id", ${resolvedNow ? '$2::timestamptz' : 'clock_timestamp()'} AS "tx_now"
+               FROM "users"
+              WHERE "id" = $1
+              FOR SHARE`,
+            resolvedNow ? [ptr.user_id, resolvedNow] : [ptr.user_id]
+          );
+          if (userRes.rows[0]) {
+            txNow = userRes.rows[0].tx_now;
+          }
         }
 
-        const revocationSeq = Number(wm.last_seq);
-        const outboxId = generateUUIDv7();
-        const sidPayload = {
-          eventId: outboxId,
-          eventType: 'SESSION_SID_REVOKED' as const,
-          eventVersion: 'v1' as const,
-          timestamp: wm.now_iso,
-          data: {
-            userId: deletedRow.user_id,
-            sessionId: deletedRow.id,
-            reason: 'LOGOUT_CURRENT' as const,
-            revocationSeq,
-            sourceRecordedAt: wm.now_iso,
-            retainUntil: wm.retain_until_iso,
-          },
-        };
-
-        await dbExec.query(
-          `INSERT INTO outbox_events (
-             id, aggregate_type, aggregate_id, aggregate_sequence_number, event_type, payload, revocation_seq, topic
-           )
-           VALUES (
-             $1::uuid, 'SESSION', $2::uuid, $3::bigint, 'SESSION_SID_REVOKED', $4::jsonb, $3::bigint, 'USER_SESSION_REVOCATION'
-           )`,
-          [outboxId, deletedRow.id, revocationSeq, JSON.stringify(sidPayload)]
+        const delRes = await client.query<{
+          id: string;
+          user_id: string;
+          absolute_expires_at: Date;
+        }>(
+          `DELETE FROM "sessions"
+            WHERE "id" = $1 AND "user_id" = $2
+            RETURNING "id", "user_id", "absolute_expires_at"`,
+          [ptr.id, ptr.user_id]
         );
-
-        await dbExec.query(
-          `INSERT INTO password_recovery_audit_outbox_events (
-             id, event_type, request_id, actor_user_id, actor_scope, target_type, target_id, outcome, reason_code, expires_at
-           )
-           VALUES (
-             $1::uuid, 'SESSION_LOGOUT_COMPLETED', $2::varchar, $3::uuid, 'ACT-CUSTOMER_WEB', 'SESSION',
-             $4::uuid, 'SUCCESS', 'LOGOUT_CURRENT', clock_timestamp() + interval '30 days'
-           )`,
-          [generateUUIDv7(), requestId, deletedRow.user_id, deletedRow.id]
-        );
+        deletedSession = delRes.rows[0];
       }
 
-      if (client) {
-        await client.query('COMMIT');
-      }
-    } catch {
-      if (client) {
-        await client.query('ROLLBACK').catch(() => undefined);
-      }
-      ctx.logStep('logout_tx_failed', performance.now() - started, AuthErrorCode.LOGOUT_UNCONFIRMED, 'error');
-      return jsonResponse(
-        { code: AuthErrorCode.LOGOUT_UNCONFIRMED, message: 'Unable to revoke session on server.' },
-        503
-      );
-    } finally {
-      client?.release();
-    }
-
-    // Step 3: Postcondition check — prove no active session remains for this token
-    try {
-      const checkRes = await pool.query<SessionPostconditionRow>(
+      // Postcondition check INSIDE the same client/TX: ensure no active session row remains for token
+      const checkRes = await client.query<SessionPostconditionRow>(
         'SELECT "id", "expires_at", "idle_expires_at", "absolute_expires_at" FROM "sessions" WHERE "token" = $1 LIMIT 1',
         [token]
       );
       const remaining = checkRes.rows[0];
-      if (remaining && isStillActiveAtTime(remaining, now().getTime())) {
+      if (remaining && isStillActiveAtTime(remaining, txNow.getTime())) {
+        if (ownsConnection) {
+          await client.query('ROLLBACK');
+        }
         ctx.logStep(
           'logout_postcheck_still_active',
           performance.now() - started,
@@ -227,16 +180,69 @@ export function createLogoutCurrentHandler(deps: LogoutCurrentHandlerDeps) {
           503
         );
       }
+
+      if (deletedSession) {
+        await emitRevocationEventsInTx(client, {
+          txNow,
+          events: [
+            {
+              kind: 'SESSION_SID_REVOKED',
+              userId: deletedSession.user_id,
+              sessionId: deletedSession.id,
+              reason: 'LOGOUT_CURRENT',
+              retainUntil: deletedSession.absolute_expires_at,
+            },
+          ],
+        });
+
+        await writeMandatorySourceAuditEvent(client, {
+          correlationId: `logout-${deletedSession.id}`,
+          actorType: 'CUSTOMER',
+          actorUserId: deletedSession.user_id,
+          action: 'CUSTOMER_LOGOUT_CURRENT',
+          targetUserId: deletedSession.user_id,
+          targetType: 'SESSION',
+          targetId: deletedSession.id,
+          outcome: 'SUCCESS',
+          reasonCode: 'LOGOUT_ENDED',
+          hmacKey: config.emailQuotaHmacKey,
+          occurredAt: txNow,
+        });
+
+        await client.query(
+          `INSERT INTO "password_recovery_audit_outbox_events" (
+             "id", "event_type", "request_id", "occurred_at", "recorded_at",
+             "actor_user_id", "actor_scope", "target_type", "target_id",
+             "outcome", "reason_code", "expires_at"
+           )
+           VALUES (
+             $1::uuid, 'SESSION_LOGOUT_COMPLETED', $2::varchar, $3::timestamptz, $3::timestamptz,
+             $4::uuid, 'ACT-CUSTOMER_WEB', 'SESSION', $5::uuid,
+             'SUCCESS', 'LOGOUT_CURRENT', $3::timestamptz + interval '30 days'
+           )`,
+          [generateUUIDv7(txNow.getTime()), requestId, txNow, deletedSession.user_id, deletedSession.id]
+        );
+      }
+
+      if (ownsConnection) {
+        await client.query('COMMIT');
+      }
+      ctx.logStep('logout_ended', performance.now() - started, LogoutState.ENDED, 'ok');
+      const payload = LogoutCurrentResultSchema.parse({ state: LogoutState.ENDED });
+      return jsonResponse(payload, 200, buildExpiredAuthCookies(useSecureCookies));
     } catch {
-      ctx.logStep('logout_postcheck_failed', performance.now() - started, AuthErrorCode.LOGOUT_UNCONFIRMED, 'error');
+      if (client && ownsConnection) {
+        await client.query('ROLLBACK').catch(() => undefined);
+      }
+      ctx.logStep('logout_tx_failed', performance.now() - started, AuthErrorCode.LOGOUT_UNCONFIRMED, 'error');
       return jsonResponse(
-        { code: AuthErrorCode.LOGOUT_UNCONFIRMED, message: 'Unable to verify session revocation postcondition.' },
+        { code: AuthErrorCode.LOGOUT_UNCONFIRMED, message: 'Unable to revoke session on server.' },
         503
       );
+    } finally {
+      if (client && ownsConnection) {
+        client.release();
+      }
     }
-
-    ctx.logStep('logout_ended', performance.now() - started, LogoutState.ENDED, 'ok');
-    const payload = LogoutCurrentResultSchema.parse({ state: LogoutState.ENDED });
-    return jsonResponse(payload, 200, buildExpiredAuthCookies(useSecureCookies));
   };
 }

@@ -104,6 +104,33 @@ export function handleUserPrompt(
     embeddedCardType: 'none',
   };
 
+  // CR-01 / BR-34: Agent has NO profile/email/password tools and never triggers booking flow for account-management requests
+  const isAccountManagementRequest =
+    lower.includes('hồ sơ') ||
+    lower.includes('thông tin cá nhân') ||
+    lower.includes('đổi mật khẩu') ||
+    lower.includes('thay mật khẩu') ||
+    lower.includes('mật khẩu') ||
+    lower.includes('đổi email') ||
+    lower.includes('thay email') ||
+    lower.includes('cập nhật email') ||
+    lower.includes('ngày sinh') ||
+    lower.includes('giới tính') ||
+    lower.includes('số điện thoại') ||
+    lower.includes('profile') ||
+    lower.includes('password');
+
+  if (isAccountManagementRequest) {
+    const agentMessage: ChatMessage = {
+      id: agentMsgId,
+      sender: 'agent',
+      text: 'Để bảo mật, Buaa AI không có quyền đọc hoặc chỉnh sửa hồ sơ, email hay mật khẩu của bạn. Vui lòng truy cập trang /profile (Hồ sơ cá nhân) để cập nhật thông tin, đổi email qua OTP 2 hộp thư hoặc đổi mật khẩu trực tiếp với dịch vụ Identity.',
+      timestamp: 'Vừa xong',
+      embeddedCardType: 'none',
+    };
+    return { nextState: currentState, newMessages: [userMessage, agentMessage] };
+  }
+
   // If asking for Chuyến tàu / Booking
   if (
     lower.includes('chuyến tàu') ||

@@ -122,7 +122,7 @@ export function createRevocationInternalControllers(params: {
       const evRes = await client.query<{ payload: unknown }>(
         `SELECT payload
          FROM outbox_events
-         WHERE topic = 'USER_SESSION_REVOCATION'
+         WHERE (topic = 'USER_SESSION_REVOCATION' OR aggregate_type = 'revocation')
            AND revocation_seq IS NOT NULL
            AND revocation_seq > $1::bigint
            AND revocation_seq <= $2::bigint

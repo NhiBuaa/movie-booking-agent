@@ -64,6 +64,8 @@ describe('VG-02 / PR-25-R02 / PR-25-R03 / PR-25-R06 — Real Topology: Edge Sign
       BETTER_AUTH_SECRET: 'topology_better_auth_secret_32_characters_ok',
       IDENTITY_RATE_LIMIT_HMAC_SECRET: 'topology_rate_limit_hmac_secret_32_chars_ok',
       OTP_HMAC_SECRET: 'topology_verification_otp_secret_32_chars_ok',
+      IDENTITY_EMAIL_QUOTA_HMAC_KEY: 'topology_email_quota_hmac_secret_32_chars_ok',
+      IDENTITY_MFA_RECOVERY_HMAC_KEY: 'topology_mfa_recovery_hmac_secret_32_char_ok',
       CLAIM_CHECK_ENCRYPTION_KEY: 'topology_verification_claim_cipher_secret_32_chars_ok',
       CLAIM_CHECK_SERVICE_KEY: VERIFICATION_CLAIM_KEY,
       IDENTITY_TRUSTED_WEB_ORIGINS: WEB_ORIGIN,

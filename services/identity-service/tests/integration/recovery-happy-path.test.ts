@@ -457,7 +457,7 @@ describe('T027 — US1 Happy Path via node:http runtime, FR-012 preservation, H3
     expect(wrongLoginRes.status).toBe(401);
     expect(wrongLoginRes.headers.getSetCookie?.() ?? []).toEqual([]);
 
-    // Correct NEW password alone on shared A-03 endpoints fails closed with 403 and creates zero sessions/cookies
+    // After A-05 reset with A-04 MFA active: correct NEW password stops at MFA_REQUIRED without creating any session/token cookie!
     for (const loginReq of [
       {
         url: `${runtime.baseUrl}/api/auth/sign-in/email`,
@@ -473,10 +473,12 @@ describe('T027 — US1 Happy Path via node:http runtime, FR-012 preservation, H3
         headers: { Origin: 'http://127.0.0.1:3000', 'content-type': 'application/json' },
         body: JSON.stringify(loginReq.payload),
       });
-      expect(loginRes.status).toBe(403);
-      expect(loginRes.headers.getSetCookie?.() ?? []).toEqual([]);
-      const loginJson = (await loginRes.json()) as { code?: string };
-      expect(loginJson.code).toBe('ACCOUNT_ACTION_RESTRICTED');
+      expect(loginRes.status).toBe(200);
+      const setCookies = loginRes.headers.getSetCookie?.() ?? [];
+      expect(setCookies.some((c) => c.includes('better-auth.session_token='))).toBe(false);
+      const loginJson = (await loginRes.json()) as { status?: string; allowedMethods?: string[] };
+      expect(loginJson.status).toBe('MFA_REQUIRED');
+      expect(loginJson.allowedMethods).toEqual(['TOTP', 'BACKUP_CODE']);
     }
 
     const sessionsAfter = await env.pool.query<{ id: string }>(
@@ -496,10 +498,10 @@ describe('T027 — US1 Happy Path via node:http runtime, FR-012 preservation, H3
     );
     expect(backupCheck.rows).toEqual([{ is_active: true, used: false }]);
     const chCheck = await env.pool.query<{ status: string }>(
-      `SELECT status FROM two_factor_challenges WHERE user_id = $1::uuid`,
+      `SELECT status FROM two_factor_challenges WHERE user_id = $1::uuid ORDER BY created_at ASC`,
       [userId]
     );
-    expect(chCheck.rows).toEqual([{ status: 'EXPIRED' }]);
+    expect(chCheck.rows[0]).toEqual({ status: 'EXPIRED' });
   }, 45_000);
 
   it('keeps mandatory-MFA operational roles fail-closed at A-03 shared login endpoints even without two_factors row', async () => {

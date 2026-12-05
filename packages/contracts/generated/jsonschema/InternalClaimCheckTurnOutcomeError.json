@@ -1,0 +1,225 @@
+{
+  "$id": "https://contracts.cinora.local/a04/draft-07/InternalClaimCheckTurnOutcomeError.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "LEASE_ALREADY_HELD",
+            "LEASE_STILL_ACTIVE"
+          ],
+          "type": "string"
+        },
+        "leaseExpiresAt": {
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+          "type": "string"
+        },
+        "message": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "success": {
+          "const": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "success",
+        "code",
+        "message",
+        "leaseExpiresAt"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "const": "STALE_WORKER_LEASE",
+          "type": "string"
+        },
+        "message": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "success": {
+          "const": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "success",
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "const": "RETRY_BACKOFF_NOT_ELIGIBLE",
+          "type": "string"
+        },
+        "message": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "nextAttemptNumber": {
+          "maximum": 5,
+          "minimum": 2,
+          "type": "integer"
+        },
+        "retryEligibleAt": {
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+          "type": "string"
+        },
+        "success": {
+          "const": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "success",
+        "code",
+        "message",
+        "retryEligibleAt",
+        "nextAttemptNumber"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "attemptNumber": {
+          "maximum": 4,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "code": {
+          "const": "TURN_DISPATCH_ALREADY_STARTED",
+          "type": "string"
+        },
+        "message": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "nextAttemptNumber": {
+          "maximum": 5,
+          "minimum": 2,
+          "type": "integer"
+        },
+        "retryEligibleAt": {
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+          "type": "string"
+        },
+        "success": {
+          "const": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "success",
+        "code",
+        "message",
+        "attemptNumber",
+        "nextAttemptNumber",
+        "retryEligibleAt"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "attemptNumber": {
+          "const": 5,
+          "type": "number"
+        },
+        "code": {
+          "const": "TURN_DISPATCH_CAP_REACHED_UNCONFIRMED",
+          "type": "string"
+        },
+        "message": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "nextAttemptNumber": {
+          "type": "null"
+        },
+        "reconciliationOnly": {
+          "const": true,
+          "type": "boolean"
+        },
+        "success": {
+          "const": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "success",
+        "code",
+        "message",
+        "attemptNumber",
+        "reconciliationOnly",
+        "nextAttemptNumber"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "LEASE_REQUIRED",
+            "TURN_NOT_FOUND",
+            "CONFLICTING_TURN_OUTCOME",
+            "PROTOCOL_VERSION_MISMATCH"
+          ],
+          "type": "string"
+        },
+        "message": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "success": {
+          "const": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "success",
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "const": "CHALLENGE_EXPIRED_OR_REVOKED",
+          "type": "string"
+        },
+        "message": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "success": {
+          "const": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "success",
+        "code",
+        "message"
+      ],
+      "type": "object"
+    }
+  ]
+}

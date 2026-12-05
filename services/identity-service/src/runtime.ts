@@ -10,27 +10,53 @@ import { IdentityOutboxHeartbeatWorker } from './application/identity-outbox-hea
 import { RecoveryIntakeCleanupWorker } from './application/recovery-intake-cleanup.worker.ts';
 import { RequestPasswordRecoveryUseCase } from './application/request-password-recovery.usecase.ts';
 import { VerifyOtpUseCase } from './application/verify-otp.usecase.ts';
-import { createHttpAuditCollectorTransport, startAuditMaintenanceLoop } from './audit-relay.ts';
+import {
+  createHttpAuditCollectorTransport,
+  startAuditMaintenanceLoop,
+  type AuditCollectorTransport,
+} from './audit-relay.ts';
+import {
+  createClaimCheckInternalHandlers,
+  createComposedClaimCheckConsumeHandler,
+} from './claim-check-internal.ts';
 import { createIdentityAuthService } from './auth.ts';
 import { loadRegistrationBlocklist } from './blocklist.ts';
 import { loadIdentityConfig, type IdentityConfig } from './config.ts';
 import { createIdentityDb } from './db/client.ts';
+import { createEmailChangeHandlers } from './email-change.ts';
 import { PasswordRecoveryRedisRateLimiter } from './infrastructure/rate-limiter.ts';
 import { PasswordBlocklistService } from './infrastructure/security/password-blocklist.ts';
 import { createRedisLoginLimiter } from './login-limiter.ts';
+import { createPasswordBlocklistService } from './password-blocklist.ts';
+import { createPasswordChangeHandler } from './password-change.ts';
 import { createAuthAssertionInternalControllers } from './presentation/http/auth-assertion-internal.controller.ts';
 import { createClaimCheckInternalHandler } from './presentation/http/claim-check-internal.controller.ts';
 import { createPasswordRecoveryControllers } from './presentation/http/password-recovery.controller.ts';
 import { createRevocationInternalControllers } from './presentation/http/revocation-internal.controller.ts';
+import { createProfileAccountHandlers } from './profile-account.ts';
 import { loadIdentityRecoveryConfig, type IdentityRecoveryConfig } from './recovery-config.ts';
 import { createRegisterRateLimiter } from './register-limiter.ts';
 import { createEmailVerificationHandlers, createPublicVerificationIssuer } from './routes/email-verification.ts';
 import { createLogoutCurrentHandler } from './routes/logout-current.ts';
 import { createRegisterCustomerHandler } from './routes/register-customer.ts';
+import {
+  createRevocationsInternalHandlers,
+  startRevocationHeartbeatLoop,
+} from './routes/revocations-internal.ts';
 import { createSessionTouchHandler } from './routes/session-touch.ts';
+import { createVerifyMfaHandler } from './routes/verify-mfa.ts';
+import { createRedisSecurityRateLimiter } from './security-rate-limiter.ts';
 import { createIdentityHttpServer, type IdentityServerHandlers } from './server.ts';
 import { createVerificationLimiter } from './verification-limiter.ts';
 import { startPublicVerificationRequestWorker } from './verification-request-intake.ts';
+
+export interface IdentityRuntimeLoopOptions {
+  auditTransport?: AuditCollectorTransport;
+  maintenanceIntervalMs?: number;
+  heartbeatIntervalMs?: number;
+  minLoopIntervalMs?: number;
+  onLog?: (entry: Record<string, unknown>) => void;
+}
 
 export interface StartedIdentityRuntime {
   config: IdentityConfig;
@@ -46,7 +72,7 @@ export interface StartedIdentityRuntime {
   close(): Promise<void>;
 }
 
-export interface StartIdentityRuntimeOptions {
+export interface StartIdentityRuntimeOptions extends IdentityRuntimeLoopOptions {
   enableBackgroundWorkers?: boolean;
   recoveryCleanupIntervalMs?: number;
 }
@@ -93,6 +119,34 @@ export async function startConfiguredIdentityRuntime(
     },
   });
 
+  const securityRateLimiter = createRedisSecurityRateLimiter({
+    redis,
+    hmacSecret: config.rateLimitHmacSecret,
+  });
+  const blocklistService = createPasswordBlocklistService();
+  const profileAccount = createProfileAccountHandlers({
+    config,
+    pool,
+    rateLimiter: securityRateLimiter,
+    now,
+  });
+  const verifyMfa = createVerifyMfaHandler({ config, pool, now });
+  const profilePassword = createPasswordChangeHandler({
+    config,
+    pool,
+    rateLimiter: securityRateLimiter,
+    blocklist: blocklistService,
+    now,
+  });
+  const revocationsInternal = createRevocationsInternalHandlers({ pool, now });
+  const claimCheckInternal = createClaimCheckInternalHandlers({ config, pool, now });
+  const emailChange = createEmailChangeHandlers({
+    config,
+    pool,
+    rateLimiter: securityRateLimiter,
+    now,
+  });
+
   let intakeProcessor: IdentityIntakeProcessor | undefined;
   let heartbeatWorker: IdentityOutboxHeartbeatWorker | undefined;
   let claimCheckCleanupWorker: ClaimCheckCleanupWorker | undefined;
@@ -101,11 +155,11 @@ export async function startConfiguredIdentityRuntime(
   const extraHandlers: IdentityServerHandlers = {};
 
   if (recoveryConfig) {
-    let blocklistService: PasswordBlocklistService;
+    let recoveryBlocklistService: PasswordBlocklistService;
     try {
-      blocklistService = await PasswordBlocklistService.loadAndVerify(recoveryConfig.blocklistDir);
+      recoveryBlocklistService = await PasswordBlocklistService.loadAndVerify(recoveryConfig.blocklistDir);
     } catch (err) {
-      blocklistService = PasswordBlocklistService.createUnavailable(
+      recoveryBlocklistService = PasswordBlocklistService.createUnavailable(
         err instanceof Error ? err.message : 'Blocklist load error'
       );
     }
@@ -118,7 +172,7 @@ export async function startConfiguredIdentityRuntime(
       config,
       recoveryConfig,
       recoveryLimiter,
-      blocklistService
+      recoveryBlocklistService
     );
 
     const pwdControllers = createPasswordRecoveryControllers({
@@ -128,7 +182,6 @@ export async function startConfiguredIdentityRuntime(
       confirmUseCase,
     });
     const claimCheckHandler = createClaimCheckInternalHandler({ pool, recoveryConfig });
-    const revControllers = createRevocationInternalControllers({ pool, recoveryConfig });
     const assertionControllers = createAuthAssertionInternalControllers({
       pool,
       baseConfig: config,
@@ -143,9 +196,6 @@ export async function startConfiguredIdentityRuntime(
       internalClaimCheckGet: claimCheckHandler,
       internalIssueCoreAssertion: assertionControllers.issueCoreAssertion,
       internalAuthorizeCoreAction: assertionControllers.authorizeCoreAction,
-      internalRevocationsWatermark: revControllers.watermark,
-      internalRevocationsSince: revControllers.since,
-      internalRevocationsAck: revControllers.ack,
     });
 
     intakeProcessor = new IdentityIntakeProcessor({
@@ -193,6 +243,12 @@ export async function startConfiguredIdentityRuntime(
     now,
   });
 
+  const composedClaimCheckConsume = createComposedClaimCheckConsumeHandler({
+    pool,
+    a02Consume: verificationHandlers.internalClaimCheckConsume,
+    a04Consume: claimCheckInternal.consume,
+  });
+
   const server = createIdentityHttpServer({
     config,
     recoveryConfig,
@@ -201,6 +257,22 @@ export async function startConfiguredIdentityRuntime(
       ...extraHandlers,
       registerV1,
       ...verificationHandlers,
+      verifyMfa,
+      profileGet: profileAccount.profileGet,
+      profilePatch: profileAccount.profilePatch,
+      profilePassword,
+      emailChangeCurrent: emailChange.current,
+      emailChangeInitiate: emailChange.initiate,
+      emailChangeVerifyOtp: emailChange.verifyOtp,
+      emailChangeCancel: emailChange.cancel,
+      emailChangeCommit: emailChange.commit,
+      claimCheckConsume: composedClaimCheckConsume,
+      claimCheckAuthorizeSend: claimCheckInternal.authorizeSend,
+      claimCheckRelease: claimCheckInternal.release,
+      claimCheckTurnOutcome: claimCheckInternal.turnOutcome,
+      revocationsWatermark: revocationsInternal.watermark,
+      revocationsSince: revocationsInternal.since,
+      revocationsAck: revocationsInternal.ack,
     },
   });
 
@@ -213,24 +285,43 @@ export async function startConfiguredIdentityRuntime(
     throw new Error('Identity server did not bind to an expected TCP port.');
   }
 
-  const auditMaintenanceLoop = startAuditMaintenanceLoop({
+  const emitLog =
+    options?.onLog ??
+    ((entry: Record<string, unknown>) => {
+      if (!config.isTestMode && entry.outcome === 'error') {
+        console.error(JSON.stringify(entry));
+      }
+    });
+
+  const auditTransport =
+    options?.auditTransport ??
+    (config.auditCollectorUrl ? createHttpAuditCollectorTransport(config.auditCollectorUrl) : undefined);
+
+  const maintenanceLoop = startAuditMaintenanceLoop({
     pool,
+    transport: auditTransport,
+    a04OtpHardDeleteGraceMs: config.claimCheckRetentionAfterExpiryMinutes * 60_000,
+    intervalMs: options?.maintenanceIntervalMs,
+    minIntervalMs: options?.minLoopIntervalMs,
     now,
-    transport: config.auditCollectorUrl
-      ? createHttpAuditCollectorTransport(config.auditCollectorUrl)
-      : undefined,
-    onLog(entry) {
-      const log = entry.outcome === 'error' ? console.error : console.info;
-      log(JSON.stringify(entry));
-    },
+    onLog: emitLog,
   });
+
+  const heartbeatLoop = startRevocationHeartbeatLoop({
+    pool,
+    intervalMs: options?.heartbeatIntervalMs,
+    minIntervalMs: options?.minLoopIntervalMs,
+    now,
+    onLog: emitLog,
+  });
+
   const publicRequestWorkerPool = new pg.Pool({
     connectionString: config.databaseUrl,
     max: 1,
     connectionTimeoutMillis: 3_000,
   });
   const logPublicRequestWorkerFailure = (code: string) => {
-    console.error(JSON.stringify({ component: 'public-verification-worker', outcome: 'error', code }));
+    emitLog({ component: 'public-verification-worker', outcome: 'error', code });
   };
   publicRequestWorkerPool.on('error', () => logPublicRequestWorkerFailure('WORKER_DB_ERROR'));
   const publicRequestWorker = startPublicVerificationRequestWorker({
@@ -258,8 +349,7 @@ export async function startConfiguredIdentityRuntime(
       heartbeatWorker?.stop();
       claimCheckCleanupWorker?.stop();
       recoveryIntakeCleanupWorker?.stop();
-      auditMaintenanceLoop.stop();
-      await publicRequestWorker.stop();
+      await Promise.allSettled([maintenanceLoop.stop(), heartbeatLoop.stop(), publicRequestWorker.stop()]);
       await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
       await Promise.allSettled([pool.end(), publicRequestWorkerPool.end(), redis.quit()]);
     },

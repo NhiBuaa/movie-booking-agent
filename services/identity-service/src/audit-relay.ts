@@ -1,4 +1,6 @@
+import crypto from 'node:crypto';
 import type pg from 'pg';
+import { generateUUIDv7 } from './utils/uuid.ts';
 
 export interface ForwardableAuditEvent {
   id: string;
@@ -7,6 +9,8 @@ export interface ForwardableAuditEvent {
   actorIdHmac: string | null;
   action: string;
   targetUserId: string | null;
+  targetType?: string | null;
+  targetId?: string | null;
   outcome: string;
   reasonCode: string;
   originalOccurredAt: string;
@@ -15,10 +19,6 @@ export interface ForwardableAuditEvent {
 }
 
 export interface AuditCollectorTransport {
-  /**
-   * Sends a durable batch of non-expired source audit events keeping stable event IDs,
-   * `originalOccurredAt`, and `retentionExpiresAt`. Resolves ONLY after collector ACK.
-   */
   sendBatch(events: ForwardableAuditEvent[]): Promise<void>;
 }
 
@@ -32,14 +32,114 @@ export interface RelayAuditResult {
 export interface PurgeRetentionResult {
   purgedAuditCount: number;
   purgedClaimCheckCount: number;
+  expiredCiphertextCount: number;
+}
+
+export interface PurgeQuotaLedgersResult {
+  purgedRecipientIntentCount: number;
+  purgedUserQuotaCount: number;
+}
+
+export interface MandatoryAuditInsertInput {
+  correlationId: string;
+  actorType: 'CUSTOMER' | 'SYSTEM' | 'INTERNAL_SERVICE' | 'GUEST';
+  actorUserId?: string | null;
+  action: string;
+  targetUserId?: string | null;
+  targetType?: 'USER' | 'SESSION' | 'EMAIL_CHANGE_REQUEST' | 'VERIFICATION_OTP' | 'MFA_CHALLENGE' | 'CLAIM_CHECK';
+  targetId?: string | null;
+  outcome: 'SUCCESS' | 'DENIED' | 'ERROR';
+  reasonCode: string;
+  hmacKey: string;
+  occurredAt?: Date;
+}
+
+export function hmacAuditActorId(hmacKey: string, userId: string | null | undefined): string | null {
+  if (!userId) return null;
+  return crypto.createHmac('sha256', hmacKey).update(`audit-actor:${userId}`).digest('hex');
 }
 
 /**
- * Durable NFR-SEC-02 audit relay (`#9`):
- * - Forwards ONLY non-expired events (`retention_expires_at > now`) keeping stable ID & original timestamps.
- * - Marks `FORWARDED` strictly AFTER collector ACK.
- * - Keeps failed records in `FAILED` for subsequent durable retry without resetting the 30-day retention clock.
+ * Mandatory transactional audit writer (`AUD-01` / `AUD-03`):
+ * Throws on DB failure so the caller rolls back the authoritative mutation and returns 503.
  */
+export async function writeMandatorySourceAuditEvent(
+  client: pg.PoolClient,
+  input: MandatoryAuditInsertInput
+): Promise<string> {
+  const occurredAt = input.occurredAt;
+  const eventId = generateUUIDv7(occurredAt?.getTime());
+  const actorIdHmac = hmacAuditActorId(input.hmacKey, input.actorUserId);
+
+  const timeExpr = occurredAt ? '$11::timestamptz' : 'clock_timestamp()';
+  const params: unknown[] = [
+    eventId,
+    input.correlationId,
+    input.actorType,
+    actorIdHmac,
+    input.action,
+    input.targetUserId ?? null,
+    input.targetType ?? null,
+    input.targetId ?? null,
+    input.outcome,
+    input.reasonCode,
+  ];
+  if (occurredAt) {
+    params.push(occurredAt);
+  }
+
+  await client.query(
+    `INSERT INTO "audit_outbox_events" (
+       "id",
+       "correlation_id",
+       "actor_type",
+       "actor_id_hmac",
+       "action",
+       "target_user_id",
+       "target_type",
+       "target_id",
+       "outcome",
+       "reason_code",
+       "original_occurred_at",
+       "retention_expires_at"
+     ) VALUES (
+       $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+       ${timeExpr},
+       ${timeExpr} + INTERVAL '30 days'
+     )`,
+    params
+  );
+
+  return eventId;
+}
+
+/**
+ * AUD-03 Branch 3 (`SAVEPOINT audit_denial`):
+ * Preserves rejection counters/status inside an already-living TX even if audit insert fails,
+ * while bubbling errors if the outer transaction/connection itself failed.
+ */
+export async function recordDenialAuditWithSavepoint(
+  client: pg.PoolClient,
+  input: Omit<MandatoryAuditInsertInput, 'outcome'>,
+  onEvidenceGap?: (gap: { code: 'audit_denial_evidence_gap'; action: string; reasonCode: string }) => void
+): Promise<{ recorded: boolean }> {
+  await client.query('SAVEPOINT audit_denial');
+  try {
+    await writeMandatorySourceAuditEvent(client, { ...input, outcome: 'DENIED' });
+    await client.query('RELEASE SAVEPOINT audit_denial');
+    return { recorded: true };
+  } catch {
+    await client.query('ROLLBACK TO SAVEPOINT audit_denial');
+    await client.query('RELEASE SAVEPOINT audit_denial');
+    onEvidenceGap?.({
+      code: 'audit_denial_evidence_gap',
+      action: input.action,
+      reasonCode: input.reasonCode,
+    });
+    return { recorded: false };
+  }
+}
+
 export async function relayPendingAuditEvents(input: {
   pool: pg.Pool;
   transport: AuditCollectorTransport;
@@ -57,6 +157,8 @@ export async function relayPendingAuditEvents(input: {
     actor_id_hmac: string | null;
     action: string;
     target_user_id: string | null;
+    target_type: string | null;
+    target_id: string | null;
     outcome: string;
     reason_code: string;
     original_occurred_at: Date;
@@ -76,25 +178,15 @@ export async function relayPendingAuditEvents(input: {
     const effectiveNow = timeRes.rows[0]!.effective_now;
     let skippedExpiredCount = Number.parseInt(timeRes.rows[0]!.expired_pending, 10) || 0;
 
-    const selected = await client.query<{
-      id: string;
-      correlation_id: string;
-      actor_type: string;
-      actor_id_hmac: string | null;
-      action: string;
-      target_user_id: string | null;
-      outcome: string;
-      reason_code: string;
-      original_occurred_at: Date;
-      retention_expires_at: Date;
-      forward_attempts: number;
-    }>(
+    const selected = await client.query<typeof rows[number]>(
       `SELECT "id",
               "correlation_id",
               "actor_type",
               "actor_id_hmac",
               "action",
               "target_user_id",
+              "target_type",
+              "target_id",
               "outcome",
               "reason_code",
               "original_occurred_at",
@@ -110,9 +202,8 @@ export async function relayPendingAuditEvents(input: {
     );
 
     if (selected.rows.length > 0) {
-      const sendTime = now?.() ?? (await client.query<{ now: Date }>(
-        'SELECT clock_timestamp() AS "now"'
-      )).rows[0]!.now;
+      const sendTime =
+        now?.() ?? (await client.query<{ now: Date }>('SELECT clock_timestamp() AS "now"')).rows[0]!.now;
       rows = selected.rows.filter((row) => row.retention_expires_at > sendTime);
       skippedExpiredCount += selected.rows.length - rows.length;
     }
@@ -128,6 +219,8 @@ export async function relayPendingAuditEvents(input: {
       actorIdHmac: row.actor_id_hmac,
       action: row.action,
       targetUserId: row.target_user_id,
+      targetType: row.target_type,
+      targetId: row.target_id,
       outcome: row.outcome,
       reasonCode: row.reason_code,
       originalOccurredAt: new Date(row.original_occurred_at).toISOString(),
@@ -186,15 +279,25 @@ export async function relayPendingAuditEvents(input: {
 }
 
 /**
- * Purges expired audit records past their original 30-day NFR retention (`retention_expires_at <= now`)
- * and expired/terminal encrypted Claim Check ciphertexts (`#9`) without affecting active challenges or attempt locks.
+ * Purges:
+ * 1) Audit records past 30-day NFR retention (`retention_expires_at <= now`),
+ * 2) Expired/terminal encrypted Claim Check payloads (both A-02 `challenge_id` & A-04 `challenge_id IS NULL` purposes),
+ *    wiping `encrypted_payload = NULL` before hard purge after grace.
  */
 export async function purgeExpiredAuditAndClaimChecks(input: {
   pool: pg.Pool;
   now?: () => Date;
   terminalClaimGraceMs?: number;
+  a04OtpHardDeleteGraceMs?: number;
+  a04NoticeHardDeleteGraceMs?: number;
 }): Promise<PurgeRetentionResult> {
-  const { pool, now, terminalClaimGraceMs = 5 * 60 * 1000 } = input;
+  const {
+    pool,
+    now,
+    terminalClaimGraceMs = 5 * 60 * 1000,
+    a04OtpHardDeleteGraceMs = 60 * 60 * 1000,
+    a04NoticeHardDeleteGraceMs = 24 * 60 * 60 * 1000,
+  } = input;
   const effectiveNow = now ? now() : undefined;
 
   const client = await pool.connect();
@@ -206,6 +309,8 @@ export async function purgeExpiredAuditAndClaimChecks(input: {
     );
     const currentNow = timeRes.rows[0]!.effective_now;
     const graceCutoff = new Date(currentNow.getTime() - terminalClaimGraceMs);
+    const a04OtpDeleteCutoff = new Date(currentNow.getTime() - a04OtpHardDeleteGraceMs);
+    const a04NoticeDeleteCutoff = new Date(currentNow.getTime() - a04NoticeHardDeleteGraceMs);
 
     const purgedAudit = await client.query<{ id: string }>(
       `DELETE FROM "audit_outbox_events"
@@ -214,26 +319,184 @@ export async function purgeExpiredAuditAndClaimChecks(input: {
       [currentNow]
     );
 
-    const purgedClaims = await client.query<{ claim_id: string }>(
-      `DELETE FROM "claim_check_payloads" ccp
-        USING "email_verification_challenges" evc
-        WHERE ccp."challenge_id" = evc."id"
+    // Wipe ciphertext immediately for expired A-04 Claim Checks (OTP or Notice) and closed source entities
+    const wipedA04 = await client.query<{ claim_id: string }>(
+      `UPDATE "claim_check_payloads" ccp
+          SET "status" = 'EXPIRED',
+              "encrypted_payload" = NULL,
+              "revoked_at" = COALESCE(ccp."revoked_at", $1)
+        WHERE ccp."challenge_id" IS NULL
+          AND ccp."status" = 'ACTIVE'
           AND (
             ccp."expires_at" <= $1
-            OR evc."expires_at" <= $1
             OR (
-              evc."status" IN ('CONSUMED', 'REVOKED', 'SUPERSEDED')
-              AND COALESCE(evc."consumed_at", evc."revoked_at", evc."superseded_at", evc."issued_at") <= $2
+              ccp."purpose" IN ('EMAIL_CHANGE_OLD', 'EMAIL_CHANGE_NEW')
+              AND EXISTS (
+                SELECT 1 FROM "verifications" v
+                 WHERE v."id" = ccp."reference_id"
+                   AND (v."status" <> 'PENDING' OR v."expires_at" <= $1)
+              )
             )
           )
         RETURNING ccp."claim_id"`,
-      [currentNow, graceCutoff]
+      [currentNow]
     );
+
+    let purgedCount = 0;
+
+    // A-02 compatible branch (only runs when email_verification_challenges table is installed)
+    const hasA02Table = await client.query<{ exists: boolean }>(
+      `SELECT to_regclass('public.email_verification_challenges') IS NOT NULL AS "exists"`
+    );
+    if (hasA02Table.rows[0]?.exists) {
+      const purgedA02 = await client.query<{ claim_id: string }>(
+        `DELETE FROM "claim_check_payloads" ccp
+          USING "email_verification_challenges" evc
+          WHERE ccp."challenge_id" = evc."id"
+            AND (
+              ccp."expires_at" <= $1
+              OR evc."expires_at" <= $1
+              OR (
+                evc."status" IN ('CONSUMED', 'REVOKED', 'SUPERSEDED')
+                AND COALESCE(evc."consumed_at", evc."revoked_at", evc."superseded_at", evc."issued_at") <= $2
+              )
+            )
+          RETURNING ccp."claim_id"`,
+        [currentNow, graceCutoff]
+      );
+      purgedCount += purgedA02.rows.length;
+    }
+
+    // A-04 cleanup branch for non-A-02 payloads: ensure zero FK blocks from email_change_requests
+    const purgedA04Otp = await client.query<{ claim_id: string }>(
+      `DELETE FROM "claim_check_payloads" ccp
+        WHERE ccp."challenge_id" IS NULL
+          AND ccp."purpose" IN ('EMAIL_CHANGE_OLD', 'EMAIL_CHANGE_NEW', 'PASSWORD_RESET')
+          AND ccp."status" IN ('EXPIRED', 'REVOKED')
+          AND COALESCE(ccp."revoked_at", ccp."expires_at") <= $1
+          AND NOT EXISTS (
+            SELECT 1 FROM "email_change_requests" ecr
+             WHERE ecr."old_claim_check_id" = ccp."claim_id"
+                OR ecr."new_claim_check_id" = ccp."claim_id"
+          )
+        RETURNING ccp."claim_id"`,
+      [a04OtpDeleteCutoff]
+    );
+    purgedCount += purgedA04Otp.rows.length;
+
+    const purgedA04Notice = await client.query<{ claim_id: string }>(
+      `DELETE FROM "claim_check_payloads" ccp
+        WHERE ccp."challenge_id" IS NULL
+          AND ccp."purpose" = 'EMAIL_CHANGE_CONFIRMED_NOTICE'
+          AND (ccp."status" IN ('EXPIRED', 'REVOKED') OR ccp."expires_at" <= $1)
+          AND COALESCE(ccp."revoked_at", ccp."expires_at") <= $1
+          AND NOT EXISTS (
+            SELECT 1 FROM "email_change_requests" ecr
+             WHERE ecr."notice_claim_check_id" = ccp."claim_id"
+          )
+        RETURNING ccp."claim_id"`,
+      [a04NoticeDeleteCutoff]
+    );
+    purgedCount += purgedA04Notice.rows.length;
 
     await client.query('COMMIT');
     return {
       purgedAuditCount: purgedAudit.rows.length,
-      purgedClaimCheckCount: purgedClaims.rows.length,
+      purgedClaimCheckCount: purgedCount,
+      expiredCiphertextCount: wipedA04.rows.length,
+    };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * R5: Standalone heartbeat cleanup (> 1h, revocation_seq IS NULL) that NEVER touches unacked revocation events.
+ */
+export async function purgeExpiredRevocationHeartbeats(input: {
+  pool: pg.Pool;
+  now?: () => Date;
+  maxHeartbeatAgeMs?: number;
+}): Promise<number> {
+  const { pool, now, maxHeartbeatAgeMs = 60 * 60 * 1000 } = input;
+  const currentNow = now ? now() : new Date();
+  const cutoff = new Date(currentNow.getTime() - maxHeartbeatAgeMs);
+
+  const res = await pool.query<{ id: string }>(
+    `DELETE FROM "outbox_events"
+      WHERE "aggregate_type" = 'revocation'
+        AND "event_type" = 'REVOCATION_STREAM_HEARTBEAT'
+        AND "revocation_seq" IS NULL
+        AND "created_at" <= $1
+      RETURNING "id"`,
+    [cutoff]
+  );
+  return res.rows.length;
+}
+
+/**
+ * AN-07 & N5: Batched SKIP LOCKED cleanup of PostgreSQL email-change quota ledgers (>= 24h retention),
+ * explicitly refusing to delete any row younger than the 15-minute quota window.
+ */
+export async function purgeExpiredQuotaLedgersBatch(input: {
+  pool: pg.Pool;
+  now?: () => Date;
+  batchSize?: number;
+}): Promise<PurgeQuotaLedgersResult> {
+  const { pool, now, batchSize = 200 } = input;
+  const effectiveNow = now ? now() : undefined;
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+    const timeRes = await client.query<{ effective_now: Date }>(
+      `SELECT ${effectiveNow ? '$1::timestamptz' : 'clock_timestamp()'} AS "effective_now"`,
+      effectiveNow ? [effectiveNow] : []
+    );
+    const currentNow = timeRes.rows[0]!.effective_now;
+    const minWindowCutoff = new Date(currentNow.getTime() - 15 * 60 * 1000);
+
+    const purgedRecip = await client.query<{ id: string }>(
+      `WITH doomed AS (
+         SELECT "id"
+           FROM "email_change_recipient_intent_ledger"
+          WHERE "retention_expires_at" <= $1
+            AND "issued_at" <= $2
+          ORDER BY "retention_expires_at" ASC, "id" ASC
+          LIMIT $3
+          FOR UPDATE SKIP LOCKED
+       )
+       DELETE FROM "email_change_recipient_intent_ledger" l
+        USING doomed
+        WHERE l."id" = doomed."id"
+        RETURNING l."id"`,
+      [currentNow, minWindowCutoff, batchSize]
+    );
+
+    const purgedUser = await client.query<{ id: string }>(
+      `WITH doomed AS (
+         SELECT "id"
+           FROM "email_change_user_quota_ledger"
+          WHERE "retention_expires_at" <= $1
+            AND "issued_at" <= $2
+          ORDER BY "retention_expires_at" ASC, "id" ASC
+          LIMIT $3
+          FOR UPDATE SKIP LOCKED
+       )
+       DELETE FROM "email_change_user_quota_ledger" l
+        USING doomed
+        WHERE l."id" = doomed."id"
+        RETURNING l."id"`,
+      [currentNow, minWindowCutoff, batchSize]
+    );
+
+    await client.query('COMMIT');
+    return {
+      purgedRecipientIntentCount: purgedRecip.rows.length,
+      purgedUserQuotaCount: purgedUser.rows.length,
     };
   } catch (err) {
     await client.query('ROLLBACK').catch(() => undefined);
@@ -264,62 +527,92 @@ export function createHttpAuditCollectorTransport(endpointUrl: string, timeoutMs
 
 const MAX_AUDIT_BATCHES_PER_TICK = 5;
 
+export async function runAuditMaintenanceCycle(input: {
+  pool: pg.Pool;
+  transport?: AuditCollectorTransport;
+  a04OtpHardDeleteGraceMs?: number;
+  now?: () => Date;
+  onLog?: (entry: Record<string, unknown>) => void;
+  shouldStop?: () => boolean;
+}): Promise<void> {
+  const { pool, transport, a04OtpHardDeleteGraceMs, now, onLog, shouldStop } = input;
+  try {
+    if (transport) {
+      for (let batch = 0; batch < MAX_AUDIT_BATCHES_PER_TICK && !shouldStop?.(); batch++) {
+        const relayRes = await relayPendingAuditEvents({ pool, transport, now });
+        if (relayRes.attemptedCount > 0 || relayRes.skippedExpiredCount > 0) {
+          onLog?.({
+            component: 'audit-relay',
+            step: 'relay_batch',
+            outcome: relayRes.failedCount > 0 ? 'error' : 'ok',
+            code: relayRes.failedCount > 0 ? 'AUDIT_RELAY_PARTIAL_FAIL' : 'AUDIT_RELAY_OK',
+          });
+        }
+        if (relayRes.failedCount > 0 || relayRes.attemptedCount === 0) break;
+      }
+    }
+  } catch {
+    onLog?.({
+      component: 'audit-relay',
+      step: 'relay_batch',
+      outcome: 'error',
+      code: 'AUDIT_RELAY_ERROR',
+    });
+  }
+  if (shouldStop?.()) return;
+  try {
+    await purgeExpiredAuditAndClaimChecks({ pool, now, a04OtpHardDeleteGraceMs });
+    await purgeExpiredRevocationHeartbeats({ pool, now });
+    await purgeExpiredQuotaLedgersBatch({ pool, now });
+  } catch {
+    onLog?.({
+      component: 'audit-relay',
+      step: 'purge_retention',
+      outcome: 'error',
+      code: 'AUDIT_RETENTION_PURGE_ERROR',
+    });
+  }
+}
+
 export function startAuditMaintenanceLoop(input: {
   pool: pg.Pool;
   transport?: AuditCollectorTransport;
+  a04OtpHardDeleteGraceMs?: number;
   intervalMs?: number;
+  minIntervalMs?: number;
   now?: () => Date;
   onLog?: (entry: Record<string, unknown>) => void;
-}): { stop: () => void } {
-  const { pool, transport, intervalMs = 60_000, now, onLog } = input;
+}): { stop: () => Promise<void> } {
+  const { pool, transport, a04OtpHardDeleteGraceMs, intervalMs = 60_000, minIntervalMs = 5_000, now, onLog } = input;
   let stopped = false;
-  let running = false;
+  let inFlight: Promise<void> | null = null;
 
-  const timer = setInterval(async () => {
-    if (stopped || running) return;
-    running = true;
-    try {
-      if (transport) {
-        for (let batch = 0; batch < MAX_AUDIT_BATCHES_PER_TICK && !stopped; batch++) {
-          const relayRes = await relayPendingAuditEvents({ pool, transport, now });
-          if (relayRes.attemptedCount > 0 || relayRes.skippedExpiredCount > 0) {
-            onLog?.({
-              component: 'audit-relay',
-              step: 'relay_batch',
-              outcome: relayRes.failedCount > 0 ? 'error' : 'ok',
-              code: relayRes.failedCount > 0 ? 'AUDIT_RELAY_PARTIAL_FAIL' : 'AUDIT_RELAY_OK',
-            });
-          }
-          // A collector failure waits for the next maintenance tick before retrying.
-          if (relayRes.failedCount > 0 || relayRes.attemptedCount === 0) break;
-        }
+  const timer = setInterval(() => {
+    if (stopped || inFlight) return inFlight ?? Promise.resolve();
+    const promise = runAuditMaintenanceCycle({
+      pool,
+      transport,
+      a04OtpHardDeleteGraceMs,
+      now,
+      onLog,
+      shouldStop: () => stopped,
+    }).finally(() => {
+      if (inFlight === promise) {
+        inFlight = null;
       }
-    } catch {
-      onLog?.({
-        component: 'audit-relay',
-        step: 'relay_batch',
-        outcome: 'error',
-        code: 'AUDIT_RELAY_ERROR',
-      });
-    }
-    try {
-      await purgeExpiredAuditAndClaimChecks({ pool, now });
-    } catch {
-      onLog?.({
-        component: 'audit-relay',
-        step: 'purge_retention',
-        outcome: 'error',
-        code: 'AUDIT_RETENTION_PURGE_ERROR',
-      });
-    } finally {
-      running = false;
-    }
-  }, Math.max(5_000, intervalMs));
+    });
+    inFlight = promise;
+    return promise;
+  }, Math.max(minIntervalMs, intervalMs));
+  timer.unref?.();
 
   return {
-    stop() {
+    async stop() {
       stopped = true;
       clearInterval(timer);
+      if (inFlight) {
+        await inFlight.catch(() => undefined);
+      }
     },
   };
 }

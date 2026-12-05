@@ -82,19 +82,31 @@ export function createRedactedLogger(sink: AuthLogSink = (entry) => console.info
 export type AllowedRouteId =
   | 'sign_in_identifier'
   | 'sign_in_email'
+  | 'verify_mfa'
   | 'register_v1'
   | 'email_verification_request'
   | 'email_verification_send_auth'
   | 'email_verification_verify'
-  | 'internal_claim_check_consume'
   | 'get_session'
   | 'session_touch'
   | 'logout_current'
+  | 'profile_get'
+  | 'profile_patch'
+  | 'profile_password'
+  | 'profile_email_change_current'
+  | 'profile_email_change_initiate'
+  | 'profile_email_change_verify_otp'
+  | 'profile_email_change_cancel'
+  | 'profile_email_change_commit'
   | 'pwd_recovery_request'
   | 'pwd_recovery_resend'
   | 'pwd_recovery_verify_otp'
   | 'pwd_recovery_confirm'
   | 'internal_claim_check_get'
+  | 'internal_claim_check_consume'
+  | 'internal_claim_check_authorize_send'
+  | 'internal_claim_check_release'
+  | 'internal_claim_check_turn_outcome'
   | 'internal_issue_core_assertion'
   | 'internal_authorize_core_action'
   | 'internal_revocations_watermark'
@@ -105,18 +117,30 @@ export type AllowedRouteId =
 const ROUTE_ALLOWLIST: ReadonlyArray<{ method: string; path: string; id: AllowedRouteId }> = [
   { method: 'POST', path: '/api/auth/sign-in/identifier', id: 'sign_in_identifier' },
   { method: 'POST', path: '/api/auth/sign-in/email', id: 'sign_in_email' },
+  { method: 'POST', path: '/api/auth/verify-mfa', id: 'verify_mfa' },
   { method: 'POST', path: '/api/v1/identity/register', id: 'register_v1' },
   { method: 'POST', path: '/api/v1/identity/email-verification/request', id: 'email_verification_request' },
   { method: 'POST', path: '/api/v1/identity/email-verification/send-authenticated', id: 'email_verification_send_auth' },
   { method: 'POST', path: '/api/v1/identity/email-verification/verify', id: 'email_verification_verify' },
-  { method: 'POST', path: '/api/internal/claim-check/consume', id: 'internal_claim_check_consume' },
   { method: 'GET', path: '/api/auth/get-session', id: 'get_session' },
   { method: 'POST', path: '/api/auth/session/touch', id: 'session_touch' },
   { method: 'POST', path: '/api/auth/logout-current', id: 'logout_current' },
+  { method: 'GET', path: '/api/v1/identity/profile', id: 'profile_get' },
+  { method: 'PATCH', path: '/api/v1/identity/profile', id: 'profile_patch' },
+  { method: 'POST', path: '/api/v1/identity/profile/password', id: 'profile_password' },
+  { method: 'GET', path: '/api/v1/identity/profile/email-change/current', id: 'profile_email_change_current' },
+  { method: 'POST', path: '/api/v1/identity/profile/email-change/initiate', id: 'profile_email_change_initiate' },
+  { method: 'POST', path: '/api/v1/identity/profile/email-change/verify-otp', id: 'profile_email_change_verify_otp' },
+  { method: 'POST', path: '/api/v1/identity/profile/email-change/cancel', id: 'profile_email_change_cancel' },
+  { method: 'POST', path: '/api/v1/identity/profile/email-change/commit', id: 'profile_email_change_commit' },
   { method: 'POST', path: '/api/v1/identity/password-recovery/request', id: 'pwd_recovery_request' },
   { method: 'POST', path: '/api/v1/identity/password-recovery/resend', id: 'pwd_recovery_resend' },
   { method: 'POST', path: '/api/v1/identity/password-recovery/verify-otp', id: 'pwd_recovery_verify_otp' },
   { method: 'POST', path: '/api/v1/identity/password-recovery/confirm', id: 'pwd_recovery_confirm' },
+  { method: 'POST', path: '/api/internal/claim-check/consume', id: 'internal_claim_check_consume' },
+  { method: 'POST', path: '/api/internal/claim-check/authorize-send', id: 'internal_claim_check_authorize_send' },
+  { method: 'POST', path: '/api/internal/claim-check/release', id: 'internal_claim_check_release' },
+  { method: 'POST', path: '/api/internal/claim-check/turn-outcome', id: 'internal_claim_check_turn_outcome' },
   { method: 'POST', path: '/api/v1/internal/auth/issue-core-assertion', id: 'internal_issue_core_assertion' },
   { method: 'POST', path: '/api/v1/internal/auth/authorize-core-action', id: 'internal_authorize_core_action' },
   { method: 'GET', path: '/api/v1/internal/revocations/watermark', id: 'internal_revocations_watermark' },
@@ -125,10 +149,76 @@ const ROUTE_ALLOWLIST: ReadonlyArray<{ method: string; path: string; id: Allowed
   { method: 'GET', path: '/health', id: 'health' },
 ];
 
+const SAFE_GET_ROUTES = new Set<AllowedRouteId>([
+  'get_session',
+  'health',
+  'profile_get',
+  'profile_email_change_current',
+  'internal_claim_check_get',
+  'internal_revocations_watermark',
+  'internal_revocations_since',
+]);
+
 const CLAIM_CHECK_ROUTE_PREFIX = '/api/v1/internal/claim-check/';
+
+const CLAIM_CHECK_ROUTES = new Set<AllowedRouteId>([
+  'internal_claim_check_consume',
+  'internal_claim_check_authorize_send',
+  'internal_claim_check_release',
+  'internal_claim_check_turn_outcome',
+]);
+
+const REVOCATION_INTERNAL_ROUTES = new Set<AllowedRouteId>([
+  'internal_revocations_watermark',
+  'internal_revocations_since',
+  'internal_revocations_ack',
+]);
+
+const A04_LARGE_BODY_ROUTES = new Set<AllowedRouteId>([
+  'profile_patch',
+  'profile_password',
+  'profile_email_change_initiate',
+  'profile_email_change_verify_otp',
+  'profile_email_change_cancel',
+  'profile_email_change_commit',
+  'internal_claim_check_consume',
+  'internal_claim_check_authorize_send',
+  'internal_claim_check_release',
+  'internal_claim_check_turn_outcome',
+]);
+
+export function isInternalRoute(routeId: AllowedRouteId): boolean {
+  return CLAIM_CHECK_ROUTES.has(routeId) || REVOCATION_INTERNAL_ROUTES.has(routeId);
+}
+
+export function isClaimCheckRoute(routeId: AllowedRouteId): boolean {
+  return CLAIM_CHECK_ROUTES.has(routeId);
+}
+
+export function isRevocationInternalRoute(routeId: AllowedRouteId): boolean {
+  return REVOCATION_INTERNAL_ROUTES.has(routeId);
+}
 
 export function isServerToServerRoute(routeId: AllowedRouteId): boolean {
   return routeId.startsWith('pwd_recovery_') || routeId.startsWith('internal_');
+}
+
+export function getBodyLimitForRoute(routeId: AllowedRouteId, config: IdentityConfig): number {
+  return A04_LARGE_BODY_ROUTES.has(routeId) ? config.a04MaxMutationBodyBytes : config.a03MaxLoginBodyBytes;
+}
+
+export function areQueryParamsAllowedForRoute(routeId: AllowedRouteId, searchParams: URLSearchParams): boolean {
+  const keys = Array.from(searchParams.keys());
+  if (keys.length === 0) {
+    return true;
+  }
+  if (routeId === 'internal_revocations_since') {
+    if (new Set(keys).size !== keys.length) {
+      return false;
+    }
+    return keys.every((key) => key === 'afterSeq' || key === 'limit');
+  }
+  return false;
 }
 
 export function matchAllowedRoute(method: string | undefined, pathname: string): AllowedRouteId | null {
@@ -153,7 +243,7 @@ export function applyAuthSecurityHeaders(res: ServerResponse, allowedCorsOrigin?
   if (allowedCorsOrigin) {
     res.setHeader('Access-Control-Allow-Origin', allowedCorsOrigin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-client-origin');
   }
 }
@@ -232,7 +322,7 @@ export function checkOriginAndCsrf(
 
   if (originHeader) {
     if (isTrustedWebOrigin(originHeader, config)) {
-      if (routeId !== 'OPTIONS' && routeId !== 'get_session' && routeId !== 'health') {
+      if (routeId !== 'OPTIONS' && !SAFE_GET_ROUTES.has(routeId)) {
         if (!hasSafeJsonContentType(req)) {
           return { allowed: false, reason: 'UNSUPPORTED_MEDIA_TYPE' };
         }
@@ -243,7 +333,7 @@ export function checkOriginAndCsrf(
       if (routeId === 'OPTIONS') {
         return { allowed: false, reason: 'PREFLIGHT_ORIGIN_FORBIDDEN' };
       }
-      if (routeId !== 'get_session' && routeId !== 'health' && !hasSafeJsonContentType(req)) {
+      if (!SAFE_GET_ROUTES.has(routeId) && !hasSafeJsonContentType(req)) {
         return { allowed: false, reason: 'UNSUPPORTED_MEDIA_TYPE' };
       }
       return { allowed: true };
@@ -252,11 +342,11 @@ export function checkOriginAndCsrf(
   }
 
   if (routeId === 'OPTIONS') {
-    return { allowed: false, reason: 'PREFLIGHT_ORIGIN_REQUIRED' };
+    return { allowed: false, reason: 'PREFLIGHT_ORIGIN_FORBIDDEN' };
   }
 
   // Browser GET/health or trusted native custom fetch without browser Origin header
-  if (routeId === 'get_session' || routeId === 'health') {
+  if (SAFE_GET_ROUTES.has(routeId)) {
     return { allowed: true };
   }
 
@@ -276,6 +366,169 @@ export function checkOriginAndCsrf(
   }
 
   return { allowed: false, reason: 'CSRF_ORIGIN_REQUIRED' };
+}
+
+function constantTimeSecretEqual(a: string, b: string): boolean {
+  const hashA = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const hashB = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+function parseIpv4Int(rawIp: string): number | null {
+  const parts = rawIp.split('.');
+  if (parts.length !== 4) return null;
+  let value = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const oct = Number(part);
+    if (oct < 0 || oct > 255) return null;
+    value = (value << 8) | oct;
+  }
+  return value >>> 0;
+}
+
+function normalizeClientIpForCidr(rawIp: string): string {
+  const trimmed = rawIp.trim();
+  if (trimmed.toLowerCase().startsWith('::ffff:')) {
+    return trimmed.slice(7);
+  }
+  return trimmed;
+}
+
+export function isIpAllowedByCidrs(rawIp: string, cidrs: readonly string[]): boolean {
+  const ip = normalizeClientIpForCidr(rawIp);
+  const ipV4 = parseIpv4Int(ip);
+
+  for (const cidr of cidrs) {
+    const [netStr, prefixStr] = cidr.split('/');
+    if (!netStr || !prefixStr) continue;
+    const prefix = Number.parseInt(prefixStr, 10);
+    const netV4 = parseIpv4Int(netStr);
+
+    if (ipV4 !== null && netV4 !== null && Number.isInteger(prefix) && prefix >= 0 && prefix <= 32) {
+      const mask = prefix === 0 ? 0 : (~0 << (32 - prefix)) >>> 0;
+      if ((ipV4 & mask) === (netV4 & mask)) {
+        return true;
+      }
+      continue;
+    }
+
+    if (ip === '::1' && (cidr === '::1/128' || netStr === '127.0.0.1' || netStr === '127.0.0.0')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface InternalAuthResult {
+  readonly allowed: boolean;
+  readonly status?: number;
+  readonly code?: string;
+  readonly servicePrincipal?: string;
+}
+
+export function checkInternalServiceAuth(
+  req: IncomingMessage,
+  clientIp: string,
+  routeId: AllowedRouteId,
+  config: IdentityConfig,
+  recoveryConfig?: IdentityRecoveryConfig
+): InternalAuthResult {
+  if (!isIpAllowedByCidrs(clientIp, config.internalNetworkCidrs)) {
+    return { allowed: false, status: 403, code: 'FORBIDDEN' };
+  }
+  if (req.headers.origin) {
+    return { allowed: false, status: 403, code: 'FORBIDDEN' };
+  }
+
+  const serviceIdRaw = req.headers['x-service-id'];
+  const serviceId = typeof serviceIdRaw === 'string' ? serviceIdRaw.trim() : '';
+
+  if (isClaimCheckRoute(routeId)) {
+    const claimKeyRaw = req.headers['x-claim-check-key'];
+    const claimKey = typeof claimKeyRaw === 'string' ? claimKeyRaw : '';
+    const hasBffHeaderInstead =
+      !claimKey &&
+      typeof req.headers['x-internal-service-key'] === 'string' &&
+      req.headers['x-internal-service-key'].trim().length > 0;
+    const matchesWrongPurposeRecoveryKey = Boolean(
+      claimKey &&
+        recoveryConfig &&
+        (!config.internalServiceKey || !constantTimeSecretEqual(claimKey, config.internalServiceKey)) &&
+        Object.values(recoveryConfig.internalServiceKeys).some((candidate) =>
+          constantTimeSecretEqual(claimKey, candidate)
+        )
+    );
+    if (hasBffHeaderInstead || matchesWrongPurposeRecoveryKey) {
+      return { allowed: false, status: 403, code: 'UNAUTHORIZED_CLAIM_CHECK_CALLER' };
+    }
+    const validKey =
+      Boolean(claimKey) &&
+      (constantTimeSecretEqual(claimKey, config.claimCheckInternalKey) ||
+        (config.claimCheckServiceKey ? constantTimeSecretEqual(claimKey, config.claimCheckServiceKey) : false)) &&
+      (!config.internalServiceKey || !constantTimeSecretEqual(claimKey, config.internalServiceKey));
+    if (!validKey) {
+      return { allowed: false, status: 401, code: 'UNAUTHORIZED_INTERNAL_CALLER' };
+    }
+    if (serviceId !== 'notification-service') {
+      return { allowed: false, status: 403, code: 'UNAUTHORIZED_SERVICE_PRINCIPAL' };
+    }
+    return { allowed: true, servicePrincipal: serviceId };
+  }
+
+  if (isRevocationInternalRoute(routeId)) {
+    const internalKeyRaw = req.headers['x-internal-service-key'];
+    const internalKey = typeof internalKeyRaw === 'string' ? internalKeyRaw.trim() : '';
+    const principalHeaderRaw = req.headers['x-service-principal'];
+    const principalHeader = typeof principalHeaderRaw === 'string' ? principalHeaderRaw.trim() : '';
+    const effectivePrincipal = serviceId || principalHeader;
+
+    const matchesSingleKey =
+      Boolean(internalKey) &&
+      Boolean(config.internalServiceKey) &&
+      constantTimeSecretEqual(internalKey, config.internalServiceKey);
+
+    if (matchesSingleKey) {
+      if (!effectivePrincipal) {
+        return {
+          allowed: false,
+          status: 403,
+          code: 'UNAUTHORIZED_CONSUMER',
+        };
+      }
+      return { allowed: true, servicePrincipal: effectivePrincipal };
+    }
+
+    if (internalKey && recoveryConfig) {
+      const matchedEntry = Object.entries(recoveryConfig.internalServiceKeys).find(([, expected]) =>
+        constantTimeSecretEqual(internalKey, expected)
+      );
+      if (matchedEntry) {
+        const [keyPrincipal] = matchedEntry;
+        if (config.requireMtls) {
+          if (!isAuthorizedMtlsPeer(req, [keyPrincipal])) {
+            return {
+              allowed: false,
+              status: 403,
+              code: 'UNAUTHORIZED_CONSUMER',
+            };
+          }
+          return { allowed: true, servicePrincipal: keyPrincipal };
+        }
+        if (effectivePrincipal && effectivePrincipal === keyPrincipal) {
+          return { allowed: true, servicePrincipal: keyPrincipal };
+        }
+      }
+    }
+
+    return {
+      allowed: false,
+      status: 403,
+      code: 'UNAUTHORIZED_CONSUMER',
+    };
+  }
+
+  return { allowed: false, status: 403, code: 'FORBIDDEN' };
 }
 
 function hasSafeJsonContentType(req: IncomingMessage): boolean {
@@ -416,34 +669,34 @@ export function isPeerInTrustedCidr(rawPeerIp: string | undefined): boolean {
   return false;
 }
 
-function constantTimeSecretEqual(candidate: string, expected: string): boolean {
-  const digestA = crypto.createHash('sha256').update(candidate, 'utf8').digest();
-  const digestB = crypto.createHash('sha256').update(expected, 'utf8').digest();
-  return candidate.length === expected.length && crypto.timingSafeEqual(digestA, digestB);
-}
 
 export function hasValidInternalBffCredential(request: Request, config: IdentityConfig): boolean {
   const expected = config.internalServiceKey;
   if (!expected) return false;
   const presented = request.headers.get('x-internal-service-key')?.trim() ?? '';
   if (!presented) return false;
-  // Never accept the Claim Check credential as a BFF credential.
-  if (config.claimCheckServiceKey && constantTimeSecretEqual(presented, config.claimCheckServiceKey)) {
+  // Never accept Claim Check credentials as a BFF credential.
+  if (
+    constantTimeSecretEqual(presented, config.claimCheckInternalKey) ||
+    (config.claimCheckServiceKey && constantTimeSecretEqual(presented, config.claimCheckServiceKey))
+  ) {
     return false;
   }
   return constantTimeSecretEqual(presented, expected);
 }
 
 export function hasValidClaimCheckCredential(request: Request, config: IdentityConfig): boolean {
-  const expected = config.claimCheckServiceKey;
-  if (!expected) return false;
+  const expectedKeys = [config.claimCheckServiceKey, config.claimCheckInternalKey].filter(
+    (value): value is string => Boolean(value && value.length > 0)
+  );
+  if (expectedKeys.length === 0) return false;
   const presented = request.headers.get('x-claim-check-key')?.trim() ?? '';
   if (!presented) return false;
   // Strictly isolated from BFF internal key (`#3`).
   if (config.internalServiceKey && constantTimeSecretEqual(presented, config.internalServiceKey)) {
     return false;
   }
-  return constantTimeSecretEqual(presented, expected);
+  return expectedKeys.some((expected) => constantTimeSecretEqual(presented, expected));
 }
 
 export type RegistrationIpResolution =

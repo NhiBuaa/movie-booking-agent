@@ -4,10 +4,13 @@ import {
   boolean,
   char,
   check,
+  date,
   index,
   integer,
   jsonb,
   pgTable,
+  primaryKey,
+  smallint,
   text,
   timestamp,
   uniqueIndex,
@@ -23,13 +26,18 @@ export const users = pgTable(
     email: text('email').notNull().unique(),
     emailVerified: boolean('email_verified').notNull().default(false),
     emailVerifiedAt: timestamp('email_verified_at', { withTimezone: true, mode: 'date' }),
-    emailVersion: integer('email_version').notNull().default(1),
     image: text('image_url'),
     phoneNumber: text('phone_number'),
+    dateOfBirth: date('date_of_birth', { mode: 'string' }),
+    gender: varchar('gender', { length: 16 }),
     status: text('status').notNull().default('ACTIVE'),
+    emailVersion: integer('email_version').notNull().default(1),
+    statusEpoch: integer('status_epoch').notNull().default(1),
+    sessionEpoch: integer('session_epoch').notNull().default(1),
+    credentialVersion: integer('credential_version').notNull().default(1),
+    passwordChangedAt: timestamp('password_changed_at', { withTimezone: true, mode: 'date' }),
     securityLockedAt: timestamp('security_locked_at', { withTimezone: true, mode: 'date' }),
     securityLockReason: varchar('security_lock_reason', { length: 64 }),
-    sessionEpoch: integer('session_epoch').notNull().default(1),
     lastProcessedRecoveryIntakeSeq: bigint('last_processed_recovery_intake_seq', { mode: 'number' })
       .notNull()
       .default(0),
@@ -44,6 +52,10 @@ export const users = pgTable(
     check(
       'users_status_check',
       sql`${table.status} IN ('ACTIVE', 'PENDING_CLOSURE', 'LOCKED', 'DELETED')`
+    ),
+    check(
+      'users_gender_check',
+      sql`${table.gender} IS NULL OR ${table.gender} IN ('MALE', 'FEMALE', 'OTHER')`
     ),
     uniqueIndex('users_phone_number_uidx')
       .on(table.phoneNumber)
@@ -147,6 +159,9 @@ export const sessions = pgTable(
       withTimezone: true,
       mode: 'date',
     }).notNull(),
+    emailChangeProjectionRevision: bigint('email_change_projection_revision', { mode: 'number' })
+      .notNull()
+      .default(0),
   },
   (table) => [
     index('sessions_user_id_idx').on(table.userId),
@@ -165,21 +180,23 @@ export const verifications = pgTable(
     id: uuid('id').defaultRandom().primaryKey(),
     identifier: text('identifier').notNull(),
     value: text('value').notNull(),
-    purpose: varchar('purpose', { length: 32 }).notNull().default('BETTER_AUTH'),
     userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
+    purpose: varchar('purpose', { length: 32 }).notNull().default('BETTER_AUTH'),
     targetEmail: varchar('target_email', { length: 255 }),
     targetEmailVersion: integer('target_email_version'),
     otpHmacKeyId: varchar('otp_hmac_key_id', { length: 64 }),
     otpHmac: char('otp_hmac', { length: 64 }),
-    attemptCount: integer('attempt_count').default(0),
-    maxAttempts: integer('max_attempts').default(5),
+    attemptCount: integer('attempt_count').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(5),
     status: varchar('status', { length: 32 }),
     revocationReason: varchar('revocation_reason', { length: 64 }),
     issuedAt: timestamp('issued_at', { withTimezone: true, mode: 'date' }).default(
       sql`clock_timestamp()`
     ),
+    issuedCredentialVersion: integer('issued_credential_version'),
     expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }).notNull(),
     consumedAt: timestamp('consumed_at', { withTimezone: true, mode: 'date' }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'date' }),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' })
       .notNull()
@@ -189,7 +206,7 @@ export const verifications = pgTable(
   (table) => [
     index('verifications_identifier_idx').on(table.identifier),
     check(
-      'verifications_purpose_chk',
+      'verifications_purpose_check',
       sql`${table.purpose} IN ('BETTER_AUTH', 'EMAIL_VERIFICATION', 'PASSWORD_RESET', 'EMAIL_CHANGE_OLD', 'EMAIL_CHANGE_NEW')`
     ),
     check(
@@ -201,8 +218,8 @@ export const verifications = pgTable(
       sql`${table.maxAttempts} IS NULL OR ${table.maxAttempts} = 5`
     ),
     check(
-      'verifications_status_chk',
-      sql`${table.status} IS NULL OR ${table.status} IN ('PENDING', 'CONSUMED', 'REVOKED', 'SUPERSEDED')`
+      'verifications_status_check',
+      sql`${table.status} IS NULL OR ${table.status} IN ('PENDING', 'CONSUMED', 'REVOKED', 'SUPERSEDED', 'EXPIRED')`
     ),
     check(
       'verifications_pwd_reset_required_chk',
@@ -228,7 +245,7 @@ export const twoFactors = pgTable(
       .notNull()
       .unique()
       .references(() => users.id, { onDelete: 'cascade' }),
-    secretEncrypted: varchar('secret_encrypted', { length: 255 }).notNull(),
+    secretEncrypted: text('secret_encrypted').notNull(),
     pendingSecretEncrypted: varchar('pending_secret_encrypted', { length: 255 }),
     pendingSecretHash: varchar('pending_secret_hash', { length: 64 }),
     pendingVersion: integer('pending_version').notNull().default(1),
@@ -252,7 +269,8 @@ export const twoFactorBackupCodes = pgTable(
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
-    codeHash: varchar('code_hash', { length: 64 }).notNull(),
+    codeHmac: char('code_hmac', { length: 64 }),
+    codeHash: varchar('code_hash', { length: 64 }),
     generation: integer('generation').notNull().default(1),
     isActive: boolean('is_active').notNull().default(true),
     used: boolean('used').notNull().default(false),
@@ -260,6 +278,12 @@ export const twoFactorBackupCodes = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
   },
   (table) => [
+    index('two_factor_backup_codes_user_active_idx')
+      .on(table.userId)
+      .where(sql`${table.used} = false AND ${table.isActive} = true`),
+    uniqueIndex('two_factor_backup_codes_user_code_uidx')
+      .on(table.userId, table.codeHmac)
+      .where(sql`${table.isActive} = true AND ${table.codeHmac} IS NOT NULL`),
     uniqueIndex('two_factor_backup_codes_user_hash_uidx').on(table.userId, table.codeHash),
     index('idx_backup_codes_lookup')
       .on(table.userId, table.codeHash)
@@ -274,22 +298,190 @@ export const twoFactorChallenges = pgTable(
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
-    status: varchar('status', { length: 32 }).notNull(),
-    sessionId: uuid('session_id'),
-    consumedCodeId: uuid('consumed_code_id'),
+    status: varchar('status', { length: 32 }).notNull().default('PENDING'),
+    mfaRecoveryProofHmac: char('mfa_recovery_proof_hmac', { length: 64 }),
+    recoveryClientBindingHmac: char('recovery_client_binding_hmac', { length: 64 }),
+    sessionMode: text('session_mode'),
+    snapshotCredentialVersion: integer('snapshot_credential_version'),
+    snapshotSessionEpoch: integer('snapshot_session_epoch'),
+    snapshotPasswordHash: text('snapshot_password_hash'),
     failedAttempts: integer('failed_attempts').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(5),
     lockedUntil: timestamp('locked_until', { withTimezone: true, mode: 'date' }),
+    sessionId: uuid('session_id'),
+    consumedCodeId: uuid('consumed_code_id').references(() => twoFactorBackupCodes.id),
+    sessionCreatedAt: timestamp('session_created_at', { withTimezone: true, mode: 'date' }),
+    recoveryExpiresAt: timestamp('recovery_expires_at', { withTimezone: true, mode: 'date' }),
+    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('two_factor_challenges_user_status_idx').on(table.userId, table.status),
+    index('two_factor_challenges_user_pending_idx')
+      .on(table.userId)
+      .where(sql`${table.status} = 'PENDING'`),
+    check(
+      'tfc_status_check',
+      sql`${table.status} IN ('PENDING', 'CONSUMED', 'SESSION_CREATED', 'EXPIRED', 'FAILED')`
+    ),
+    check(
+      'tfc_mode_check',
+      sql`${table.sessionMode} IS NULL OR ${table.sessionMode} IN ('STANDARD', 'REMEMBERED')`
+    ),
+    check(
+      'tfc_attempts_check',
+      sql`${table.failedAttempts} >= 0 AND ${table.failedAttempts} <= ${table.maxAttempts}`
+    ),
+  ]
+);
+
+export const claimCheckPayloads = pgTable(
+  'claim_check_payloads',
+  {
+    claimId: uuid('claim_id').primaryKey(),
+    challengeId: uuid('challenge_id'),
+    referenceId: uuid('reference_id'),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    purpose: text('purpose').notNull().default('EMAIL_VERIFICATION'),
+    status: text('status').notNull().default('ACTIVE'),
+    revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'date' }),
+    encryptedPayload: text('encrypted_payload'),
+    consumeCount: integer('consume_count').notNull().default(0),
+    lastConsumedAt: timestamp('last_consumed_at', { withTimezone: true, mode: 'date' }),
     expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
   },
   (table) => [
+    index('idx_ccp_expires_at').on(table.expiresAt),
+    check('ccp_status_check', sql`${table.status} IN ('ACTIVE', 'REVOKED', 'EXPIRED')`),
     check(
-      'two_factor_challenges_status_chk',
-      sql`${table.status} IN ('PENDING', 'CONSUMED', 'SESSION_CREATED', 'EXPIRED', 'FAILED')`
+      'ccp_scoped_payload_check',
+      sql`${table.purpose} = 'EMAIL_VERIFICATION' OR ((${table.status} = 'ACTIVE' AND ${table.encryptedPayload} IS NOT NULL) OR (${table.status} IN ('REVOKED', 'EXPIRED') AND ${table.encryptedPayload} IS NULL))`
     ),
-    index('two_factor_challenges_user_pending_idx')
+  ]
+);
+
+export const claimCheckDeliveryTurns = pgTable(
+  'claim_check_delivery_turns',
+  {
+    claimId: uuid('claim_id')
+      .notNull()
+      .references(() => claimCheckPayloads.claimId, { onDelete: 'cascade' }),
+    attemptNumber: smallint('attempt_number').notNull(),
+    status: varchar('status', { length: 32 }).notNull(),
+    workerId: varchar('worker_id', { length: 128 }),
+    leaseEpoch: integer('lease_epoch').notNull().default(1),
+    leaseToken: uuid('lease_token'),
+    leaseExpiresAt: timestamp('lease_expires_at', { withTimezone: true, mode: 'date' }),
+    lastAcquisitionId: uuid('last_acquisition_id'),
+    releasedAt: timestamp('released_at', { withTimezone: true, mode: 'date' }),
+    dispatchId: uuid('dispatch_id'),
+    dispatchStartedAt: timestamp('dispatch_started_at', { withTimezone: true, mode: 'date' }),
+    dispatchOutcome: varchar('dispatch_outcome', { length: 32 }),
+    providerMessageId: text('provider_message_id'),
+    idempotencyKey: varchar('idempotency_key', { length: 128 }).notNull(),
+    authorizedCount: integer('authorized_count').notNull().default(1),
+    outcomeRecordedAt: timestamp('outcome_recorded_at', { withTimezone: true, mode: 'date' }),
+    retryEligibleAt: timestamp('retry_eligible_at', { withTimezone: true, mode: 'date' }),
+    outcomeCode: varchar('outcome_code', { length: 64 }),
+    providerCallInitiated: boolean('provider_call_initiated'),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.claimId, table.attemptNumber] }),
+    check('ccdt_attempt_range_check', sql`${table.attemptNumber} BETWEEN 1 AND 5`),
+    check(
+      'ccdt_status_check',
+      sql`${table.status} IN ('IN_FLIGHT', 'RETRYABLE_FAILED', 'UNKNOWN_OUTCOME', 'SUCCEEDED', 'TERMINAL_FAILED', 'EXPIRED_OR_REVOKED')`
+    ),
+  ]
+);
+
+export const emailChangeRequests = pgTable(
+  'email_change_requests',
+  {
+    id: uuid('id').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    createdBySessionId: uuid('created_by_session_id').notNull(),
+    initiatedEmailVersion: integer('initiated_email_version').notNull(),
+    initiatedCredentialVersion: integer('initiated_credential_version').notNull(),
+    initiatedStatusEpoch: integer('initiated_status_epoch').notNull(),
+    currentEmail: text('current_email').notNull(),
+    newEmail: text('new_email').notNull(),
+    status: varchar('status', { length: 32 }).notNull().default('PENDING_VERIFICATION'),
+    oldOtpVerificationId: uuid('old_otp_verification_id')
+      .notNull()
+      .references(() => verifications.id),
+    newOtpVerificationId: uuid('new_otp_verification_id')
+      .notNull()
+      .references(() => verifications.id),
+    oldClaimCheckId: uuid('old_claim_check_id')
+      .notNull()
+      .references(() => claimCheckPayloads.claimId),
+    newClaimCheckId: uuid('new_claim_check_id')
+      .notNull()
+      .references(() => claimCheckPayloads.claimId),
+    noticeClaimCheckId: uuid('notice_claim_check_id').references(() => claimCheckPayloads.claimId),
+    oldVerifiedAt: timestamp('old_verified_at', { withTimezone: true, mode: 'date' }),
+    newVerifiedAt: timestamp('new_verified_at', { withTimezone: true, mode: 'date' }),
+    stateVersion: integer('state_version').notNull().default(1),
+    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }).notNull(),
+    completedAt: timestamp('completed_at', { withTimezone: true, mode: 'date' }),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('uq_open_email_change_user')
       .on(table.userId)
-      .where(sql`${table.status} = 'PENDING'`),
+      .where(sql`${table.status} = 'PENDING_VERIFICATION'`),
+    check(
+      'ecr_status_check',
+      sql`${table.status} IN ('PENDING_VERIFICATION', 'COMPLETED', 'CANCELLED', 'SUPERSEDED', 'EXPIRED', 'REVOKED')`
+    ),
+  ]
+);
+
+export const emailChangeRecipientLocks = pgTable('email_change_recipient_locks', {
+  recipientEmailHmac: char('recipient_email_hmac', { length: 64 }).primaryKey(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+});
+
+export const emailChangeRecipientIntentLedger = pgTable(
+  'email_change_recipient_intent_ledger',
+  {
+    id: uuid('id').primaryKey(),
+    recipientEmailHmac: char('recipient_email_hmac', { length: 64 }).notNull(),
+    intentKey: uuid('intent_key').notNull().unique(),
+    sourceRequestId: uuid('source_request_id').notNull(),
+    side: varchar('side', { length: 8 }).notNull(),
+    issuedAt: timestamp('issued_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    retentionExpiresAt: timestamp('retention_expires_at', { withTimezone: true, mode: 'date' }).notNull(),
+  },
+  (table) => [
+    index('ecril_hmac_issued_idx').on(table.recipientEmailHmac, table.issuedAt),
+    index('ecril_retention_idx').on(table.retentionExpiresAt),
+    check('ecril_side_check', sql`${table.side} IN ('OLD', 'NEW')`),
+  ]
+);
+
+export const emailChangeUserQuotaLedger = pgTable(
+  'email_change_user_quota_ledger',
+  {
+    id: uuid('id').primaryKey(),
+    userId: uuid('user_id').notNull(),
+    requestId: uuid('request_id').notNull(),
+    issuedAt: timestamp('issued_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    retentionExpiresAt: timestamp('retention_expires_at', { withTimezone: true, mode: 'date' }).notNull(),
+  },
+  (table) => [
+    index('ecuql_user_issued_idx').on(table.userId, table.issuedAt),
+    index('ecuql_retention_idx').on(table.retentionExpiresAt),
   ]
 );
 
@@ -334,13 +526,15 @@ export const passwordRecoveryResetGrants = pgTable(
     id: uuid('id').defaultRandom().primaryKey(),
     otpVerificationId: uuid('otp_verification_id')
       .notNull()
+      .unique()
       .references(() => verifications.id, { onDelete: 'cascade' }),
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     targetEmail: varchar('target_email', { length: 255 }).notNull(),
     targetEmailVersion: integer('target_email_version').notNull(),
-    grantTokenHash: char('grant_token_hash', { length: 64 }).notNull(),
+    sourceCredentialVersion: integer('source_credential_version'),
+    grantTokenHash: char('grant_token_hash', { length: 64 }).notNull().unique(),
     status: varchar('status', { length: 32 }).notNull().default('ACTIVE'),
     revocationReason: varchar('revocation_reason', { length: 64 }),
     issuedAt: timestamp('issued_at', { withTimezone: true, mode: 'date' })
@@ -365,7 +559,7 @@ export const passwordRecoveryResetGrants = pgTable(
       .on(table.userId)
       .where(sql`${table.status} = 'ACTIVE'`),
     check(
-      'password_recovery_reset_grants_status_chk',
+      'prrg_status_check',
       sql`${table.status} IN ('ACTIVE', 'CONSUMED', 'REVOKED', 'SUPERSEDED')`
     ),
   ]
@@ -470,10 +664,7 @@ export const identityRevocationConsumerCheckpoints = pgTable(
       .default(sql`clock_timestamp()`),
   },
   (table) => [
-    check(
-      'identity_revocation_consumer_checkpoints_status_chk',
-      sql`${table.status} IN ('ACTIVE', 'RETIRED')`
-    ),
+    check('ircc_status_check', sql`${table.status} IN ('ACTIVE', 'RETIRED')`),
   ]
 );
 
@@ -497,12 +688,47 @@ export const outboxEvents = pgTable(
     publishedAt: timestamp('published_at', { withTimezone: true, mode: 'date' }),
   },
   (table) => [
-    check('outbox_events_status_check', sql`${table.status} IN ('PENDING', 'PUBLISHED', 'FAILED')`),
     index('outbox_events_status_created_idx').on(table.status, table.createdAt),
     index('outbox_revocation_seq_idx')
       .on(table.revocationSeq)
       .where(sql`${table.revocationSeq} IS NOT NULL`),
     index('outbox_topic_created_idx').on(table.topic, table.createdAt),
+    check(
+      'outbox_events_status_check',
+      sql`${table.status} IN ('PENDING', 'PUBLISHED', 'FAILED')`
+    ),
+  ]
+);
+
+export const auditOutboxEvents = pgTable(
+  'audit_outbox_events',
+  {
+    id: uuid('id').primaryKey(),
+    correlationId: text('correlation_id').notNull(),
+    actorType: text('actor_type').notNull(),
+    actorIdHmac: text('actor_id_hmac'),
+    action: text('action').notNull(),
+    targetUserId: uuid('target_user_id'),
+    targetType: text('target_type'),
+    targetId: uuid('target_id'),
+    outcome: text('outcome').notNull(),
+    reasonCode: text('reason_code').notNull(),
+    originalOccurredAt: timestamp('original_occurred_at', { withTimezone: true, mode: 'date' })
+      .notNull()
+      .defaultNow(),
+    retentionExpiresAt: timestamp('retention_expires_at', { withTimezone: true, mode: 'date' }).notNull(),
+    deliveryStatus: text('delivery_status').notNull().default('PENDING'),
+    forwardAttempts: integer('forward_attempts').notNull().default(0),
+    lastForwardError: text('last_forward_error'),
+    forwardedAt: timestamp('forwarded_at', { withTimezone: true, mode: 'date' }),
+  },
+  (table) => [
+    index('idx_aoe_delivery_pending').on(table.deliveryStatus, table.originalOccurredAt),
+    index('idx_aoe_retention_expires_at').on(table.retentionExpiresAt),
+    check(
+      'aoe_delivery_status_check',
+      sql`${table.deliveryStatus} IN ('PENDING', 'FORWARDED', 'FAILED')`
+    ),
   ]
 );
 
@@ -625,55 +851,4 @@ export const emailVerificationChallenges = pgTable(
   ]
 );
 
-export const claimCheckPayloads = pgTable(
-  'claim_check_payloads',
-  {
-    claimId: uuid('claim_id').primaryKey(),
-    challengeId: uuid('challenge_id')
-      .notNull()
-      .references(() => emailVerificationChallenges.id, { onDelete: 'cascade' }),
-    userId: uuid('user_id')
-      .notNull()
-      .references(() => users.id, { onDelete: 'cascade' }),
-    purpose: text('purpose').notNull().default('EMAIL_VERIFICATION'),
-    encryptedPayload: text('encrypted_payload').notNull(),
-    consumeCount: integer('consume_count').notNull().default(0),
-    lastConsumedAt: timestamp('last_consumed_at', { withTimezone: true, mode: 'date' }),
-    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }).notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
-  },
-  (table) => [
-    index('idx_ccp_challenge_id').on(table.challengeId),
-    index('idx_ccp_expires_at').on(table.expiresAt),
-  ]
-);
 
-export const auditOutboxEvents = pgTable(
-  'audit_outbox_events',
-  {
-    id: uuid('id').primaryKey(),
-    correlationId: text('correlation_id').notNull(),
-    actorType: text('actor_type').notNull(),
-    actorIdHmac: text('actor_id_hmac'),
-    action: text('action').notNull(),
-    targetUserId: uuid('target_user_id'),
-    outcome: text('outcome').notNull(),
-    reasonCode: text('reason_code').notNull(),
-    originalOccurredAt: timestamp('original_occurred_at', { withTimezone: true, mode: 'date' })
-      .notNull()
-      .defaultNow(),
-    retentionExpiresAt: timestamp('retention_expires_at', { withTimezone: true, mode: 'date' }).notNull(),
-    deliveryStatus: text('delivery_status').notNull().default('PENDING'),
-    forwardAttempts: integer('forward_attempts').notNull().default(0),
-    lastForwardError: text('last_forward_error'),
-    forwardedAt: timestamp('forwarded_at', { withTimezone: true, mode: 'date' }),
-  },
-  (table) => [
-    check(
-      'aoe_delivery_status_check',
-      sql`${table.deliveryStatus} IN ('PENDING', 'FORWARDED', 'FAILED')`
-    ),
-    index('idx_aoe_delivery_pending').on(table.deliveryStatus, table.originalOccurredAt),
-    index('idx_aoe_retention_expires_at').on(table.retentionExpiresAt),
-  ]
-);

@@ -16,10 +16,13 @@ export async function runIdentityMigrations(
   const { pool, db } = createIdentityDb(databaseUrl, 2);
   try {
     const legacy = await pool.query<{ present: boolean }>(
-      `SELECT to_regclass('password_recovery_intake_requests') IS NOT NULL AND EXISTS (
-         SELECT 1 FROM information_schema.columns
-         WHERE table_schema = current_schema() AND table_name = 'claim_check_payloads' AND column_name = 'reference_id'
-       ) AS present`
+      `SELECT to_regclass('password_recovery_intake_requests') IS NOT NULL
+         AND to_regclass('password_recovery_claim_check_payloads') IS NULL
+         AND to_regclass('email_change_requests') IS NULL
+         AND EXISTS (
+           SELECT 1 FROM information_schema.columns
+           WHERE table_schema = current_schema() AND table_name = 'claim_check_payloads' AND column_name = 'reference_id'
+         ) AS present`
     );
     if (legacy.rows[0]?.present) {
       throw new Error(

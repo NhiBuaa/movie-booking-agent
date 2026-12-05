@@ -73,7 +73,12 @@ async function waitForHttpReady(url: string, timeoutMs = 20_000): Promise<void> 
   throw new Error(`Timed out waiting for HTTP readiness at ${url}`);
 }
 
-export async function startRealAuthE2EStack(): Promise<RealE2EStack> {
+export interface RealAuthE2EStackOptions {
+  enableEmailChangeV2Harness?: boolean;
+}
+
+export async function startRealAuthE2EStack(options: RealAuthE2EStackOptions = {}): Promise<RealE2EStack> {
+  const emailChangeV2Enabled = options.enableEmailChangeV2Harness === true;
   const nextPort = await allocateFreePort();
   const edgePort = await allocateFreePort();
   const webBaseUrl = `http://127.0.0.1:${edgePort}`;
@@ -112,6 +117,7 @@ export async function startRealAuthE2EStack(): Promise<RealE2EStack> {
       IDENTITY_TLS_CA_PEM: '',
       IDENTITY_TLS_CA_FILE: certFile,
       IDENTITY_REQUIRE_MTLS: 'false',
+      IDENTITY_EMAIL_CHANGE_V2_WRITER_ENABLED: emailChangeV2Enabled ? 'true' : 'false',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -178,6 +184,7 @@ export async function startRealAuthE2EStack(): Promise<RealE2EStack> {
         INTERNAL_SERVICE_KEY: e2eInternalKey,
         CINEMA_CORE_WEBHOOK_SECRET: 'e2e_test_webhook_secret_min_32_characters',
         CINEMA_CORE_TICKET_SECRET: 'e2e_test_ticket_secret_min_32_characters',
+        WEB_ENABLE_EMAIL_CHANGE_V2: emailChangeV2Enabled ? 'true' : 'false',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     }

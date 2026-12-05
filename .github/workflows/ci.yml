@@ -109,7 +109,13 @@ jobs:
           VERIFICATION_INGRESS_KEY: "ci_dummy_verification_ingress_key_min_32"
           CLAIM_CHECK_SERVICE_KEY: "ci_dummy_claim_check_key_min_32_chars"
           OTP_HMAC_SECRET: "ci_dummy_otp_hmac_secret_min_32_chars!!"
+          # Dedicated A-02 Claim Check encryption key (distinct from A-04 IDENTITY_CLAIM_CHECK_ENCRYPTION_KEY).
           CLAIM_CHECK_ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          IDENTITY_EMAIL_QUOTA_HMAC_KEY: "ci_dummy_email_quota_hmac_key_32_chars"
+          IDENTITY_MFA_RECOVERY_HMAC_KEY: "ci_dummy_mfa_recovery_hmac_key_32chars"
+          IDENTITY_CLAIM_CHECK_ENCRYPTION_KEY: "ci_dummy_a04_email_change_encrypt_key_32c"
+          IDENTITY_CLAIM_CHECK_INTERNAL_KEY: "ci_dummy_claim_check_internal_key_32_c"
+          IDENTITY_INTERNAL_SERVICE_KEY: "ci_dummy_internal_service_key_32_chars"
           NOTIFICATION_POSTGRES_PASSWORD: "ci_dummy_notif_pg_password_32chars?/#"
           IDENTITY_TLS_CERT_FILE: "/etc/cinora/tls/identity-chain.pem"
           IDENTITY_TLS_KEY_FILE: "/etc/cinora/tls/identity-key.pem"
@@ -151,7 +157,7 @@ jobs:
               $app.PGDATABASE == $db.POSTGRES_DB and
               $app.PGPASSWORD == $password and $db.POSTGRES_PASSWORD == $password
             ' >/dev/null
-          for required in CLAIM_CHECK_SERVICE_KEY RESEND_WEBHOOK_SECRET VERIFICATION_INGRESS_KEY IDENTITY_TLS_CERT_FILE IDENTITY_TLS_KEY_FILE IDENTITY_INTERNAL_CA_FILE WEB_BFF_MTLS_CERT_FILE WEB_BFF_MTLS_KEY_FILE NOTIFICATION_MTLS_CERT_FILE NOTIFICATION_MTLS_KEY_FILE IDENTITY_CDC_PASSWORD; do
+          for required in CLAIM_CHECK_SERVICE_KEY RESEND_WEBHOOK_SECRET VERIFICATION_INGRESS_KEY IDENTITY_TLS_CERT_FILE IDENTITY_TLS_KEY_FILE IDENTITY_INTERNAL_CA_FILE WEB_BFF_MTLS_CERT_FILE WEB_BFF_MTLS_KEY_FILE NOTIFICATION_MTLS_CERT_FILE NOTIFICATION_MTLS_KEY_FILE IDENTITY_CDC_PASSWORD IDENTITY_EMAIL_QUOTA_HMAC_KEY IDENTITY_MFA_RECOVERY_HMAC_KEY IDENTITY_CLAIM_CHECK_ENCRYPTION_KEY IDENTITY_CLAIM_CHECK_INTERNAL_KEY IDENTITY_INTERNAL_SERVICE_KEY; do
             if output=$(env -u "$required" docker compose -f docker-compose.prod.yml config --quiet 2>&1); then
               echo "Expected prod compose validation to require $required"
               exit 1

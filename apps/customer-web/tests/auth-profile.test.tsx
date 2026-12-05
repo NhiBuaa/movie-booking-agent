@@ -6,9 +6,11 @@ import {
   AuthErrorCode,
   SessionMode,
   type AuthSnapshot,
+  type CustomerProfileView,
 } from '@platform/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuthClientError, authClient } from '../src/lib/auth-client.ts';
+import { profileClient } from '../src/lib/profile-client.ts';
 import { AuthSessionProvider } from '../src/features/auth/components/AuthSessionProvider.tsx';
 import { PENDING_LOGOUT_STORAGE_KEY } from '../src/features/auth/model/session-state.ts';
 import { Header } from '../src/components/layout/Header.tsx';
@@ -56,6 +58,31 @@ const accountB: AuthSnapshot = {
     absoluteExpiresAt: '2026-12-29T07:00:00.000Z',
   },
 };
+
+function makeMockProfileResponse(snapshot: AuthSnapshot): CustomerProfileView {
+  return {
+    userId: snapshot.user.id,
+    email: snapshot.user.email,
+    emailVerified: snapshot.user.emailVerified,
+    name: snapshot.user.name,
+    phoneNumber: null,
+    dateOfBirth: null,
+    gender: null,
+    accountStatus: snapshot.user.accountStatus,
+    version: 1,
+    passwordUpdatedAt: null,
+    passwordCompromised: false,
+    observedAt: '2026-12-01T10:00:00.000Z',
+    emailChangeRevision: 1,
+    session: {
+      id: snapshot.session.id,
+      mode: snapshot.session.mode,
+      expiresAt: snapshot.session.expiresAt,
+      absoluteExpiresAt: snapshot.session.absoluteExpiresAt,
+    },
+    pendingEmailChange: null,
+  };
+}
 
 describe('T017 Minimum identity wiring & no-mock-leakage', () => {
   afterEach(() => {
@@ -111,6 +138,7 @@ describe('T017 Minimum identity wiring & no-mock-leakage', () => {
 
   it('ProfileView shows authentic user identity for Account A and B without leaking mock points or stale user data', async () => {
     vi.spyOn(authClient, 'getSession').mockResolvedValueOnce(accountA);
+    vi.spyOn(profileClient, 'getProfile').mockResolvedValueOnce(makeMockProfileResponse(accountA));
     render(<ProfileView />);
 
     await waitFor(() => {
@@ -125,6 +153,7 @@ describe('T017 Minimum identity wiring & no-mock-leakage', () => {
 
     cleanup();
     vi.spyOn(authClient, 'getSession').mockResolvedValueOnce(accountB);
+    vi.spyOn(profileClient, 'getProfile').mockResolvedValueOnce(makeMockProfileResponse(accountB));
     render(<ProfileView />);
 
     await waitFor(() => {
@@ -174,6 +203,7 @@ describe('T017 Minimum identity wiring & no-mock-leakage', () => {
     vi.spyOn(authClient, 'getSession').mockImplementation(async () =>
       serverHasSession ? accountA : null
     );
+    vi.spyOn(profileClient, 'getProfile').mockResolvedValue(makeMockProfileResponse(accountA));
     const logoutSpy = vi
       .spyOn(authClient, 'logoutCurrent')
       .mockRejectedValueOnce(
@@ -212,6 +242,7 @@ describe('T017 Minimum identity wiring & no-mock-leakage', () => {
 
   it('ProfileView renders A-02 verification CTA for unverified account and sends code cleanly', async () => {
     vi.spyOn(authClient, 'getSession').mockResolvedValueOnce(accountA);
+    vi.spyOn(profileClient, 'getProfile').mockResolvedValueOnce(makeMockProfileResponse(accountA));
     const sendSpy = vi
       .spyOn(authClient, 'sendAuthenticatedVerification')
       .mockResolvedValueOnce({
@@ -243,6 +274,7 @@ describe('T017 Minimum identity wiring & no-mock-leakage', () => {
 
     cleanup();
     vi.spyOn(authClient, 'getSession').mockResolvedValueOnce(accountB);
+    vi.spyOn(profileClient, 'getProfile').mockResolvedValueOnce(makeMockProfileResponse(accountB));
     render(<ProfileView />);
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'Khách Hàng Beta' })).toBeInTheDocument();

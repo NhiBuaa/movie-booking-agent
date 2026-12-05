@@ -11,6 +11,7 @@
     "topic.prefix": "identity_cdc",
     "schema.include.list": "public",
     "table.include.list": "public.outbox_events",
+    "column.exclude.list": "public\\.outbox_events\\.revocation_seq",
     "plugin.name": "pgoutput",
     "publication.name": "identity_outbox_pub",
     "publication.autocreate.mode": "disabled",

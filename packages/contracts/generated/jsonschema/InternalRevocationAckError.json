@@ -1,0 +1,30 @@
+{
+  "$id": "https://contracts.cinora.local/a04/draft-07/InternalRevocationAckError.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "enum": [
+        "UNAUTHORIZED_CONSUMER",
+        "UNKNOWN_CONSUMER",
+        "CONSUMER_RETIRED",
+        "ACK_SEQ_AHEAD_OF_SOURCE"
+      ],
+      "type": "string"
+    },
+    "message": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "success": {
+      "const": false,
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "success",
+    "code",
+    "message"
+  ],
+  "type": "object"
+}
