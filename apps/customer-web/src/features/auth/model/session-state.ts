@@ -230,6 +230,7 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
   let seq = 0;
   let lastTouchAtMs = -Infinity;
   let memoryReauthLocked = false;
+  let reauthLockPersistFailed = false;
   const listeners = new Set<(state: WebSessionStoreState) => void>();
 
   let state: WebSessionStoreState = {
@@ -290,11 +291,31 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
     }
   }
 
-  function readReauthLock(): boolean {
-    if (memoryReauthLocked && !storage) return true;
-    if (!storage) return memoryReauthLocked;
+  function hasPersistedReauthMarker(): boolean {
+    if (!storage) return false;
     try {
       return storage.getItem(REAUTH_REQUIRED_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  function readReauthLock(): boolean {
+    // When persistence failed or storage is unavailable, the in-memory lock is authoritative
+    // so background refresh/activity cannot bypass FR-016 before explicit reauthentication.
+    if (memoryReauthLocked && reauthLockPersistFailed) {
+      return true;
+    }
+    if (!storage) {
+      return memoryReauthLocked;
+    }
+    try {
+      const persisted = storage.getItem(REAUTH_REQUIRED_STORAGE_KEY) === '1';
+      if (!persisted && !reauthLockPersistFailed) {
+        // Persistence previously succeeded; key absence now reflects legitimate cross-tab unlock/logout.
+        memoryReauthLocked = false;
+      }
+      return persisted;
     } catch {
       return memoryReauthLocked;
     }
@@ -302,15 +323,21 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
 
   function writeReauthLock(locked: boolean): void {
     memoryReauthLocked = locked;
-    if (!storage) return;
+    if (!storage) {
+      reauthLockPersistFailed = locked;
+      return;
+    }
     try {
       if (locked) {
         storage.setItem(REAUTH_REQUIRED_STORAGE_KEY, '1');
+        reauthLockPersistFailed = storage.getItem(REAUTH_REQUIRED_STORAGE_KEY) !== '1';
       } else {
         storage.removeItem(REAUTH_REQUIRED_STORAGE_KEY);
+        reauthLockPersistFailed = false;
       }
     } catch {
-      // In-memory lock still prevents refresh bypass for current tab when storage is unavailable
+      // Storage write failed (e.g. QuotaExceededError); keep in-memory fallback authoritative while locking.
+      reauthLockPersistFailed = locked;
     }
   }
 
@@ -1135,6 +1162,11 @@ export function createWebSessionStore(options: CreateWebSessionStoreOptions = {}
         ),
       });
       return;
+    }
+
+    if (event.kind === 'SIGNED_IN' && !hasPersistedReauthMarker()) {
+      memoryReauthLocked = false;
+      reauthLockPersistFailed = false;
     }
 
     if (event.kind === 'LOGGED_OUT') {

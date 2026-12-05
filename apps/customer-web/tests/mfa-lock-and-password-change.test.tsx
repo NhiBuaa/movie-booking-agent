@@ -628,4 +628,208 @@ describe('T022 Web MFA AUTH_LOCK_NAME Serialization, cinora.auth.coord.v1 & Chan
     expect(consumeAuthTransitionNotice(undefined, 10_500)).toBe('PASSWORD_CHANGE_UNCERTAIN');
     expect(consumeAuthTransitionNotice(undefined, 10_600)).toBeNull();
   });
+
+  it('PR-30-R06 storage fallback: keeps reauth lock authoritative when writes throw, clears on explicit reauth, and preserves cross-tab unlock', async () => {
+    // 1. Storage where reads succeed (returning null) while writes throw QuotaExceededError
+    const readOnlyStore = new Map<string, string>();
+    const writeFailingStorage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> = {
+      getItem: (k) => readOnlyStore.get(k) ?? null,
+      setItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+      removeItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+    };
+
+    const snap = makeSnapshot('14', 'wf14');
+    const getSessionWriteFailSpy = vi.fn(async () => snap);
+    const changePwdWriteFailSpy = vi.fn().mockRejectedValueOnce(
+      new ProfileClientError({
+        code: ProfileErrorCode.SERVICE_UNAVAILABLE,
+        message: 'Gateway timeout',
+        status: 503,
+      })
+    );
+    const touchWriteFailSpy = vi.fn(async () => snap);
+
+    const storeWriteFail = createWebSessionStore({
+      storage: writeFailingStorage,
+      lockManager: createSpyLockManager(),
+      client: {
+        getSession: getSessionWriteFailSpy,
+        signInIdentifierStep: async () => snap,
+        signInEmail: async () => snap,
+        changePassword: changePwdWriteFailSpy,
+        logoutCurrent: async () => ({ state: LogoutState.ENDED }),
+        touchSession: touchWriteFailSpy,
+      },
+    });
+    await storeWriteFail.initialize();
+    expect(storeWriteFail.getState().status).toBe('authenticated');
+
+    await expect(
+      storeWriteFail.changePassword({
+        currentPassword: 'OldSecret#2026_123',
+        newPassword: 'NewSecret#2026_123',
+        confirmPassword: 'NewSecret#2026_123',
+      })
+    ).rejects.toMatchObject({
+      code: ProfileErrorCode.SERVICE_UNAVAILABLE,
+    });
+
+    // Lock persistence failed (getItem still returns null), yet in-memory fallback locks local session
+    expect(writeFailingStorage.getItem(REAUTH_REQUIRED_STORAGE_KEY)).toBeNull();
+    expect(changePwdWriteFailSpy).toHaveBeenCalledTimes(1);
+    expect(storeWriteFail.getState().status).toBe('error');
+    expect(storeWriteFail.getState().snapshot).toBeNull();
+    expect(storeWriteFail.getState().reauthRequired).toBe(true);
+
+    // Refresh and activity tracking MUST NOT restore authenticated state despite getItem returning null
+    const refreshed = await storeWriteFail.refresh();
+    expect(refreshed).toBeNull();
+    expect(storeWriteFail.getState().status).toBe('error');
+    expect(storeWriteFail.getState().snapshot).toBeNull();
+    expect(storeWriteFail.getState().reauthRequired).toBe(true);
+
+    await storeWriteFail.recordActivity();
+    expect(touchWriteFailSpy).not.toHaveBeenCalled();
+    expect(storeWriteFail.getState().status).toBe('error');
+    expect(storeWriteFail.getState().snapshot).toBeNull();
+    expect(changePwdWriteFailSpy).toHaveBeenCalledTimes(1);
+
+    // Explicit re-authentication clears in-memory fallback and stays unlocked on subsequent refresh
+    await storeWriteFail.signInStep({
+      identifier: 'mfa14@test.cinora.local',
+      password: 'NewSecret#2026_123',
+      rememberMe: false,
+    });
+    expect(storeWriteFail.getState().status).toBe('authenticated');
+    expect(storeWriteFail.getState().snapshot?.user.id).toBe(snap.user.id);
+    expect(storeWriteFail.getState().reauthRequired).toBe(false);
+
+    const postReauthRefresh = await storeWriteFail.refresh();
+    expect(postReauthRefresh?.user.id).toBe(snap.user.id);
+    expect(storeWriteFail.getState().status).toBe('authenticated');
+    expect(storeWriteFail.getState().reauthRequired).toBe(false);
+    expect(changePwdWriteFailSpy).toHaveBeenCalledTimes(1);
+
+    // 2. Normal shared storage: sibling tab explicit login MUST unlock locked Tab A (no stale memoryReauthLocked trap)
+    const crossTabStorage = createSharedStorage();
+    const initialSnap = makeSnapshot('15', 'ct15a');
+    const reauthedSnap = makeSnapshot('15', 'ct15b');
+    let activeCrossSnap: AuthSnapshot | null = initialSnap;
+
+    const tabABroadcasts: AuthBroadcastEvent[] = [];
+    const tabB = { current: null as ReturnType<typeof createWebSessionStore> | null };
+    const tabA = createWebSessionStore({
+      storage: crossTabStorage,
+      lockManager: createSpyLockManager(),
+      tabId: 'tab-a',
+      onBroadcast: (ev) => {
+        tabABroadcasts.push(ev);
+        tabB.current?.handleExternalSignal(ev);
+      },
+      client: {
+        getSession: async () => activeCrossSnap,
+        signInEmail: async () => activeCrossSnap!,
+        changePassword: vi.fn().mockRejectedValue(
+          new ProfileClientError({
+            code: ProfileErrorCode.SERVICE_UNAVAILABLE,
+            message: 'Gateway timeout',
+            status: 503,
+          })
+        ),
+        logoutCurrent: async () => ({ state: LogoutState.ENDED }),
+        touchSession: async () => activeCrossSnap!,
+      },
+    });
+
+    const storeTabB = createWebSessionStore({
+      storage: crossTabStorage,
+      lockManager: createSpyLockManager(),
+      tabId: 'tab-b',
+      onBroadcast: (ev) => tabA.handleExternalSignal(ev),
+      client: {
+        getSession: async () => activeCrossSnap,
+        signInIdentifierStep: async () => {
+          activeCrossSnap = reauthedSnap;
+          return reauthedSnap;
+        },
+        signInEmail: async () => activeCrossSnap!,
+        logoutCurrent: async () => ({ state: LogoutState.ENDED }),
+        touchSession: async () => activeCrossSnap!,
+      },
+    });
+    tabB.current = storeTabB;
+
+    await tabA.initialize();
+    await storeTabB.initialize();
+
+    await expect(
+      tabA.changePassword({
+        currentPassword: 'OldSecret#2026_123',
+        newPassword: 'NewSecret#2026_123',
+        confirmPassword: 'NewSecret#2026_123',
+      })
+    ).rejects.toMatchObject({
+      code: ProfileErrorCode.SERVICE_UNAVAILABLE,
+    });
+
+    expect(crossTabStorage.getItem(REAUTH_REQUIRED_STORAGE_KEY)).toBe('1');
+    expect(tabABroadcasts.some((ev) => ev.kind === 'LOGGED_OUT')).toBe(true);
+    expect(tabA.getState().reauthRequired).toBe(true);
+
+    // Sibling Tab B performs explicit login -> clears shared lock & unlocks Tab A cleanly
+    await storeTabB.signInStep({
+      identifier: 'mfa15@test.cinora.local',
+      password: 'NewSecret#2026_123',
+      rememberMe: false,
+    });
+    expect(crossTabStorage.getItem(REAUTH_REQUIRED_STORAGE_KEY)).toBeNull();
+
+    await waitFor(() => {
+      expect(tabA.getState().status).toBe('authenticated');
+    });
+    expect(tabA.getState().reauthRequired).toBe(false);
+    expect(tabA.getState().snapshot?.session.id).toBe(reauthedSnap.session.id);
+
+    // Also verify refreshInternal directly adopts unlocked shared storage without BroadcastChannel delivery
+    await expect(
+      tabA.changePassword({
+        currentPassword: 'OldSecret#2026_123',
+        newPassword: 'NewSecret#2026_123',
+        confirmPassword: 'NewSecret#2026_123',
+      })
+    ).rejects.toMatchObject({
+      code: ProfileErrorCode.SERVICE_UNAVAILABLE,
+    });
+    expect(crossTabStorage.getItem(REAUTH_REQUIRED_STORAGE_KEY)).toBe('1');
+    expect(tabA.getState().reauthRequired).toBe(true);
+
+    // Clear persisted lock via normal cross-tab re-login without firing handleExternalSignal on tabA
+    const storeTabC = createWebSessionStore({
+      storage: crossTabStorage,
+      lockManager: createSpyLockManager(),
+      tabId: 'tab-c',
+      client: {
+        getSession: async () => reauthedSnap,
+        signInIdentifierStep: async () => reauthedSnap,
+        signInEmail: async () => reauthedSnap,
+        logoutCurrent: async () => ({ state: LogoutState.ENDED }),
+        touchSession: async () => reauthedSnap,
+      },
+    });
+    await storeTabC.signInStep({
+      identifier: 'mfa15@test.cinora.local',
+      password: 'NewSecret#2026_123',
+      rememberMe: false,
+    });
+    expect(crossTabStorage.getItem(REAUTH_REQUIRED_STORAGE_KEY)).toBeNull();
+
+    const postCrossRefresh = await tabA.refresh();
+    expect(postCrossRefresh?.session.id).toBe(reauthedSnap.session.id);
+    expect(tabA.getState().status).toBe('authenticated');
+    expect(tabA.getState().reauthRequired).toBe(false);
+  });
 });
