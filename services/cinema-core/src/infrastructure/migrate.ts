@@ -93,6 +93,12 @@ async function loadSql() {
 }
 
 async function readLedger(client: PoolClient) {
+  const { rows } = await client.query<{ present: boolean }>(
+    "SELECT to_regclass('public.core_schema_migrations') IS NOT NULL AS present",
+  );
+  if (rows[0]?.present) {
+    throw new Error('Cinema Core found the retired Booking migration ledger. Preserve it and have the Core database owner reconcile this database before retrying.');
+  }
   const fingerprint = await inspectMigrationSchema(client, ledgerTable);
   if (!fingerprint) return { layout: 'absent', rows: new Map<string, LedgerRow>() };
   const legacy = fingerprint === legacyLedgerFingerprint;
@@ -123,7 +129,7 @@ async function inspectHistory(client: PoolClient, ledger: Awaited<ReturnType<typ
   let missingEarlierVersion = false;
   for (const entry of cinemaCoreMigrationManifest) {
     const row = ledger.rows.get(entry.id);
-    const fingerprint = await inspectMigrationSchema(client, entry.tables);
+    const fingerprint = await inspectMigrationSchema(client, entry.tables, 'routines' in entry ? entry.routines : undefined);
     const unledgeredIdentity = !row && fingerprint && entry.id === identityMigration && ledger.layout !== 'versioned';
     if (row || fingerprint) {
       if (fingerprint !== entry.schemaFingerprint || (!row && !unledgeredIdentity)) {
@@ -237,7 +243,7 @@ export async function runCinemaCoreMigrations(
         if (existing.has(entry.id)) continue;
         await inTransaction(client, async () => {
           await client.query(statement);
-          if (await inspectMigrationSchema(client, entry.tables) !== entry.schemaFingerprint) {
+          if (await inspectMigrationSchema(client, entry.tables, 'routines' in entry ? entry.routines : undefined) !== entry.schemaFingerprint) {
             throw new Error(`Applied schema fingerprint mismatch for ${entry.id}.`);
           }
           if (entry.id === identityMigration) await verifyRevocationData(client);

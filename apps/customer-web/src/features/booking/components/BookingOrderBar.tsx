@@ -108,7 +108,7 @@ export const BookingOrderBar = React.forwardRef<HTMLElement, BookingOrderBarProp
           </div>
           <div className={styles.holdNotice}>
             <Clock size={14} color="#da291c" className={styles.clockIcon} aria-hidden="true" />
-            <span>Ghế sẽ được giữ trong 10 phút sau khi xác nhận</span>
+            <span>Ghế sẽ được giữ trong 300 giây (5 phút) sau khi xác nhận</span>
           </div>
         </div>
 

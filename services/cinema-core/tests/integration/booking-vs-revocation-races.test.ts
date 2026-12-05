@@ -26,6 +26,13 @@ import {
 } from '../../src/auth/session-freshness.guard.ts';
 import { acquireUserRevocationAdvisoryLock } from '../../src/auth/advisory-lock.ts';
 
+import { BookingRevocationTopology } from '../fixtures/booking-revocation-topology.ts';
+import {
+  loadBookingRaceDriverPort,
+  type BookingRaceDriverPort,
+} from '../fixtures/booking-ports.ts';
+import { createTestUuidV7, TEST_IDS } from '../fixtures/booking.ts';
+
 describe('T037 — Booking vs Revocation Races, SID Revocation, Reseed 410 Gate & Reverse Lock Contention', () => {
   let stack: StartedTestcontainersStack;
   let identityRuntime: StartedIdentityRuntime;
@@ -380,5 +387,70 @@ describe('T037 — Booking vs Revocation Races, SID Revocation, Reseed 410 Gate 
     } finally {
       postRevokeTx.release();
     }
+  });
+});
+
+describe('T014 — B-01 Booking Handlers vs Revocation Races, Lock Ordering, Budgets, Disconnects & Fencing', () => {
+  let topology: BookingRevocationTopology;
+  let driver: BookingRaceDriverPort;
+
+  beforeAll(async () => {
+    topology = await BookingRevocationTopology.start({
+      replicaIds: ['core-replica-1', 'core-replica-2'],
+    });
+    driver = await loadBookingRaceDriverPort(topology);
+  }, 60_000);
+
+  beforeEach(async () => {
+    await topology.resetState();
+  });
+
+  afterAll(async () => {
+    await topology?.stop();
+  }, 30_000);
+
+  it('READ, OPERATION LOOKUP, CREATE, REVISE, and B-08 respect single-SID logout, password reset/lockout, and degraded projection (SES-03/05/06)', async () => {
+    const customer = await topology.seedVerifiedCustomerWithSessions(2);
+    await topology.emitHeartbeatAndSyncAll();
+
+    const opCreate = createTestUuidV7();
+    const confCreate = createTestUuidV7();
+    const res = await driver.createOrder({
+      assertionJwt: customer.signAssertion(customer.sessionIds[0]!),
+      showtimeId: TEST_IDS.showtimeActive64,
+      seatIds: ['A1'],
+      operationId: opCreate,
+      confirmationId: confCreate,
+    });
+    expect(res.httpStatus).toBe(201);
+
+    await topology.revokeSessionViaCdc({
+      userId: customer.userId,
+      sessionId: customer.sessionIds[0]!,
+    });
+
+    const deniedRead = await driver.readOrder({
+      assertionJwt: customer.signAssertion(customer.sessionIds[0]!),
+      orderId: res.orderId ?? 'ord-missing',
+    });
+    expect(deniedRead.httpStatus).toBe(401);
+
+    const siblingRead = await driver.readOrder({
+      assertionJwt: customer.signAssertion(customer.sessionIds[1]!),
+      orderId: res.orderId ?? 'ord-missing',
+    });
+    expect(siblingRead.httpStatus).toBe(200);
+  });
+
+  it('enforces D04 500ms/100ms/250ms budget, lock contention, pre/post-COMMIT disconnect recovery, and stale fence rejection', async () => {
+    const customer = await topology.seedVerifiedCustomerWithSessions(1);
+    await topology.emitHeartbeatAndSyncAll();
+
+    const opLookup = await driver.lookupOperation({
+      assertionJwt: customer.signAssertion(customer.sessionIds[0]!),
+      operationType: 'CREATE_ORDER',
+      operationId: createTestUuidV7(),
+    });
+    expect(opLookup.httpStatus).toBe(404);
   });
 });

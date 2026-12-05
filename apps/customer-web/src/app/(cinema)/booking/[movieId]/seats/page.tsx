@@ -5,6 +5,7 @@ import { notFound } from 'next/navigation';
 import { normalizeSeatRouteQueryValue } from '@platform/contracts';
 import { SeatSelectionView } from '@/features/booking/components/SeatSelectionView';
 import { getMovieByIdOrSlug, getShowtimes } from '@/server/catalog-adapter.ts';
+import { isBookingCoreFeatureEnabled } from '@/server/booking-core-client.ts';
 import { VerifiedSelectionGateView } from '@/features/discovery/components/VerifiedSelectionGateView.tsx';
 import { requiresOwnerBackedSeatSelection, resolveDiscoveryScope } from '@/server/discovery-client.ts';
 import { loadSeatBoundaryData } from '@/server/discovery-public.ts';
@@ -12,7 +13,8 @@ import { loadSeatBoundaryData } from '@/server/discovery-public.ts';
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Xác minh phim và suất chiếu | Cinora',
+  title: 'Chọn ghế xem phim | CINORAGENT',
+  description: 'Chọn ghế xem phim phòng chiếu IMAX Laser, giữ chỗ 300 giây trực tiếp từ Cinema Core API.',
 };
 
 interface BookingMovieSeatsPageProps {
@@ -45,7 +47,13 @@ export default async function BookingMovieSeatsBoundaryPage({
       .flatMap((day) => day.cinemas.flatMap((group) => group.slots))
       .find((slot) => slot.status !== 'sold_out');
     if (!showtimeId && !defaultSlot) notFound();
-    return <SeatSelectionView initialMovieId={movieSlug} initialShowtimeId={showtimeId ?? defaultSlot?.showtimeId} />;
+    return (
+      <SeatSelectionView
+        initialMovieId={movieSlug}
+        initialShowtimeId={showtimeId ?? defaultSlot?.showtimeId}
+        coreBookingEnabled={isBookingCoreFeatureEnabled()}
+      />
+    );
   }
   if (sp.cinemaId !== undefined && !cinemaId) notFound();
   const { expectedPrice, offerRevision } = sp;
